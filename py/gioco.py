@@ -23,6 +23,7 @@ from collections import Counter
 
 import conoscenza as cn
 import direttore as dr
+import intesa as intesa_
 import mercato
 import motore_partita as mp
 import simula_draft as sd
@@ -86,6 +87,7 @@ CLUB = [("Atletico Valmora", "#b91c1c", "#f8fafc"), ("Sporting Castelbruno", "#1
 # Dati statici, caricati una volta (carica_dati_gioco) e mai salvati con la partita
 CATALOGO, CATALOGO_TECNICI, DATI = [], [], None
 INFO, INFO_TECNICI, COMPITI, CAPACITA = {}, {}, {}, {}
+NAZIONI = {}   # id -> nazionalità principale, per l'intesa di partenza (LEG68)
 LEGA = None
 
 
@@ -97,6 +99,8 @@ def carica_dati_gioco(pacchetto):
                                  (CAPACITA, "capacita")):
         destinazione.clear()
         destinazione.update(pacchetto.get(chiave, {}))
+    NAZIONI.clear()
+    NAZIONI.update({gid: str(i.get("naz") or "").split(" / ")[0] for gid, i in INFO.items() if i.get("naz")})
 
 
 def _caso(*parti):
@@ -179,6 +183,7 @@ class Lega:
         self.contatori = Counter()
         self.ritirati_ids = set()
         self.salute = {}
+        self.stato_intesa = intesa_.StatoIntesa(NAZIONI)   # intesa tra compagni e familiarità (LEG68-LEG72)
         self.squalifiche = {}       # DEC12: non scontate, passano alla stagione dopo (LEG65)
         self.ordine_coppa = []      # classifica della stagione prima per la coppa; vuota: sorteggio (LEG59)
         self.liberi = []
@@ -225,6 +230,13 @@ class Lega:
         stato.setdefault("tipo_tetto", "Normale")   # salvataggi di prima della LEG67
         self.__dict__.update(stato)
         mercato.RIFERIMENTO["valore"] = self.riferimento
+        if "stato_intesa" not in stato:   # salvataggi di prima della LEG68: l'intesa parte da ora
+            self.stato_intesa = intesa_.StatoIntesa()
+            c = self.campionato
+            if c is not None and not c.finito:
+                c.intesa = self.stato_intesa
+                self.stato_intesa.allinea(c.squadre)
+        self.stato_intesa.nazioni = NAZIONI
         if self.campionato is not None:
             self.campionato.dati = DATI
             if not self.squalifiche:
@@ -462,7 +474,7 @@ class Lega:
         if m.richieste():
             self.notizia("Mandato al tecnico: " + self.descrivi_mandato(), "utente")
         self.campionato = mp.Campionato(self.per_motore, DATI, self.rnd, salute=self.salute,
-                                        coppa=self.ordine_coppa, squalifiche=self.squalifiche)
+                                        coppa=self.ordine_coppa, squalifiche=self.squalifiche, intesa=self.stato_intesa)
         self.campionato.segui = {self.utente}
         self.fase = "stagione"
 
@@ -578,6 +590,7 @@ class Lega:
                   "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
         cn.fine_stagione(self.squadre, [self.per_id[i] for i in titolari if i in self.per_id], self.per_id)
         ritirati = sd.invecchia([g for s in self.squadre for g in s.rosa] + self.liberi, titolari, self.rnd, rendimenti)
+        self.stato_intesa.dimentica(g.id for g in ritirati)
         for g in ritirati:
             self.ritirati_ids.add(g.id)
             if g.squadra is not None:
@@ -909,11 +922,27 @@ class Lega:
                 i["compito"] = COMPITI.get(compito, "") if compito else ""
                 i["ruolo"] = round(DATI.schede[g.id].valore_in(posto) - DATI.schede[g.id].livello) if posto else 0
                 d["intesa"] = i
+        if g.squadra is not None and not g.ritirato:
+            d["compagni"] = self.compagni(g)
         if g.squadra is None and self.fase == "svincolati":
             d["richiesta"] = round(self.stipendio_indicativo(g), 2)
             d["durata"] = mercato.durata(g)
             d["offerta"] = self.offerte.get(g.id)
         return d
+
+    def compagni(self, g):
+        """LEG73: intesa media con i compagni di rosa, i 3 migliori e peggiori, familiarità con il sistema."""
+        s = self.squadre[g.squadra]
+        elenco = self.stato_intesa.compagni(g.id, [x.id for x in s.rosa])
+        if not elenco:
+            return None
+        nome = lambda i: self.per_id[i].nome if i in self.per_id else i
+        a = self._allenatore_in_campo(g.squadra)
+        return {"media": round(statistics.fmean(v for _, v in elenco)),
+                "migliori": [[i, nome(i), round(v)] for i, v in elenco[:3]],
+                "peggiori": [[i, nome(i), round(v)] for i, v in elenco[-3:][::-1]] if len(elenco) > 3 else [],
+                "familiarita": round(self.stato_intesa.familiarita_con(g.id, a.id)) if a is not None else None,
+                "tecnico": a.nome if a is not None else None}
 
     @staticmethod
     def _tendenze(scheda):
@@ -966,7 +995,9 @@ class Lega:
         posto = posto or scheda.posizione
         if posto == "POR":   # i portieri non hanno tendenze di gioco: nessuna intesa da misurare
             return None
-        valore = mp.adesione(scheda, posto, compito, allenatore, DATI) - allenatore.dissonanza
+        familiarita = self.stato_intesa.familiarita_con(g.id, allenatore.id)   # LEG71: la penalità di stile cala
+        valore = self.stato_intesa.adesione(mp.adesione(scheda, posto, compito, allenatore, DATI) - allenatore.dissonanza,
+                                      allenatore.dissonanza, g.id, familiarita)
         contrasti = []
         if posto != "POR":
             richieste = mp.richieste_tendenze(posto, compito, allenatore, DATI)
@@ -977,7 +1008,8 @@ class Lega:
                     contrasti.append((abs(scarto), [nome, alto if scarto < 0 else basso, basso if scarto < 0 else alto]))
         contrasti = [c for _, c in sorted(contrasti, key=lambda x: -x[0])[:3]]
         return {"valore": round(valore, 1) + 0.0, "giudizio": self.giudizio_intesa(valore), "contrasti": contrasti,
-                "mandato": round(allenatore.dissonanza, 2), "tecnico": allenatore.nome, "tuo": numero == self.utente}
+                "mandato": round(allenatore.dissonanza, 2), "tecnico": allenatore.nome, "tuo": numero == self.utente,
+                "familiarita": round(familiarita)}
 
     def _formazione(self, numero):
         s = self.squadre[numero]
@@ -1003,12 +1035,21 @@ class Lega:
         f = self._formazione(numero)
         if f is None:
             return None
-        titolari = [{"id": sc.id, "nome": sc.nome, "posto": p, "lato": lato,
-                     "compito": COMPITI.get(cm.id if hasattr(cm, "id") else cm, ""),
-                     "intesa": round(ad, 1) + 0.0, "ruolo": round(sc.valore_in(p) - sc.livello)}  # 0 nel suo posto
-                    for sc, _, p, lato, cm, ad in f.titolari]
+        a, I = self._allenatore_in_campo(numero), self.stato_intesa
+        in_campo = [(sc.id, p) for sc, _, p, _, _, _ in f.titolari]
+        titolari = []
+        for sc, _, p, lato, cm, ad in f.titolari:
+            if a is not None:   # con la familiarità con il sistema del tecnico, come in partita (LEG71)
+                ad = I.adesione(ad, a.dissonanza, sc.id, I.familiarita_con(sc.id, a.id))
+            m = I.media(sc.id, p, in_campo)
+            titolari.append({"id": sc.id, "nome": sc.nome, "posto": p, "lato": lato,
+                             "compito": COMPITI.get(cm.id if hasattr(cm, "id") else cm, ""),
+                             "intesa": round(ad, 1) + 0.0, "ruolo": round(sc.valore_in(p) - sc.livello),  # 0 nel suo posto
+                             "compagni": round(m if m is not None else intesa_.BASE)})
         return {"modulo": f.modulo, "titolari": titolari,
                 "intesa": round(statistics.fmean(x["intesa"] + x["ruolo"] for x in titolari), 1) + 0.0,
+                "compagni": round(I.squadra(in_campo)),          # intesa tra compagni (LEG68, LEG70)
+                "effetto_compagni": round(statistics.fmean(I.effetto(i, p, in_campo) for i, p in in_campo), 1) + 0.0,
                 "panchina": [{"id": sc.id, "nome": sc.nome, "pos": sc.posizione} for sc, _ in f.panchina]}
 
     def rosa(self, numero=None):

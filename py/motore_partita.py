@@ -182,6 +182,9 @@ VALORI_FASE = {
 SCELTA_TIRATORE = {"finalizzatori": ("CAL018", 3), "tiratori": ("CAL019", 4), "testa": ("CAL021", 3),
                    "testa_piazzato": ("CAL021", 3)}
 FASI_PER_LATO = ("cross", "dribbling", "uno_contro_uno")
+# Fasi di squadra in cui conta l'intesa tra compagni (LEG70): coordinamento, non tecnica individuale
+FASI_INTESA = frozenset({"costruzione", "risalita", "lancio", "rifinitore", "taglio", "combinazione",
+                         "pressing", "filtro", "copertura", "chiusura"})
 # Compiti: moltiplicatori del peso nella fase
 COMPITO = {
     ("costruzione", "CMP01"): 3.0, ("costruzione", "CMP14"): 0.3, ("lancio", "CMP14"): 1.6, ("lancio", "CMP01"): 0.7,
@@ -390,7 +393,7 @@ class Interprete:
     """Un calciatore in campo in questa partita."""
     __slots__ = ("s", "pos", "lato", "compito", "base", "fatica90", "pen", "entrato", "uscito", "gol", "assist",
                  "tiri", "in_porta", "parate", "occasioni", "dv", "dp", "falli", "gialli", "rosso", "subiti",
-                 "adesione", "valore_posto", "vf", "pen0", "rischio", "controllo", "infortunio")
+                 "adesione", "valore_posto", "vf", "pen0", "rischio", "controllo", "infortunio", "coord")
 
     def __init__(self, scheda, delta, pos, lato, compito, adesione, fatica90, minuto, salute=(0.0, 0.0)):
         self.s, self.pos, self.lato, self.compito = scheda, pos, lato, compito
@@ -404,6 +407,7 @@ class Interprete:
         self.pen0, self.rischio = salute   # energia che manca già all'inizio (condizione) e rischio di infortunio
         self.pen = self.pen0
         self.controllo, self.infortunio = minuto, None
+        self.coord = 0.0   # intesa con i compagni vicini nelle fasi di squadra (LEG70)
         self.ricalcola()
 
     def ricalcola(self):
@@ -647,16 +651,18 @@ def scegli(pool, rnd):
 
 
 class InCampo:
-    def __init__(self, nome, formazione, allenatore, casa, salute=None):
+    def __init__(self, nome, formazione, allenatore, casa, salute=None, intesa=None):
         """casa: True, False, oppure None in campo neutro (finale di coppa).
-        salute: {id: (energia che manca all'inizio, rischio di infortunio)}; None = senza salute e infortuni."""
+        salute: {id: (energia che manca all'inizio, rischio di infortunio)}; None = senza salute e infortuni.
+        intesa: intesa.StatoIntesa della carriera (LEG68-LEG72); None = senza intesa né familiarità."""
         self.nome, self.formazione, self.all, self.casa = nome, formazione, allenatore, casa
+        self.intesa = intesa
         self.vantaggio_casa = 0.0 if casa is None else CASA if casa else -CASA
         f, c = allenatore.fil, allenatore.comp
         self.fattore_fatica = (0.85 + 0.3 * f["pressing"] / 100) * (1.15 - 0.3 * c["prep_fisica"] / 100)
         self.salute = salute
         self.senza_contatto = 1.15 - 0.3 * c["prep_fisica"] / 100   # la preparazione fisica riduce questi
-        self.campo = [Interprete(s, d, p, l, cmp, ad, self.fatica90(s, d), 0, self.stato(s))
+        self.campo = [Interprete(s, d, p, l, cmp, self.adesione(ad, s), self.fatica90(s, d), 0, self.stato(s))
                       for s, d, p, l, cmp, ad in formazione.titolari]
         self.panchina = list(formazione.panchina)
         self.usciti = []
@@ -668,6 +674,10 @@ class InCampo:
         self.stat["infortuni"] = 0
         self.mod_att = self.mod_def = 0.0
         self.stile()
+
+    def adesione(self, ad, s):
+        """Con la familiarità con il sistema del tecnico la penalità di stile cala (LEG71)."""
+        return ad if self.intesa is None else self.intesa.adesione(ad, self.all.dissonanza, s.id)
 
     def fatica90(self, s, d):
         return 6.0 * (1.4 - (s.cap.get("CAL034", 50) + d) / 100) * self.fattore_fatica
@@ -708,7 +718,10 @@ class InCampo:
         for chiave, (gioc, pesi, tot) in self.gruppi.items():
             fase, lato = chiave
             if tot and fase in VALORI_FASE:
-                valore = sum(w * (g.vf[fase] - g.pen) for g, w in zip(gioc, pesi)) / tot
+                if self.intesa is not None and fase in FASI_INTESA:
+                    valore = sum(w * (g.vf[fase] - g.pen + g.coord) for g, w in zip(gioc, pesi)) / tot
+                else:
+                    valore = sum(w * (g.vf[fase] - g.pen) for g, w in zip(gioc, pesi)) / tot
             else:
                 valore = 40.0
             if lato is None:
@@ -719,6 +732,10 @@ class InCampo:
     def componi(self):
         """Chi partecipa a ogni fase e con quale peso; rigoristi e battitori; canali di rifinitura."""
         self.composta = True
+        if self.intesa is not None:   # intesa con i compagni vicini, ricalcolata a ogni cambio (LEG70)
+            in_campo = [(g.s.id, g.pos) for g in self.campo]
+            for g in self.campo:
+                g.coord = self.intesa.effetto(g.s.id, g.pos, in_campo)
         self.gruppi, self.pool = {}, {}
         for fase, pesi_pos in PESI.items():
             per_lato = fase in FASI_PER_LATO
@@ -934,6 +951,7 @@ class Partita:
         s, d = entra
         S.panchina.remove(entra)
         ad = adesione(s, pos, compito, S.all, self.dati) if getattr(self, "dati", None) else 0.0
+        ad = S.adesione(ad - S.all.dissonanza, s) + S.all.dissonanza if S.intesa is not None else ad
         nuovo = Interprete(s, d, pos, lato, compito, ad, S.fatica90(s, d), self.minuto, S.stato(s))
         fuori.uscito = self.minuto
         S.campo[S.campo.index(fuori)] = nuovo
@@ -1318,12 +1336,12 @@ class Partita:
 
 
 def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_ospite, seme, dati=None,
-                  registro=False, salute=None, campo_neutro=False, rigori=False):
+                  registro=False, salute=None, campo_neutro=False, rigori=False, intesa=None):
     """salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni.
     campo_neutro: nessun vantaggio di casa. rigori: in parità dopo 90 minuti serie di rigori (coppa, LEG59),
-    nell'esito come "rigori": (casa, ospite)."""
-    casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute)
-    ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute)
+    nell'esito come "rigori": (casa, ospite). intesa: intesa.StatoIntesa (LEG68-LEG72), None = senza."""
+    casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute, intesa)
+    ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute, intesa)
     partita = Partita(casa, ospite, seme, registro)
     esito = partita.gioca(dati)
     if rigori and esito["gol"][0] == esito["gol"][1]:
@@ -1504,9 +1522,13 @@ class Campionato:
     (LEG65); i gialli si contano per stagione e per competizione. A parità di punti: differenza reti, gol fatti,
     scontri diretti tra le squadre in parità, sorteggio (LEG03)."""
 
-    def __init__(self, squadre, dati, rnd, raccogli_partite=False, salute=None, coppa=None, squalifiche=None):
+    def __init__(self, squadre, dati, rnd, raccogli_partite=False, salute=None, coppa=None, squalifiche=None,
+                 intesa=None):
         self.squadre, self.dati, self.rnd = squadre, dati, rnd
         self.raccogli_partite, self.salute = raccogli_partite, salute
+        self.intesa = intesa             # intesa.StatoIntesa della carriera (LEG68-LEG72); None = senza
+        if intesa is not None:
+            intesa.allinea(squadre)
         n = self.n = len(squadre)
         self.punti, self.diff, self.fatti = [0] * n, [0] * n, [0] * n
         self.vinte, self.pari, self.perse = [0] * n, [0] * n, [0] * n
@@ -1551,6 +1573,7 @@ class Campionato:
         stato.setdefault("segui", set())
         stato.setdefault("dettagli", {})
         stato.setdefault("dettagli_settimana", {})
+        stato.setdefault("intesa", None)
         self.__dict__.update(stato)
 
     @property
@@ -1658,6 +1681,9 @@ class Campionato:
         giocatori, squadra_del_giocatore = self.giocatori, self.squadra_del_giocatore
         numero_giornata, giornata = self.numero_giornata, self.giornate[self.numero_giornata]
         formazioni, in_gara, infortunati = {}, {}, set()
+        intesa = self.intesa
+        if intesa is not None:
+            intesa.allinea_tecnici(squadre)   # un tecnico nuovo: la familiarità riparte (LEG71)
         for i, sq in enumerate(squadre):
             formazioni[i], dati_gara = self.schiera(i, self.squalificati, RIPOSO[0])
             in_gara.update(dati_gara)
@@ -1671,7 +1697,9 @@ class Campionato:
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
                               rnd.getrandbits(32), dati, registro=bool(self.segui),
-                              salute=in_gara if salute is not None else None)
+                              salute=in_gara if salute is not None else None, intesa=intesa)
+            if intesa is not None:
+                intesa.registra(e["giocatori"])
             ga, gb = e["gol"]
             self.fatti[a] += ga
             self.fatti[b] += gb
@@ -1739,6 +1767,8 @@ class Campionato:
                     elif stato.fuori == 0 and rnd.random() < INFORTUNIO_SETTIMANA * rischio(stato, s.id, e_) * senza_contatto:
                         self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd), "allenamento",
                                                numero_giornata))
+        if intesa is not None:   # la settimana: intesa e familiarità crescono con la pratica condivisa (LEG69)
+            intesa.settimana(squadre)
         if len(self.cache) > 400:
             self.cache.clear()
         self.numero_giornata += 1
@@ -1761,7 +1791,10 @@ class Campionato:
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
                               rnd.getrandbits(32), self.dati, registro=bool(self.segui),
-                              salute=in_gara if salute is not None else None, campo_neutro=finale, rigori=True)
+                              salute=in_gara if salute is not None else None, campo_neutro=finale, rigori=True,
+                              intesa=self.intesa)
+            if self.intesa is not None:
+                self.intesa.registra(e["giocatori"])
             ga, gb = e["gol"]
             rigori = e.get("rigori")
             passa = a if (ga, rigori[0] if rigori else 0) > (gb, rigori[1] if rigori else 0) else b
@@ -1793,7 +1826,7 @@ class Campionato:
 
 
 def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None, coppa=None,
-                     squalifiche=None):
+                     squalifiche=None, intesa=None):
     """squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Restituisce classifica (indici), punti,
     statistiche per giocatore (con l'indice della sua squadra), partite, coppa e squalifiche.
 
@@ -1802,8 +1835,8 @@ def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, sa
 
     salute: {id: Salute}, aggiornato sul posto (si conserva tra le stagioni); None = senza condizione e infortuni.
     coppa: ordine della stagione prima ([] = sorteggio), None = senza coppa. squalifiche: quelle della carriera
-    (vedi Campionato)."""
-    c = Campionato(squadre, dati, rnd, raccogli_partite, salute, coppa, squalifiche)
+    (vedi Campionato). intesa: intesa.StatoIntesa della carriera, aggiornata sul posto; None = senza."""
+    c = Campionato(squadre, dati, rnd, raccogli_partite, salute, coppa, squalifiche, intesa)
     while not c.finito:
         if a_meta is not None and c.a_meta:
             for i, allenatore in a_meta(c.classifica_parziale()).items():

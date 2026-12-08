@@ -285,6 +285,8 @@ function filtriElenco(ammessi = null) {
 const giudizioIntesa = (x) => (x >= 0.25 ? "ottima" : x >= -0.5 ? "buona" : x >= -1.5 ? "discreta" : "scarsa");
 const segno = (x, d = 1) => (x > 0 ? "+" : x < 0 ? "−" : "") + num(Math.abs(x), d);
 const intesaB = (x) => `<span class="intesa ${giudizioIntesa(x)}" title="intesa ${giudizioIntesa(x)}"></span>`;
+// Intesa tra compagni (LEG68-LEG70): da 0 a 100, neutra a 50
+const giudizioCompagni = (x) => (x >= 70 ? "affiatati" : x >= 50 ? "buona" : x >= 35 ? "in crescita" : "appena formati");
 
 function voceGiocatore(g, destra = null) {
   const inf = (g.inf ? `<span class="etichetta rossa">${esc(g.inf[0])}</span>` : "")
@@ -555,7 +557,8 @@ async function vistaRosa(v) {
       ${mia ? "" : `<button class="bottone secondario piccolo" data-azione="mia-rosa">La mia</button>`}</div>
     ${r.tecnico ? `<h3>Tecnico</h3>${voceTecnico(r.tecnico)}` : ""}
     ${form ? `<h3>Formazione probabile · ${esc(form.modulo)}</h3><div class="carta campo">
-      <p class="tenue piccolo centro" style="margin-top:0">Intesa con il tecnico: ${giudizioIntesa(form.intesa)}, ${segno(form.intesa)} a testa</p>${linee.map((l) => {
+      <p class="tenue piccolo centro" style="margin:0">Intesa con il tecnico: ${giudizioIntesa(form.intesa)}, ${segno(form.intesa)} a testa</p>
+      ${form.compagni != null ? `<p class="tenue piccolo centro" style="margin-top:2px">Intesa tra compagni: ${form.compagni}/100, ${giudizioCompagni(form.compagni)} (${segno(form.effetto_compagni)} nel gioco di squadra)</p>` : ""}${linee.map((l) => {
       const giocatori = l.flatMap((p) => righe[p] || []).sort((a, b) => LATO[a.lato] - LATO[b.lato]);
       return giocatori.length ? `<div class="linea-campo">${giocatori.map((t) => `<div class="maglia" data-giocatore="${esc(t.id)}"><b>${t.posto}${t.lato !== "c" ? " " + t.lato : ""}</b>${t.posto !== "POR" ? intesaB(t.intesa + t.ruolo) : ""}${esc(t.nome.split(" ").slice(-1)[0])}</div>`).join("")}</div>` : "";
     }).join("")}<p class="tenue piccolo centro">Panchina: ${form.panchina.map((p) => esc(p.nome)).join(", ")}</p>
@@ -681,7 +684,22 @@ function schedaIntesa(i) {
       : `<p class="piccolo tenue" style="margin:0">Nel suo ruolo, con lo stile ${i.tuo ? "del tuo tecnico" : "di " + esc(i.tecnico)}.</p>`}
     ${i.contrasti.length ? `<div class="piccolo" style="margin-top:6px">${i.contrasti.map(([n, vuole, lui]) => `<div>${esc(n)}: il tecnico chiede di <b>${esc(vuole)}</b>, lui tende a ${esc(lui)}</div>`).join("")}</div>` : ""}
     ${i.mandato > 0 ? `<p class="tenue piccolo" style="margin:6px 0 0">Il mandato chiede al tecnico cose lontane dalla sua filosofia: ${segno(-i.mandato, 2)} a tutti.</p>` : ""}
-    <p class="tenue piccolo" style="margin:6px 0 0">Conta lo scarto tra le tendenze del giocatore e quanto chiede il tecnico; un tecnico che comunica bene ed è flessibile lo riduce.</p></div>`;
+    <p class="tenue piccolo" style="margin:6px 0 0">Conta lo scarto tra le tendenze del giocatore e quanto chiede il tecnico; un tecnico che comunica bene ed è flessibile lo riduce, e cala con la familiarità con il sistema${i.familiarita != null ? ` (ora ${i.familiarita}/100)` : ""}.</p></div>`;
+}
+
+function schedaCompagni(c, mio) {
+  const voce = ([id, nome, v]) => `<span class="toccabile" data-giocatore="${esc(id)}">${esc(nome)} <b>${v}</b></span>`;
+  const migliori = new Set(c.migliori.map((x) => x[0]));
+  const peggiori = c.peggiori.filter((x) => !migliori.has(x[0]) && x[2] < c.migliori[c.migliori.length - 1][2]);
+  const ultimo = (c.peggiori.length ? c.peggiori[0] : c.migliori[c.migliori.length - 1]) || [0, "", 0];
+  const uguali = !c.migliori.length || c.migliori[0][2] === ultimo[2];
+  return `<div class="carta"><h3 style="margin-top:0">Intesa con i compagni</h3>
+    <p style="margin:0 0 6px"><b>${c.media}/100</b> in media, ${giudizioCompagni(c.media)}</p>
+    ${!uguali && c.migliori.length ? `<div class="piccolo">Si intende meglio con ${c.migliori.map(voce).join(", ")}</div>` : ""}
+    ${!uguali && peggiori.length ? `<div class="piccolo">Meno con ${peggiori.map(voce).join(", ")}</div>` : ""}
+    ${uguali ? `<div class="piccolo tenue">Nessun legame particolare per ora: con tutti è allo stesso punto.</div>` : ""}
+    ${c.familiarita != null ? `<p class="piccolo" style="margin:6px 0 0">Familiarità con il sistema ${mio ? "del tuo tecnico" : "di " + esc(c.tecnico)}: <b>${c.familiarita}/100</b></p>` : ""}
+    <p class="tenue piccolo" style="margin:6px 0 0">L'intesa cresce ogni settimana passata insieme, di più giocando vicini in campo; parte da 20 (30 tra connazionali). In partita conta quella con i compagni vicini: fino a ±1,5 punti nel gioco di squadra.</p></div>`;
 }
 
 async function mostraGiocatore(id) {
@@ -716,6 +734,7 @@ async function mostraGiocatore(id) {
       <div class="conoscenza"><div style="width:${g.con}%"></div></div><div class="tenue piccolo">Conoscenza ${g.con}/100: più conosci un giocatore, più la stima è stretta.</div></div>
     ${azioni.length ? `<div class="bottoni">${azioni.join("")}</div>` : ""}${offerta}
     ${g.intesa ? schedaIntesa(g.intesa) : ""}
+    ${g.compagni ? schedaCompagni(g.compagni, mio) : ""}
     ${g.club != null ? `<p class="piccolo">${esc(stato.club_tutti[g.club].nome)} · contratto ${num(g.stip)} crediti per ${g.anni} stagion${g.anni === 1 ? "e" : "i"}${g.esord ? " · esordiente" + (g.opz ? " con opzione" : "") : ""}${g.cond != null ? ` · condizione ${g.cond}` : ""}</p>` : ""}
     ${g.pres != null ? `<div class="cifre"><div class="cifra"><b>${g.pres}</b><span>presenze</span></div><div class="cifra"><b>${g.gol}</b><span>gol</span></div><div class="cifra"><b>${g.ass}</b><span>assist</span></div><div class="cifra"><b>${g.voto ? num(g.voto, 2) : "–"}</b><span>voto medio</span></div></div>` : ""}
     ${g.aree ? `<h3>Aree (stima)</h3>${barre(g.aree)}` : ""}

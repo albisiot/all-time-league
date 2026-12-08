@@ -68,6 +68,7 @@ from openpyxl.utils import get_column_letter
 import calcola_fasce
 import conoscenza as cn
 import direttore as dr
+import intesa as intesa_
 import mercato
 
 CARTELLA = Path(__file__).resolve().parent.parent
@@ -150,6 +151,7 @@ class Regole:
     mandato: bool = True       # con il motore e i direttori: mandato al tecnico (LEG32)
     salute: bool = True        # con il motore: condizione e infortuni (DEC09, LEG51-LEG58)
     coppa: bool = True         # con il motore: coppa della lega (DEC12, LEG59-LEG61)
+    intesa: bool = True        # con il motore: intesa tra compagni e familiarità con il tecnico (LEG68-LEG72)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
     obiettivo_posizioni: dict = field(default_factory=lambda: {
@@ -835,6 +837,22 @@ def statistiche_salute(squadre, esito, salute, per_id):
             "condizione_titolari": statistics.fmean(titolari) if titolari else None}
 
 
+def statistiche_intesa(squadre, esito, stato, forze):
+    """LEG73: per ogni club a fine stagione intesa media tra gli 11 più impiegati, loro familiarità, forza della
+    rosa e posizione; per misurare quanto vale l'intesa a parità di forza."""
+    ordine = esito["classifica"]
+    out = []
+    for i, s in enumerate(squadre):
+        minuti = esito["giocatori"]
+        ids = sorted((g.id for g in s.rosa), key=lambda x: -minuti.get(x, {}).get("minuti", 0))[:11]
+        coppie = [stato.coppia(a, b) for k, a in enumerate(ids) for b in ids[k + 1:]]
+        fam = [stato.familiarita.get(x, intesa_.BASE) for x in ids]
+        out.append({"intesa": statistics.fmean(coppie) if coppie else intesa_.BASE,
+                     "familiarita": statistics.fmean(fam) if fam else intesa_.BASE,
+                     "forza": forze[s.numero], "pos": ordine.index(i) + 1})
+    return out
+
+
 def statistiche_competizioni(squadre, esito):
     """DEC12: squalifiche della stagione, coppa (posizione in campionato di vincitrice e finalista, rigori) e
     premi di fiducia per i club (LEG61)."""
@@ -854,7 +872,8 @@ def statistiche_competizioni(squadre, esito):
     return out
 
 
-def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=None, coppa=None, squalifiche=None):
+def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=None, coppa=None, squalifiche=None,
+                   intesa=None):
     """Doppio girone. Restituisce le squadre in ordine di classifica, le forze delle rose (senza il tecnico)
     e le prestazioni dei giocatori ({id: minuti, voti, gol, assist}).
 
@@ -864,6 +883,7 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
     salute: {id: motore_partita.Salute} della carriera (DEC09), aggiornato sul posto; None = senza infortuni.
     coppa: indici della classifica della stagione prima ([] = sorteggio), None = senza coppa (DEC12).
     squalifiche: quelle non ancora scontate della carriera, aggiornate sul posto (LEG65).
+    intesa: intesa.StatoIntesa della carriera, aggiornata sul posto (LEG68-LEG72); None = senza.
     """
     rose = {s.numero: s.forza() for s in squadre}
     if dati is not None and regole is not None and regole.motore:
@@ -884,7 +904,8 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
             return nuovi
 
         esito = motore_partita.gioca_campionato(per_motore, dati, rnd, a_meta=cambi if a_meta else None,
-                                                salute=salute, coppa=coppa, squalifiche=squalifiche)
+                                                salute=salute, coppa=coppa, squalifiche=squalifiche,
+                                                intesa=intesa)
         return [squadre[i] for i in esito["classifica"]], rose, esito
     forze = {s.numero: rose[s.numero] + (effetto_tecnico(s, regole) if regole else 0.0) for s in squadre}
     punti, differenza = Counter(), Counter()
@@ -1067,6 +1088,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
 
     salute = {} if (regole.salute and regole.motore and dati is not None) else None
     squalifiche = {}            # DEC12: le squalifiche non scontate passano alla stagione dopo (LEG65)
+    stato_intesa = (intesa_.StatoIntesa({g["id"]: g.get("nazione_principale") for g in catalogo})
+                    if (regole.intesa and regole.motore and dati is not None) else None)   # LEG68-LEG72
     ordine_coppa = [] if (regole.coppa and regole.motore and dati is not None) else None  # prima stagione: sorteggio
     for numero_stagione in range(1, regole.stagioni + 1):
         if salute:
@@ -1080,7 +1103,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             esoneri_meta = contatori["esoneri_meta"]
         classifica, forze, esito = gioca_stagione(squadre, rnd, regole, dati,
                                                   a_meta=a_meta if regole.direttori else None, salute=salute,
-                                                  coppa=ordine_coppa, squalifiche=squalifiche)
+                                                  coppa=ordine_coppa, squalifiche=squalifiche, intesa=stato_intesa)
         if ordine_coppa is not None:
             ordine_coppa = [squadre.index(s) for s in classifica]
         stagione = {
@@ -1102,6 +1125,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             stagione["salute"] = statistiche_salute(squadre, esito, salute, per_id)
         if esito is not None:
             stagione["competizioni"] = statistiche_competizioni(squadre, esito)
+        if esito is not None and stato_intesa is not None:
+            stagione["intesa"] = statistiche_intesa(squadre, esito, stato_intesa, forze)
         # Fine stagione: età e ritiri (in rosa e tra gli svincolati)
         if esito is not None:
             titolari, rendimenti = prestazioni_stagione(esito, per_id)
@@ -1113,6 +1138,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         if regole.conoscenza:
             cn.fine_stagione(squadre, [per_id[i] for i in titolari if i in per_id], per_id)
         ritirati_ora = invecchia([g for s in squadre for g in s.rosa] + liberi, titolari, rnd, rendimenti)
+        if stato_intesa is not None:
+            stato_intesa.dimentica(g.id for g in ritirati_ora)
         for g in ritirati_ora:
             ritirati_ids.add(g.id)
             if g.squadra is not None:
