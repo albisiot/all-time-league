@@ -684,7 +684,7 @@ function schedaIntesa(i) {
       : `<p class="piccolo tenue" style="margin:0">Nel suo ruolo, con lo stile ${i.tuo ? "del tuo tecnico" : "di " + esc(i.tecnico)}.</p>`}
     ${i.contrasti.length ? `<div class="piccolo" style="margin-top:6px">${i.contrasti.map(([n, vuole, lui]) => `<div>${esc(n)}: il tecnico chiede di <b>${esc(vuole)}</b>, lui tende a ${esc(lui)}</div>`).join("")}</div>` : ""}
     ${i.mandato > 0 ? `<p class="tenue piccolo" style="margin:6px 0 0">Il mandato chiede al tecnico cose lontane dalla sua filosofia: ${segno(-i.mandato, 2)} a tutti.</p>` : ""}
-    <p class="tenue piccolo" style="margin:6px 0 0">Conta lo scarto tra le tendenze del giocatore e quanto chiede il tecnico; un tecnico che comunica bene ed è flessibile lo riduce, e cala con la familiarità con il sistema${i.familiarita != null ? ` (ora ${i.familiarita}/100)` : ""}.</p></div>`;
+    <p class="tenue piccolo" style="margin:6px 0 0">Conta lo scarto tra le tendenze del giocatore e quanto chiede il tecnico; un tecnico che comunica bene ed è flessibile lo riduce, un giocatore disciplinato lo sente meno, e cala con la familiarità con il sistema${i.familiarita != null ? ` (ora ${i.familiarita}/100)` : ""}.</p></div>`;
 }
 
 function schedaCompagni(c, mio) {

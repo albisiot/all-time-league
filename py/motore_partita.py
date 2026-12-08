@@ -159,12 +159,12 @@ PESI = {
     "tiratori": {"TRQ": 1.0, "CC": 0.8, "ALA": 0.7, "ATT": 0.6, "MED": 0.5, "TER": 0.15, "DC": 0.1},
 }
 VALORI_FASE = {
-    "costruzione": (("CAL014", .35), ("CAL009", .25), ("CAL043", .2), ("CAL037", .2)),
+    "costruzione": (("CAL014", .35), ("CAL009", .15), ("CAL013", .1), ("CAL043", .2), ("CAL037", .2)),
     "pressing": (("CAL034", .25), ("CAL035", .25), ("CAL038", .25), ("CAL046", .15), ("CAL028", .1)),
     "lancio": (("CAL015", .7), ("CAL037", .3)),
     "bersaglio": (("CAL027", .4), ("CAL021", .2), ("CAL032", .2), ("CAL033", .2)),
     "aereo": (("CAL027", .5), ("CAL033", .25), ("CAL032", .25)),
-    "risalita": (("CAL014", .3), ("CAL015", .15), ("CAL011", .2), ("CAL037", .2), ("CAL039", .15)),
+    "risalita": (("CAL014", .3), ("CAL015", .15), ("CAL011", .1), ("CAL013", .1), ("CAL037", .2), ("CAL039", .15)),
     "filtro": (("CAL026", .3), ("CAL040", .25), ("CAL038", .25), ("CAL023", .2)),
     "cross": (("CAL017", .8), ("CAL028", .1), ("CAL011", .1)),
     "testa": (("CAL021", .5), ("CAL041", .3), ("CAL033", .2)),
@@ -173,15 +173,20 @@ VALORI_FASE = {
     "rifinitore": (("CAL016", .45), ("CAL037", .35), ("CAL039", .2)),
     "taglio": (("CAL041", .4), ("CAL028", .2), ("CAL029", .2), ("CAL038", .2)),
     "copertura": (("CAL040", .4), ("CAL029", .25), ("CAL038", .25), ("CAL044", .1)),
-    "dribbling": (("CAL012", .5), ("CAL028", .2), ("CAL030", .15), ("CAL031", .15)),
+    "dribbling": (("CAL012", .5), ("CAL028", .2), ("CAL030", .15), ("CAL031", .15), ("CAL007", .1)),
     "uno_contro_uno": (("CAL023", .4), ("CAL028", .2), ("CAL040", .2), ("CAL030", .2)),
-    "combinazione": (("CAL014", .35), ("CAL009", .3), ("CAL039", .2), ("CAL041", .15)),
+    "combinazione": (("CAL014", .35), ("CAL009", .3), ("CAL039", .2), ("CAL041", .15), ("CAL007", .1)),
     "chiusura": (("CAL040", .35), ("CAL038", .3), ("CAL026", .2), ("CAL025", .15)),
 }
 # Esponente della capacità nella scelta di chi conclude: i migliori tirano più spesso
 SCELTA_TIRATORE = {"finalizzatori": ("CAL018", 3), "tiratori": ("CAL019", 4), "testa": ("CAL021", 3),
                    "testa_piazzato": ("CAL021", 3)}
 FASI_PER_LATO = ("cross", "dribbling", "uno_contro_uno")
+# Capacità che entrano come scarto dalla media della lega (bonus o malus), fuori dalla somma dei pesi a 1:
+# il piede debole (LEG76) premia chi usa entrambi i piedi senza abbassare in media le fasi d'attacco
+CENTRATE = {"CAL007": 70.0}   # circa la media dei titolari offensivi in lega
+DISCIPLINA_MASSIMA = 1.1   # LEG76: penalità di stile ×1,1 a disciplina 0, ×0,9 a disciplina 100
+RILANCIO = 0.25            # LEG76: quota della propensione al contropiede dopo una parata con presa
 # Fasi di squadra in cui conta l'intesa tra compagni (LEG70): coordinamento, non tecnica individuale
 FASI_INTESA = frozenset({"costruzione", "risalita", "lancio", "rifinitore", "taglio", "combinazione",
                          "pressing", "filtro", "copertura", "chiusura"})
@@ -413,7 +418,8 @@ class Interprete:
     def ricalcola(self):
         """Valori di fase senza fatica (le formule hanno pesi che sommano a 1: la fatica si toglie dopo)."""
         b = self.base
-        self.vf = {f: sum(b.get(k, 40.0) * w for k, w in formula) for f, formula in VALORI_FASE.items()}
+        self.vf = {f: sum((b.get(k, CENTRATE[k]) - CENTRATE[k] if k in CENTRATE else b.get(k, 40.0)) * w
+                          for k, w in formula) for f, formula in VALORI_FASE.items()}
 
     def penalita_fatica(self, minuto):
         return self.pen0 + self.fatica90 * max(0.0, minuto - self.entrato) / 90
@@ -485,7 +491,10 @@ def adesione(scheda, pos, compito, allenatore, dati):
     dist = [abs(scheda.tat.get(tat, 50.0) - richieste[d]) for d, tat in DIM_TAT.items()]
     scala = 1.3 - 0.6 * statistics.fmean((allenatore.comp["ins_tattico"], allenatore.comp["comunicazione"],
                                           allenatore.comp["flessibilita"])) / 100
-    return max(-4.0, min(0.5, -0.25 * (statistics.fmean(dist) - 13) * scala))
+    stile = -0.25 * (statistics.fmean(dist) - 13) * scala
+    if stile < 0:   # LEG76: la disciplina tattica (CAL045) cambia la penalità da +10% a −10%
+        stile *= DISCIPLINA_MASSIMA - 2 * (DISCIPLINA_MASSIMA - 1) * scheda.cap.get("CAL045", 50.0) / 100
+    return max(-4.0, min(0.5, stile))
 
 
 def schiera(rosa, posti, bonus=None):
@@ -1129,6 +1138,8 @@ class Partita:
                 return self.corner(A, D)
             if r < 0.28 and tipo != "ribattuta":
                 return self.tiro(A, D, "ribattuta", scegli(A.pool["finalizzatori"], rnd), None)
+            # LEG76: palla bloccata, il portiere può far ripartire subito in contropiede (rilancio con le mani, POR009)
+            return D, 0, rnd() < D.p_contro * RILANCIO * (0.8 + 0.4 * por.c("POR009", 50.0) / 100)
         return D, 0, False
 
     def segna(self, A, D, tiratore, assistente, tipo):
