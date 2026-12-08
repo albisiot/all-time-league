@@ -218,3 +218,10 @@ tr.riserva td { color: var(--tenue); }
 .evento:last-child { border-bottom: 0; }
 .evento .minuto { min-width: 30px; text-align: right; color: var(--tenue); font-variant-numeric: tabular-nums; }
 .evento .segno { width: 4px; align-self: stretch; border-radius: 2px; flex: none; }
+
+/* intesa con il tecnico */
+.intesa { display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: 1px; margin-right: 3px; }
+.intesa.ottima { background: var(--verde); } .intesa.buona { background: #a3e635; }
+.intesa.discreta { background: var(--giallo); } .intesa.scarsa { background: var(--rosso); }
+.maglia .intesa { margin-right: 4px; }
+.legenda { margin-bottom: 0; }

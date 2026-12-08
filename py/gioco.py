@@ -896,6 +896,19 @@ class Lega:
                                         for k, v in scheda.cap.items() if k in CAPACITA), key=lambda x: -x[1])
             if livello >= SOGLIA_TENDENZE:
                 d["tendenze"] = self._tendenze(scheda)
+        if (livello >= SOGLIA_TENDENZE or g.squadra == self.utente) and not g.ritirato:
+            posto = compito = None
+            if g.squadra is not None:
+                f = self._formazione(g.squadra)
+                for sc, _, p, _, cm, _ in (f.titolari if f else []):
+                    if sc.id == g.id:
+                        posto, compito = p, cm
+            i = self.intesa(g, posto, compito)
+            if i:
+                i["posto"] = posto
+                i["compito"] = COMPITI.get(compito, "") if compito else ""
+                i["ruolo"] = round(DATI.schede[g.id].valore_in(posto) - DATI.schede[g.id].livello) if posto else 0
+                d["intesa"] = i
         if g.squadra is None and self.fase == "svincolati":
             d["richiesta"] = round(self.stipendio_indicativo(g), 2)
             d["durata"] = mercato.durata(g)
@@ -931,8 +944,42 @@ class Lega:
         liberi = sorted((t for t in self.tecnici if t.stato == "libero"), key=lambda t: -t.indice)
         return [self.vista_tecnico(t) for t in liberi]
 
-    def formazione(self, numero=None):
-        numero = self.utente if numero is None else numero
+    def _allenatore_in_campo(self, numero):
+        """Il tecnico com'è in campo: con il mandato in stagione, altrimenti com'è di suo. None senza tecnico."""
+        if self.campionato is not None and not self.campionato.finito and self.per_motore is not None:
+            return self.per_motore[numero]["allenatore"]
+        t = self.squadre[numero].tecnico
+        return self._stile(t) if t is not None else None
+
+    @staticmethod
+    def giudizio_intesa(x):
+        return "ottima" if x >= 0.25 else "buona" if x >= -0.5 else "discreta" if x >= -1.5 else "scarsa"
+
+    def intesa(self, g, posto=None, compito=None, numero=None):
+        """Intesa con il tecnico (MOT023): punti di valore guadagnati o persi in ogni partita per lo stile, e le
+        tendenze più lontane da quanto chiede. Tecnico del club, o dell'utente per chi non ha club."""
+        numero = (g.squadra if g.squadra is not None else self.utente) if numero is None else numero
+        allenatore = self._allenatore_in_campo(numero)
+        scheda = DATI.schede.get(g.id)
+        if allenatore is None or scheda is None:
+            return None
+        posto = posto or scheda.posizione
+        if posto == "POR":   # i portieri non hanno tendenze di gioco: nessuna intesa da misurare
+            return None
+        valore = mp.adesione(scheda, posto, compito, allenatore, DATI) - allenatore.dissonanza
+        contrasti = []
+        if posto != "POR":
+            richieste = mp.richieste_tendenze(posto, compito, allenatore, DATI)
+            for d, tat in mp.DIM_TAT.items():
+                scarto = scheda.tat.get(tat, 50.0) - richieste[d]
+                if abs(scarto) >= 20:
+                    nome, basso, alto = DIMENSIONI[d]
+                    contrasti.append((abs(scarto), [nome, alto if scarto < 0 else basso, basso if scarto < 0 else alto]))
+        contrasti = [c for _, c in sorted(contrasti, key=lambda x: -x[0])[:3]]
+        return {"valore": round(valore, 1) + 0.0, "giudizio": self.giudizio_intesa(valore), "contrasti": contrasti,
+                "mandato": round(allenatore.dissonanza, 2), "tecnico": allenatore.nome, "tuo": numero == self.utente}
+
+    def _formazione(self, numero):
         s = self.squadre[numero]
         if len(s.rosa) < 11 or not any(g.posizione == "POR" for g in s.rosa):
             return None
@@ -947,13 +994,21 @@ class Lega:
             allenatore = self._stile(s.tecnico)
             giovani = frozenset(g.id for g in s.rosa if g.eta <= mp.ETA_GIOVANI)
         try:
-            f = mp.prepara_formazione(rosa, allenatore, DATI, giovani=giovani)
+            return mp.prepara_formazione(rosa, allenatore, DATI, giovani=giovani)
         except (ValueError, KeyError, IndexError):
             return None
-        return {"modulo": f.modulo,
-                "titolari": [{"id": sc.id, "nome": sc.nome, "posto": p, "lato": lato,
-                              "compito": COMPITI.get(cm.id if hasattr(cm, "id") else cm, "")}
-                             for sc, _, p, lato, cm, _ in f.titolari],
+
+    def formazione(self, numero=None):
+        numero = self.utente if numero is None else numero
+        f = self._formazione(numero)
+        if f is None:
+            return None
+        titolari = [{"id": sc.id, "nome": sc.nome, "posto": p, "lato": lato,
+                     "compito": COMPITI.get(cm.id if hasattr(cm, "id") else cm, ""),
+                     "intesa": round(ad, 1) + 0.0, "ruolo": round(sc.valore_in(p) - sc.livello)}  # 0 nel suo posto
+                    for sc, _, p, lato, cm, ad in f.titolari]
+        return {"modulo": f.modulo, "titolari": titolari,
+                "intesa": round(statistics.fmean(x["intesa"] + x["ruolo"] for x in titolari), 1) + 0.0,
                 "panchina": [{"id": sc.id, "nome": sc.nome, "pos": sc.posizione} for sc, _ in f.panchina]}
 
     def rosa(self, numero=None):
@@ -962,6 +1017,16 @@ class Lega:
         ordine = {p: i for i, p in enumerate(("POR", "DC", "TER", "MED", "CC", "TRQ", "ALA", "ATT"))}
         stat = self.statistiche()
         giocatori = sorted((self.breve(g, stat) for g in s.rosa), key=lambda d: (ordine.get(d["pos"], 9), -d["stima"]))
+        f = self._formazione(numero)
+        in_campo = {sc.id: (p, cm) for sc, _, p, _, cm, _ in f.titolari} if f else {}
+        for d in giocatori:   # intesa con il tecnico nel posto in cui gioca (o nel suo), se si conoscono le tendenze
+            g = self.per_id[d["id"]]
+            if numero == self.utente or self.stima(g)[2] >= SOGLIA_TENDENZE:  # i tuoi: lo dice il tuo tecnico
+                posto, compito = in_campo.get(g.id, (None, None))
+                i = self.intesa(g, posto, compito, numero=numero)
+                if i:   # come in formazione e nella scheda: stile più l'eventuale fuori ruolo
+                    sc = DATI.schede[g.id]
+                    d["intesa"] = round(i["valore"] + (sc.valore_in(posto) - sc.livello if posto else 0), 1) + 0.0
         return {"numero": numero, "nome": self.nome(numero), "colori": self.club[numero]["colori"],
                 "giocatori": giocatori, "tecnico": self.vista_tecnico(s.tecnico),
                 "monte": round(mercato.monte(s), 2), "tetto": self._cifra_tetto(self.tetto),

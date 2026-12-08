@@ -459,21 +459,26 @@ def assegna_compiti(posti, schede, allenatore, dati):
     return compiti
 
 
+def richieste_tendenze(pos, compito, allenatore, dati):
+    """Tendenza che il tecnico chiede in ogni dimensione a chi gioca in quel posto con quel compito."""
+    medie = dati.medie_tendenze.get(pos, {})
+    c = dati.compiti.get(compito)
+    esito = {}
+    for d, tat in DIM_TAT.items():
+        if c and d in c.richieste:
+            a, b = c.richieste[d]
+            esito[d] = (a + b) / 2
+        else:
+            esito[d] = medie.get(tat, 50.0) + 0.6 * (allenatore.dim[d] - 50)
+    return esito
+
+
 def adesione(scheda, pos, compito, allenatore, dati):
     """Punti persi giocando contro le proprie tendenze (0 se coerente, fino a −4)."""
     if pos == "POR":
         return 0.0
-    medie = dati.medie_tendenze.get(pos, {})
-    dim = allenatore.dim
-    c = dati.compiti.get(compito)
-    dist = []
-    for d, tat in DIM_TAT.items():
-        if c and d in c.richieste:
-            a, b = c.richieste[d]
-            richiesta = (a + b) / 2
-        else:
-            richiesta = medie.get(tat, 50.0) + 0.6 * (dim[d] - 50)
-        dist.append(abs(scheda.tat.get(tat, 50.0) - richiesta))
+    richieste = richieste_tendenze(pos, compito, allenatore, dati)
+    dist = [abs(scheda.tat.get(tat, 50.0) - richieste[d]) for d, tat in DIM_TAT.items()]
     scala = 1.3 - 0.6 * statistics.fmean((allenatore.comp["ins_tattico"], allenatore.comp["comunicazione"],
                                           allenatore.comp["flessibilita"])) / 100
     return max(-4.0, min(0.5, -0.25 * (statistics.fmean(dist) - 13) * scala))
