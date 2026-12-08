@@ -173,6 +173,8 @@ class Lega:
         self.contatori = Counter()
         self.ritirati_ids = set()
         self.salute = {}
+        self.squalifiche = {}       # DEC12: non scontate, passano alla stagione dopo (LEG65)
+        self.ordine_coppa = []      # classifica della stagione prima per la coppa; vuota: sorteggio (LEG59)
         self.liberi = []
         self.tetto = 0.0
         self.campionato = self.esito = self.per_motore = None
@@ -212,10 +214,15 @@ class Lega:
         return stato
 
     def __setstate__(self, stato):
+        stato.setdefault("squalifiche", {})   # salvataggi di prima della DEC12
+        stato.setdefault("ordine_coppa", [])
         self.__dict__.update(stato)
         mercato.RIFERIMENTO["valore"] = self.riferimento
         if self.campionato is not None:
             self.campionato.dati = DATI
+            if not self.squalifiche:
+                self.squalifiche = {"campionato": self.campionato.squalificati,
+                                    "coppa": self.campionato.squalificati_coppa}
 
     def _stile(self, t):
         """Tecnico com'è in campo (senza mandato). I tecnici generati ricevono uno stile fisso per partita."""
@@ -446,7 +453,8 @@ class Lega:
         self.u.mandati.append((m, esito))
         if m.richieste():
             self.notizia("Mandato al tecnico: " + self.descrivi_mandato(), "utente")
-        self.campionato = mp.Campionato(self.per_motore, DATI, self.rnd, salute=self.salute)
+        self.campionato = mp.Campionato(self.per_motore, DATI, self.rnd, salute=self.salute,
+                                        coppa=self.ordine_coppa, squalifiche=self.squalifiche)
         self.fase = "stagione"
 
     def descrivi_mandato(self):
@@ -498,6 +506,19 @@ class Lega:
                 durata = f"{a} giornat{'a' if a == 1 else 'e'}" if a == b else f"{a}–{b} giornate"
                 self.notizia(f"Infortunio ({gravita}, {'in allenamento' if causa == 'allenamento' else 'in partita'}): "
                              f"{self.per_id[gid].nome}, fuori {durata}.", "utente")
+        turno = c.ultima_coppa
+        if turno:  # coppa in settimana (LEG59-LEG60)
+            for p in turno["partite"]:
+                if self.utente in (p["casa"], p["ospite"]):
+                    ris = f"{p['gol'][0]}–{p['gol'][1]}"
+                    if p["rigori"]:
+                        ris += f", {p['rigori'][0]}–{p['rigori'][1]} ai rigori"
+                    esito = ("vinci la coppa" if turno["nome"] == "Finale" else "passi il turno") \
+                        if p["passa"] == self.utente else "sei eliminato"
+                    self.notizia(f"Coppa, {turno['nome'].lower()}: {self.nome(p['casa'])}–{self.nome(p['ospite'])} "
+                                 f"{ris}. {esito.capitalize()}.", "utente")
+            if turno["nome"] == "Finale":
+                self.notizia(f"{self.nome(c.coppa.vincitore)} vince la coppa.", "lega")
 
     def risolvi_meta(self):
         """Fine del girone d'andata: i club del computer decidono come in carriera() (LEG33), poi si riparte."""
@@ -530,6 +551,8 @@ class Lega:
         posizione = 1 + esito["classifica"].index(self.utente)
         fiducia_prima, obiettivo = u.direttore.fiducia, u.direttore.obiettivo
         sd.statistiche_salute(self.squadre, esito, self.salute, self.per_id)  # toglie i segni permanenti (LEG56)
+        competizioni = sd.statistiche_competizioni(self.squadre, esito)       # premi della coppa (LEG61)
+        self.ordine_coppa = list(esito["classifica"])
         titolari, rendimenti = sd.prestazioni_stagione(esito, self.per_id)
         for gid, p in esito["giocatori"].items():
             if p["presenze"]:
@@ -542,7 +565,8 @@ class Lega:
                   "utente": {"club": self.nome(self.utente), "posizione": posizione, "obiettivo": list(obiettivo),
                              "fiducia_prima": round(fiducia_prima),
                              "tecnico": u.tecnico.nome if u.tecnico else "traghettatore",
-                             "mandato": self.descrivi_mandato()}}
+                             "mandato": self.descrivi_mandato(), "coppa": self._coppa_utente(esito)},
+                  "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
         cn.fine_stagione(self.squadre, [self.per_id[i] for i in titolari if i in self.per_id], self.per_id)
         ritirati = sd.invecchia([g for s in self.squadre for g in s.rosa] + self.liberi, titolari, self.rnd, rendimenti)
         for g in ritirati:
@@ -560,7 +584,10 @@ class Lega:
         tecnici = {s.numero: s.tecnico for s in self.squadre}
         info = {"ex_calciatori_entrati": 0}
         sd.fine_stagione_tecnici(self.squadre, classifica, self.tecnici, self.riserva, ritirati, self.regole, self.rnd,
-                                 info, Counter())
+                                 info, Counter(), premi=competizioni["premi"])
+        premio = competizioni["premi"].get(self.utente)
+        if premio and u.direttore is direttori[self.utente]:
+            self.notizia(f"La proprietà apprezza il cammino in coppa: fiducia +{premio}.", "utente")
         esonerato = u.direttore is not direttori[self.utente]
         for s in self.squadre:
             if s.numero == self.utente:
@@ -823,8 +850,14 @@ class Lega:
             if p:
                 d["pres"], d["gol"], d["ass"] = p["presenze"], p["gol"], p["assist"]
                 d["voto"] = round(statistics.fmean(p["voti"]), 2) if p["voti"] else None
-        if self.campionato is not None and g.id in self.campionato.squalificati:
-            d["squal"] = True
+        squal = self.squalifiche.get("campionato", {}).get(g.id)
+        if squal:
+            d["squal"] = squal
+        squal = self.squalifiche.get("coppa", {}).get(g.id)
+        if squal:
+            d["squal_coppa"] = squal
+        if self.campionato is not None and not self.campionato.finito and g.id in self.campionato.diffidati:
+            d["diff"] = True
         return d
 
     def statistiche(self):
@@ -958,6 +991,45 @@ class Lega:
                 "giornate": len(c.giornate), "marcatori": self._marcatori(c.giocatori, 15),
                 "finale": self.esito is not None, "ultima": ultima}
 
+    def _coppa_utente(self, esito):
+        """Fin dove è arrivato l'utente in coppa: 'vinta', 'finale', 'semifinali'... oppure None senza coppa."""
+        c = esito.get("coppa")
+        if not c:
+            return None
+        if c["vincitore"] == self.utente:
+            return "vinta"
+        ultimo = None
+        for t in c["turni"]:
+            if any(self.utente in (p["casa"], p["ospite"]) for p in t["partite"]):
+                ultimo = t["nome"]
+        return ultimo.lower() if ultimo else None
+
+    def coppa(self):
+        """Tabellone della coppa della stagione (LEG59): turni giocati, prossimo turno e cammino dell'utente."""
+        c = self.campionato
+        if c is None or c.coppa is None:
+            ultima = self.storia[-1] if self.storia else None
+            return {"attiva": False, "ultima": ultima.get("coppa") if ultima else None}
+        k, nome = c.coppa, self.nome
+        turni = []
+        for t in k.turni:
+            partite = []
+            for p in t["partite"]:
+                marcatori = [[self.per_id[gid].nome if gid in self.per_id else gid, n,
+                              c.squadra_del_giocatore.get(gid) == p["casa"]] for gid, n in p["marcatori"]]
+                partite.append({"casa": p["casa"], "ospite": p["ospite"], "nc": nome(p["casa"]), "no": nome(p["ospite"]),
+                                "gol": list(p["gol"]), "rigori": list(p["rigori"]) if p["rigori"] else None,
+                                "passa": p["passa"], "marcatori": marcatori})
+            turni.append({"nome": t["nome"], "giornata": t["giornata"], "partite": partite})
+        prossimo = None
+        if not k.finita:
+            dentro = k.partecipanti()
+            prossimo = {"nome": k.nomi[len(k.turni)], "dopo": k.dopo[len(k.turni)], "squadre": len(dentro),
+                        "utente": self.utente in dentro}
+        return {"attiva": True, "turni": turni, "prossimo": prossimo,
+                "vincitore": nome(k.vincitore) if k.vincitore is not None else None,
+                "eliminato": k.eliminata(self.utente), "giornate": k.dopo, "nomi": list(k.nomi)}
+
     def calendario(self):
         """Le partite dell'utente: avversario, casa o trasferta e risultato se giocata."""
         c = self.campionato
@@ -1087,7 +1159,7 @@ def ripristina(dati):
 
 
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
-                      "notizie", "tecnico"}
+                      "notizie", "tecnico", "coppa"}
 
 
 def api(comando, argomenti="{}", avanzamento=None):
@@ -1112,6 +1184,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "tecnico": lambda: L.vista_tecnico(next(t for t in L.tecnici if t.id == a["id"])),
             "classifica": lambda: L.classifica(),
             "calendario": lambda: L.calendario(),
+            "coppa": lambda: L.coppa(),
             "elenco": lambda: L.elenco(a),
             "storia": lambda: L.storia,
             "notizie": lambda: L.notizie[::-1],

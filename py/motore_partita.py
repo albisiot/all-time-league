@@ -29,6 +29,11 @@ La condizione (0-100) cala con i minuti e risale ogni settimana; chi parte sotto
 rischia di più. Infortuni in partita (falli subiti, sforzi con poca energia) e in settimana; gravità in quattro
 classi, cambio forzato o squadra in dieci, ricaduta dopo il rientro. Lo stato vive in gioca_campionato(salute=...).
 
+Competizioni (DEC12, LEG59-LEG66): campionato a doppio girone e coppa a eliminazione diretta giocata in settimana
+(Coppa, Campionato.turno_coppa), con rigori subito dopo i 90 minuti e finale in campo neutro. Rosso diretto da 1 a
+3 giornate, squalifica ogni 5 gialli in campionato e ogni 2 in coppa, squalifiche che passano alla stagione dopo.
+A parità di punti: differenza reti, gol fatti, scontri diretti, sorteggio.
+
 Mandato del direttore sportivo (LEG32, applica_mandato): modulo, dimensione di gioco e minuti ai giovani, che il
 tecnico accetta secondo flessibilità e preferenza per i giovani; le richieste lontane dalla sua filosofia costano
 un po' di adesione a tutti.
@@ -638,8 +643,10 @@ def scegli(pool, rnd):
 
 class InCampo:
     def __init__(self, nome, formazione, allenatore, casa, salute=None):
-        """salute: {id: (energia che manca all'inizio, rischio di infortunio)}; None = senza salute e infortuni."""
+        """casa: True, False, oppure None in campo neutro (finale di coppa).
+        salute: {id: (energia che manca all'inizio, rischio di infortunio)}; None = senza salute e infortuni."""
         self.nome, self.formazione, self.all, self.casa = nome, formazione, allenatore, casa
+        self.vantaggio_casa = 0.0 if casa is None else CASA if casa else -CASA
         f, c = allenatore.fil, allenatore.comp
         self.fattore_fatica = (0.85 + 0.3 * f["pressing"] / 100) * (1.15 - 0.3 * c["prep_fisica"] / 100)
         self.salute = salute
@@ -821,7 +828,7 @@ class Partita:
                 if vittima is not None and vittima in A.campo and rnd() < INFORTUNIO_CONTATTO * vittima.rischio:
                     self.infortunio(A, vittima, "contatto")
             return "fallo"
-        x = (BASE[fase] + K * (a - d) + extra + A.mod_att - D.mod_def + (CASA if A.casa else -CASA)
+        x = (BASE[fase] + K * (a - d) + extra + A.mod_att - D.mod_def + A.vantaggio_casa
              - INFERIORITA * (A.mancanti - D.mancanti))
         ok = rnd() < sig(x)
         afase = "testa" if fase == "cross" else ("rifinitore" if fase == "filtrante" else fase)
@@ -1073,7 +1080,7 @@ class Partita:
             tiratore = A.campo[-1]
         por = D.portiere
         x = (logit(XG[tipo]) + TIRO_K * (tiratore.v(TIRO_CAP[tipo]) - 70) - PARATA_K * (por.v(PARATA_CAP[tipo]) - 70)
-             + 0.5 * (A.mod_att - D.mod_def) + (CASA if A.casa else -CASA))
+             + 0.5 * (A.mod_att - D.mod_def) + A.vantaggio_casa)
         p = sig(x)
         A.stat["tiri"] += 1
         A.stat["xg"] += p
@@ -1246,6 +1253,35 @@ class Partita:
             self.controlla_infortuni(S)
         return self.chiudi()
 
+    def serie_rigori(self):
+        """Rigori dopo i 90 minuti (LEG59): 5 per squadra, poi a oltranza; tirano i giocatori in campo, i più bravi
+        prima; ogni tiro come un rigore in partita, senza vantaggio di casa."""
+        rnd = self.rnd
+        tiratori = {S: sorted(S.campo, key=lambda g: -g.v(TIRO_CAP["rigore"])) for S in (self.casa, self.ospite)}
+
+        def tira(A, D, k):
+            t = tiratori[A][k % len(tiratori[A])]
+            x = (logit(XG["rigore"]) + TIRO_K * (t.v(TIRO_CAP["rigore"]) - 70)
+                 - PARATA_K * (D.portiere.v(PARATA_CAP["rigore"]) - 70))
+            return int(rnd() < sig(x))
+
+        segnati, tirati = [0, 0], [0, 0]
+        squadre = (self.casa, self.ospite)
+        for k in range(5):
+            for s in (0, 1):
+                segnati[s] += tira(squadre[s], squadre[1 - s], k)
+                tirati[s] += 1
+                if segnati[0] > segnati[1] + 5 - tirati[1] or segnati[1] > segnati[0] + 5 - tirati[0]:
+                    return tuple(segnati)
+        k = 5
+        while segnati[0] == segnati[1] and k < 40:
+            segnati[0] += tira(self.casa, self.ospite, k)
+            segnati[1] += tira(self.ospite, self.casa, k)
+            k += 1
+        if segnati[0] == segnati[1]:
+            segnati[0] += 1
+        return tuple(segnati)
+
     def chiudi(self):
         fine = self.minuto
         esito = {"gol": (self.casa.gol, self.ospite.gol), "stat": (self.casa.stat, self.ospite.stat),
@@ -1277,11 +1313,17 @@ class Partita:
 
 
 def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_ospite, seme, dati=None,
-                  registro=False, salute=None):
-    """salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni."""
-    casa = InCampo(nome_casa, form_casa, all_casa, True, salute)
-    ospite = InCampo(nome_ospite, form_ospite, all_ospite, False, salute)
-    return Partita(casa, ospite, seme, registro).gioca(dati)
+                  registro=False, salute=None, campo_neutro=False, rigori=False):
+    """salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni.
+    campo_neutro: nessun vantaggio di casa. rigori: in parità dopo 90 minuti serie di rigori (coppa, LEG59),
+    nell'esito come "rigori": (casa, ospite)."""
+    casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute)
+    ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute)
+    partita = Partita(casa, ospite, seme, registro)
+    esito = partita.gioca(dati)
+    if rigori and esito["gol"][0] == esito["gol"][1]:
+        esito["rigori"] = partita.serie_rigori()
+    return esito
 
 
 # ------------------------------------------------------------------ salute e carichi (DEC09, LEG51-LEG58)
@@ -1326,11 +1368,14 @@ def rischio(stato, id_, eta):
     return r * RICADUTA[1] if stato.ricaduta > 0 else r
 
 
-def recupera(stato, scheda, allenatore, eta):
-    """Una settimana: risale una quota di ciò che manca a 100 (CAL036, ALL018, età)."""
-    r = (RECUPERO * (0.7 + 0.6 * scheda.cap.get("CAL036", 50) / 100)
-         * (0.85 + 0.3 * allenatore.comp["prep_fisica"] / 100) * max(0.5, 1 - 0.04 * max(0, eta - 30)))
-    stato.condizione += min(1.0, r) * (100 - stato.condizione)
+def recupera(stato, scheda, allenatore, eta, meta=False):
+    """Una settimana: risale una quota di ciò che manca a 100 (CAL036, ALL018, età). meta: mezza settimana, nelle
+    settimane con la coppa (LEG60): due metà valgono una settimana."""
+    r = min(1.0, RECUPERO * (0.7 + 0.6 * scheda.cap.get("CAL036", 50) / 100)
+            * (0.85 + 0.3 * allenatore.comp["prep_fisica"] / 100) * max(0.5, 1 - 0.04 * max(0, eta - 30)))
+    if meta:
+        r = 1 - math.sqrt(1 - r)
+    stato.condizione += r * (100 - stato.condizione)
 
 
 def nuovo_infortunio(stato, eta, rnd):
@@ -1374,23 +1419,98 @@ def calendario(n, rnd):
     return giornate + [[(b, a) for a, b in giornata] for giornata in giornate]
 
 
+# ------------------------------------------------------------------ competizioni (DEC12, LEG59-LEG66)
+ROSSO_DIRETTO_GIORNATE = ((1, 0.60), (2, 0.30), (3, 0.10))   # LEG63: il doppio giallo vale sempre 1
+GIALLI_PER_SQUALIFICA = {"campionato": 5, "coppa": 2}         # LEG64: conteggi separati
+TURNI_COPPA = ("Turno preliminare", "Ottavi", "Quarti", "Semifinali", "Finale")
+RIPOSO_COPPA = 95.0           # LEG60: in coppa il tecnico fa riposare sotto questa condizione (90 in campionato)
+
+
+def sanziona(gid, st, gialli, squalificati, soglia, rnd):
+    """Squalifiche dopo una partita (LEG63-LEG64). Restituisce le giornate inflitte (0 se nessuna)."""
+    if st["rosso"]:
+        n = 1
+        if st["gialli"] < 2:  # rosso diretto: da 1 a 3 giornate secondo la gravità
+            x, cumulata = rnd.random(), 0.0
+            for giornate, quota in ROSSO_DIRETTO_GIORNATE:
+                cumulata += quota
+                if x < cumulata:
+                    n = giornate
+                    break
+    elif st["gialli"]:
+        gialli[gid] = gialli.get(gid, 0) + 1
+        n = 1 if gialli[gid] % soglia == 0 else 0
+    else:
+        return 0
+    if n:
+        squalificati[gid] = squalificati.get(gid, 0) + n
+    return n
+
+
+def sconta(squalificati, ids=None):
+    """Una giornata scontata da ogni squalificato (solo da quelli in ids, se dato)."""
+    for k in list(squalificati):
+        if ids is None or k in ids:
+            squalificati[k] -= 1
+            if squalificati[k] <= 0:
+                del squalificati[k]
+
+
+class Coppa:
+    """Coppa della lega (LEG59-LEG61): eliminazione diretta in partita secca, turno preliminare fino a 16 squadre,
+    in casa chi era più in basso nella stagione prima, finale in campo neutro, rigori subito dopo i 90 minuti.
+    ordine: indici dalla prima all'ultima della stagione prima (vuoto: sorteggio)."""
+
+    def __init__(self, n, ordine, giornate, rnd):
+        ordine = list(ordine) if ordine else rnd.sample(range(n), n)
+        self.posto = {i: k for k, i in enumerate(ordine)}
+        extra = max(0, n - 16)
+        self.vive = ordine[:n - 2 * extra]
+        self.preliminare = ordine[n - 2 * extra:] if extra else []
+        self.nomi = TURNI_COPPA if extra else TURNI_COPPA[1:]
+        passo = max(1, round(giornate / (len(self.nomi) + 0.75)))
+        self.dopo = [passo * (k + 1) for k in range(len(self.nomi))]   # giornate dopo le quali si gioca
+        self.turni = []                  # {"nome", "giornata", "partite": [{casa, ospite, gol, rigori, passa}]}
+        self.vincitore = self.finalista = None
+
+    @property
+    def finita(self):
+        return self.vincitore is not None
+
+    def partecipanti(self):
+        return list(self.preliminare if not self.turni and self.preliminare else self.vive)
+
+    def eliminata(self, i):
+        return any(i in (p["casa"], p["ospite"]) and p["passa"] != i for t in self.turni for p in t["partite"])
+
+
 class Campionato:
     """Doppio girone giocato una giornata alla volta (DEC16): gioca_campionato lo gioca tutto di seguito, il gioco
     (gioco.py) si ferma dopo ogni giornata e a metà stagione per le scelte dell'utente.
 
-    squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Squalifiche: 1 giornata per il rosso,
-    1 ogni 5 gialli. salute: {id: Salute}, aggiornato sul posto (si conserva tra le stagioni); None = senza
-    condizione e infortuni. Quando a_meta è vero (prima giornata del girone di ritorno) si può cambiare tecnico
-    con cambia_allenatore (LEG33). esito() chiude il campionato: va chiamata una volta sola, alla fine."""
+    squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. salute: {id: Salute}, aggiornato sul posto
+    (si conserva tra le stagioni); None = senza condizione e infortuni. Quando a_meta è vero (prima giornata del
+    girone di ritorno) si può cambiare tecnico con cambia_allenatore (LEG33). esito() chiude il campionato: va
+    chiamata una volta sola, alla fine.
 
-    def __init__(self, squadre, dati, rnd, raccogli_partite=False, salute=None):
+    DEC12: coppa = indici in ordine di classifica della stagione prima ([] per sorteggiare), None = senza coppa;
+    i turni si giocano in settimana dopo alcune giornate. squalifiche = {"campionato": {id: giornate},
+    "coppa": {...}} della carriera, aggiornato sul posto: le squalifiche non scontate passano alla stagione dopo
+    (LEG65); i gialli si contano per stagione e per competizione. A parità di punti: differenza reti, gol fatti,
+    scontri diretti tra le squadre in parità, sorteggio (LEG03)."""
+
+    def __init__(self, squadre, dati, rnd, raccogli_partite=False, salute=None, coppa=None, squalifiche=None):
         self.squadre, self.dati, self.rnd = squadre, dati, rnd
         self.raccogli_partite, self.salute = raccogli_partite, salute
         n = self.n = len(squadre)
         self.punti, self.diff, self.fatti = [0] * n, [0] * n, [0] * n
         self.vinte, self.pari, self.perse = [0] * n, [0] * n, [0] * n
-        self.squalificati = {}           # id -> giornate da scontare
-        self.gialli = {}
+        self.scontri = {}                # (a, b) -> punti di a contro b
+        squalifiche = {} if squalifiche is None else squalifiche
+        self.squalificati = squalifiche.setdefault("campionato", {})     # id -> giornate da scontare
+        self.squalificati_coppa = squalifiche.setdefault("coppa", {})
+        self.gialli, self.gialli_coppa = {}, {}
+        self.sanzioni = {"squalifiche": 0, "giornate": 0, "rossi_diretti": 0, "per_gialli": 0}
         self.giocatori = {}
         self.squadra_del_giocatore = {g.id: i for i, sq in enumerate(squadre) for g, _ in sq["rosa"]}
         self.partite = []
@@ -1398,7 +1518,9 @@ class Campionato:
         self.giornate = list(calendario(n, rnd))
         self.numero_giornata = 0         # giornate già giocate
         self.ultima = []                 # partite dell'ultima giornata: {casa, ospite, gol, marcatori}
+        self.ultima_coppa = None         # turno di coppa giocato nella settimana dell'ultima giornata
         self.infortuni, self.indisponibili = [], 0
+        self.coppa = Coppa(n, coppa, len(self.giornate), rnd) if coppa is not None else None
         if salute is not None:
             for sq in squadre:
                 for s, _ in sq["rosa"]:
@@ -1410,6 +1532,16 @@ class Campionato:
         stato["dati"], stato["cache"] = None, {}
         return stato
 
+    def __setstate__(self, stato):
+        """Salvataggi di prima della DEC12: senza coppa, scontri diretti e conteggi di coppa."""
+        stato.setdefault("scontri", {})
+        stato.setdefault("squalificati_coppa", {})
+        stato.setdefault("gialli_coppa", {})
+        stato.setdefault("sanzioni", {"squalifiche": 0, "giornate": 0, "rossi_diretti": 0, "per_gialli": 0})
+        stato.setdefault("coppa", None)
+        stato.setdefault("ultima_coppa", None)
+        self.__dict__.update(stato)
+
     @property
     def finito(self):
         return self.numero_giornata >= len(self.giornate)
@@ -1419,44 +1551,90 @@ class Campionato:
         """La prossima giornata è la prima del girone di ritorno."""
         return self.numero_giornata == len(self.giornate) // 2
 
+    @property
+    def diffidati(self):
+        """Un giallo dalla squalifica in campionato (LEG64)."""
+        soglia = GIALLI_PER_SQUALIFICA["campionato"]
+        return {k for k, v in self.gialli.items() if v % soglia == soglia - 1}
+
+    def ordina(self, spareggio=None):
+        """Punti, differenza reti, gol fatti, scontri diretti tra le squadre in parità, sorteggio (LEG03)."""
+        p, d, f = self.punti, self.diff, self.fatti
+        chiave = lambda i: (-p[i], -d[i], -f[i])
+        ordine, gruppo = [], []
+        for i in sorted(range(self.n), key=chiave) + [None]:
+            if gruppo and (i is None or chiave(i) != chiave(gruppo[0])):
+                if len(gruppo) > 1:
+                    gruppo.sort(key=lambda a: (-sum(self.scontri.get((a, b), 0) for b in gruppo if b != a),
+                                               spareggio[a] if spareggio else a))
+                ordine += gruppo
+                gruppo = []
+            if i is not None:
+                gruppo.append(i)
+        return ordine
+
     def classifica_parziale(self):
-        return sorted(range(self.n), key=lambda i: (-self.punti[i], -self.diff[i], -self.fatti[i]))
+        return self.ordina()
 
     def cambia_allenatore(self, i, allenatore):
         self.squadre[i]["allenatore"] = allenatore
         for chiave in [k for k in self.cache if k[0] == i]:
             del self.cache[chiave]
 
+    def schiera(self, i, squalificati, soglia_riposo):
+        """Formazione della squadra i senza squalificati e infortunati; riposo secondo condizione e rotazione."""
+        sq, salute = self.squadre[i], self.salute
+        assenti = frozenset(g.id for g, _ in sq["rosa"] if squalificati.get(g.id, 0) > 0
+                            or (salute is not None and salute[g.id].fuori > 0))
+        riposo, in_gara = None, {}
+        if salute is not None:
+            rot = 0.5 + sq["allenatore"].rotazione / 100
+            riposo = {g.id: round((soglia_riposo - salute[g.id].condizione) * RIPOSO[1] * rot)
+                      for g, _ in sq["rosa"] if g.id not in assenti}
+            riposo = {k: v for k, v in riposo.items() if v >= 1} or None
+            eta = sq.get("eta", {})
+            in_gara = {g.id: (PARTENZA * (100 - salute[g.id].condizione), rischio(salute[g.id], g.id, eta.get(g.id, 27)))
+                       for g, _ in sq["rosa"]}
+        chiave = (i, assenti, frozenset(riposo.items()) if riposo else None)
+        if chiave not in self.cache:
+            rosa = [x for x in sq["rosa"] if x[0].id not in assenti]
+            self.cache[chiave] = prepara_formazione(rosa, sq["allenatore"], self.dati,
+                                                    giovani=sq.get("giovani", frozenset()), riposo=riposo)
+        return self.cache[chiave], in_gara
+
+    def dopo_partita(self, e, gialli, squalificati, soglia, numero_giornata):
+        """Condizione, infortuni e squalifiche dopo una partita (campionato o coppa)."""
+        salute, rnd, squadra_del_giocatore = self.salute, self.rnd, self.squadra_del_giocatore
+        for gid, st in e["giocatori"].items():
+            if salute is not None and st["minuti"]:
+                sq = self.squadre[squadra_del_giocatore[gid]]
+                pressing = sq["allenatore"].fil["pressing"]
+                salute[gid].condizione -= CONDIZIONE_PARTITA * st["minuti"] / 90 * (0.85 + 0.3 * pressing / 100)
+                if st["infortunio"]:
+                    eta = sq.get("eta", {}).get(gid, 27)
+                    self.infortuni.append((gid, squadra_del_giocatore[gid], *nuovo_infortunio(salute[gid], eta, rnd),
+                                           st["infortunio"], numero_giornata))
+            n = sanziona(gid, st, gialli, squalificati, soglia, rnd)
+            if n:
+                self.sanzioni["squalifiche"] += 1
+                self.sanzioni["giornate"] += n
+                if st["rosso"] and st["gialli"] < 2:
+                    self.sanzioni["rossi_diretti"] += 1
+                elif not st["rosso"]:
+                    self.sanzioni["per_gialli"] += 1
+
     def gioca_giornata(self):
         squadre, dati, rnd, salute = self.squadre, self.dati, self.rnd, self.salute
-        squalificati, gialli, giocatori, cache = self.squalificati, self.gialli, self.giocatori, self.cache
-        squadra_del_giocatore = self.squadra_del_giocatore
+        giocatori, squadra_del_giocatore = self.giocatori, self.squadra_del_giocatore
         numero_giornata, giornata = self.numero_giornata, self.giornate[self.numero_giornata]
         formazioni, in_gara, infortunati = {}, {}, set()
         for i, sq in enumerate(squadre):
-            assenti = frozenset(g.id for g, _ in sq["rosa"] if squalificati.get(g.id, 0) > 0
-                                or (salute is not None and salute[g.id].fuori > 0))
-            riposo = None
+            formazioni[i], dati_gara = self.schiera(i, self.squalificati, RIPOSO[0])
+            in_gara.update(dati_gara)
             if salute is not None:
                 infortunati.update(g.id for g, _ in sq["rosa"] if salute[g.id].fuori > 0)
-                rot = 0.5 + sq["allenatore"].rotazione / 100
-                riposo = {g.id: round((RIPOSO[0] - salute[g.id].condizione) * RIPOSO[1] * rot)
-                          for g, _ in sq["rosa"] if g.id not in assenti}
-                riposo = {k: v for k, v in riposo.items() if v >= 1} or None
-                eta = sq.get("eta", {})
-                in_gara.update({g.id: (PARTENZA * (100 - salute[g.id].condizione),
-                                       rischio(salute[g.id], g.id, eta.get(g.id, 27))) for g, _ in sq["rosa"]})
-            chiave = (i, assenti, frozenset(riposo.items()) if riposo else None)
-            if chiave not in cache:
-                rosa = [x for x in sq["rosa"] if x[0].id not in assenti]
-                cache[chiave] = prepara_formazione(rosa, sq["allenatore"], dati, giovani=sq.get("giovani", frozenset()),
-                                                   riposo=riposo)
-            formazioni[i] = cache[chiave]
         self.indisponibili += len(infortunati)
-        for k in list(squalificati):
-            squalificati[k] -= 1
-            if squalificati[k] <= 0:
-                del squalificati[k]
+        sconta(self.squalificati)
         self.ultima = []
         for a, b in giornata:
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
@@ -1471,15 +1649,19 @@ class Campionato:
                 self.punti[a] += 3
                 self.vinte[a] += 1
                 self.perse[b] += 1
+                self.scontri[(a, b)] = self.scontri.get((a, b), 0) + 3
             elif gb > ga:
                 self.punti[b] += 3
                 self.vinte[b] += 1
                 self.perse[a] += 1
+                self.scontri[(b, a)] = self.scontri.get((b, a), 0) + 3
             else:
                 self.punti[a] += 1
                 self.punti[b] += 1
                 self.pari[a] += 1
                 self.pari[b] += 1
+                self.scontri[(a, b)] = self.scontri.get((a, b), 0) + 1
+                self.scontri[(b, a)] = self.scontri.get((b, a), 0) + 1
             self.ultima.append({"casa": a, "ospite": b, "gol": (ga, gb), "stat": e["stat"],
                                 "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]]})
             for gid, st in e["giocatori"].items():
@@ -1491,22 +1673,19 @@ class Campionato:
                     tot["voti"].append(st["voto"])
                 tot["gol"] += st["gol"]
                 tot["assist"] += st["assist"]
-                if salute is not None and st["minuti"]:
-                    sq = squadre[squadra_del_giocatore[gid]]
-                    pressing = sq["allenatore"].fil["pressing"]
-                    salute[gid].condizione -= CONDIZIONE_PARTITA * st["minuti"] / 90 * (0.85 + 0.3 * pressing / 100)
-                    if st["infortunio"]:
-                        eta = sq.get("eta", {}).get(gid, 27)
-                        self.infortuni.append((gid, squadra_del_giocatore[gid], *nuovo_infortunio(salute[gid], eta, rnd),
-                                               st["infortunio"], numero_giornata))
-                if st["rosso"]:
-                    squalificati[gid] = 1
-                elif st["gialli"]:
-                    gialli[gid] = gialli.get(gid, 0) + 1
-                    if gialli[gid] % 5 == 0:
-                        squalificati[gid] = 1
+            self.dopo_partita(e, self.gialli, self.squalificati, GIALLI_PER_SQUALIFICA["campionato"], numero_giornata)
             if self.raccogli_partite:
                 self.partite.append({"casa": a, "ospite": b, "gol": e["gol"], "stat": e["stat"]})
+        coppa = self.coppa
+        settimana_di_coppa = (coppa is not None and not coppa.finita
+                              and numero_giornata + 1 == coppa.dopo[len(coppa.turni)])
+        self.ultima_coppa = None
+        if settimana_di_coppa:  # LEG60: turno in settimana, il recupero si divide in due metà
+            if salute is not None:
+                for sq in squadre:
+                    for s, _ in sq["rosa"]:
+                        recupera(salute[s.id], s, sq["allenatore"], sq.get("eta", {}).get(s.id, 27), meta=True)
+            self.turno_coppa(numero_giornata)
         if salute is not None:  # la settimana: recupero, rientri, ricadute, allenamento
             for i, sq in enumerate(squadre):
                 allenatore, eta = sq["allenatore"], sq.get("eta", {})
@@ -1514,7 +1693,7 @@ class Campionato:
                 for s, _ in sq["rosa"]:
                     stato = salute[s.id]
                     e_ = eta.get(s.id, 27)
-                    recupera(stato, s, allenatore, e_)
+                    recupera(stato, s, allenatore, e_, meta=settimana_di_coppa)
                     if stato.ricaduta > 0:
                         stato.ricaduta -= 1
                     if s.id in infortunati:
@@ -1527,30 +1706,70 @@ class Campionato:
                     elif stato.fuori == 0 and rnd.random() < INFORTUNIO_SETTIMANA * rischio(stato, s.id, e_) * senza_contatto:
                         self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd), "allenamento",
                                                numero_giornata))
-        if len(cache) > 400:
-            cache.clear()
+        if len(self.cache) > 400:
+            self.cache.clear()
         self.numero_giornata += 1
+
+    def turno_coppa(self, numero_giornata):
+        """Un turno della coppa (LEG59): sorteggio, partite secche, rigori in parità, finale in campo neutro."""
+        c, squadre, rnd, salute = self.coppa, self.squadre, self.rnd, self.salute
+        nome = c.nomi[len(c.turni)]
+        lista = c.partecipanti()
+        rnd.shuffle(lista)
+        coppie = [(a, b) if c.posto[a] > c.posto[b] else (b, a) for a, b in zip(lista[::2], lista[1::2])]
+        formazioni, in_gara = {}, {}
+        for i in lista:
+            formazioni[i], dati_gara = self.schiera(i, self.squalificati_coppa, RIPOSO_COPPA)
+            in_gara.update(dati_gara)
+        sconta(self.squalificati_coppa, {g.id for i in lista for g, _ in squadre[i]["rosa"]})
+        finale = nome == "Finale"
+        turno = {"nome": nome, "giornata": numero_giornata + 1, "partite": []}
+        for a, b in coppie:
+            e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
+                              squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
+                              rnd.getrandbits(32), self.dati, salute=in_gara if salute is not None else None,
+                              campo_neutro=finale, rigori=True)
+            ga, gb = e["gol"]
+            rigori = e.get("rigori")
+            passa = a if (ga, rigori[0] if rigori else 0) > (gb, rigori[1] if rigori else 0) else b
+            turno["partite"].append({"casa": a, "ospite": b, "gol": (ga, gb), "rigori": rigori, "passa": passa,
+                                     "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]]})
+            self.dopo_partita(e, self.gialli_coppa, self.squalificati_coppa, GIALLI_PER_SQUALIFICA["coppa"],
+                              numero_giornata)
+        vincitori = [p["passa"] for p in turno["partite"]]
+        c.vive = (c.vive + vincitori) if (not c.turni and c.preliminare) else vincitori
+        c.turni.append(turno)
+        if finale:
+            p = turno["partite"][0]
+            c.vincitore, c.finalista = p["passa"], p["ospite"] if p["passa"] == p["casa"] else p["casa"]
+        self.ultima_coppa = turno
 
     def esito(self):
         """Classifica finale (indici), punti, statistiche per giocatore (con l'indice della sua squadra) e partite."""
-        n, punti, diff, fatti = self.n, self.punti, self.diff, self.fatti
-        spareggio = [self.rnd.random() for _ in range(n)]
-        classifica = sorted(range(n), key=lambda i: (-punti[i], -diff[i], -fatti[i], spareggio[i]))
-        return {"classifica": classifica, "punti": punti, "differenza": diff, "fatti": fatti,
+        spareggio = [self.rnd.random() for _ in range(self.n)]
+        classifica = self.ordina(spareggio)
+        coppa = None
+        if self.coppa is not None:
+            coppa = {"vincitore": self.coppa.vincitore, "finalista": self.coppa.finalista, "turni": self.coppa.turni}
+        return {"classifica": classifica, "punti": self.punti, "differenza": self.diff, "fatti": self.fatti,
                 "vinte": self.vinte, "pari": self.pari, "perse": self.perse,
-                "giocatori": self.giocatori, "partite": self.partite, "giornate": 2 * (n - 1),
-                "infortuni": self.infortuni, "indisponibili": self.indisponibili / (n * len(self.giornate))}
+                "giocatori": self.giocatori, "partite": self.partite, "giornate": 2 * (self.n - 1),
+                "infortuni": self.infortuni, "indisponibili": self.indisponibili / (self.n * len(self.giornate)),
+                "coppa": coppa, "sanzioni": dict(self.sanzioni)}
 
 
-def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None):
-    """squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Squalifiche: 1 giornata per il
-    rosso, 1 ogni 5 gialli. Restituisce classifica (indici), punti, statistiche per giocatore (con l'indice della sua squadra) e partite.
+def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None, coppa=None,
+                     squalifiche=None):
+    """squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Restituisce classifica (indici), punti,
+    statistiche per giocatore (con l'indice della sua squadra), partite, coppa e squalifiche.
 
     a_meta(classifica): chiamata dopo il girone d'andata con gli indici in ordine di classifica; restituisce
     {indice: nuovo allenatore} per i club che cambiano tecnico (LEG33).
 
-    salute: {id: Salute}, aggiornato sul posto (si conserva tra le stagioni); None = senza condizione e infortuni."""
-    c = Campionato(squadre, dati, rnd, raccogli_partite, salute)
+    salute: {id: Salute}, aggiornato sul posto (si conserva tra le stagioni); None = senza condizione e infortuni.
+    coppa: ordine della stagione prima ([] = sorteggio), None = senza coppa. squalifiche: quelle della carriera
+    (vedi Campionato)."""
+    c = Campionato(squadre, dati, rnd, raccogli_partite, salute, coppa, squalifiche)
     while not c.finito:
         if a_meta is not None and c.a_meta:
             for i, allenatore in a_meta(c.classifica_parziale()).items():

@@ -31,6 +31,8 @@ Tutto ciò che non esiste ancora è sostituito da modelli segnaposto dichiarati:
 - salute e carichi (DEC09, LEG51-LEG58), con il motore: condizione tra le partite, infortuni con gravità e
   rientro, rotazione; le giornate perse contano come minuti non giocati, i gravissimi lasciano un segno
   permanente. Lo stato prosegue tra le stagioni (pausa estiva). --senza-salute lo spegne;
+- competizioni (DEC12, LEG59-LEG66), con il motore: coppa della lega a eliminazione diretta in settimana (rigori
+  dopo i 90 minuti, piccolo premio di fiducia), squalifiche che passano alla stagione dopo. --senza-coppa la spegne;
 - mercato e contratti (DEC11, LEG24-LEG30, mercato.py): tetto ingaggi uguale per tutti, stipendi dal
   valore, contratti a scadenza, esordienti con opzione e prelazione, mercato degli svincolati in cui
   ogni giocatore sceglie tra stipendio e ruolo. Con --senza-mercato: limite di 3 svincolati (LEG19);
@@ -41,7 +43,7 @@ Tutto ciò che non esiste ancora è sostituito da modelli segnaposto dichiarati:
 Uso: python strumenti/simula_draft.py [--carriere 24] [--stagioni 10] [--seme 1] [--senza-motore]
      [--squadre 24] [--lotteria 25,20,16,13,10,8] [--lotteria-scelte 4] [--limite-svincolati 3]
      [--peso-tecnico 0.1] [--processi 8] [--senza-mercato] [--senza-conoscenza] [--senza-direttori]
-     [--livello-ia Normale] [--senza-mandato] [--senza-salute]
+     [--livello-ia Normale] [--senza-mandato] [--senza-salute] [--senza-coppa]
 --carriere: predefinite 24 con il motore partita, 100 senza.
 --squadre: da 20 a 30. --lotteria: percentuali di estrazione delle ultime squadre, dalla
 peggiore in su (quante ne indichi, tante partecipano); si usano solo nella variante con lotteria.
@@ -147,6 +149,7 @@ class Regole:
     livello_ia: float = 50.0   # competenza media dei direttori (LEG48)
     mandato: bool = True       # con il motore e i direttori: mandato al tecnico (LEG32)
     salute: bool = True        # con il motore: condizione e infortuni (DEC09, LEG51-LEG58)
+    coppa: bool = True         # con il motore: coppa della lega (DEC12, LEG59-LEG61)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
     obiettivo_posizioni: dict = field(default_factory=lambda: {
@@ -431,8 +434,10 @@ def libera_tecnico(s):
     s.tecnico.stato, s.tecnico.squadra, s.tecnico = "libero", None, None
 
 
-def fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_calciatori, regole, rnd, stagione, storico):
-    """LEG20-LEG22: età e ritiri, ex calciatori, ingressi dalla riserva, esoneri e nuove assunzioni."""
+def fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_calciatori, regole, rnd, stagione, storico,
+                          premi=None):
+    """LEG20-LEG22: età e ritiri, ex calciatori, ingressi dalla riserva, esoneri e nuove assunzioni.
+    premi: {numero del club: fiducia dalla coppa} (LEG61)."""
     riserva_per_id = {g.id: g for g in riserva}
     per_calciatore = {t.id_calciatore: t for t in tecnici if t.id_calciatore}
     # Ex calciatori appena ritirati: entreranno nel mercato tra i 40 e i 45 anni
@@ -469,7 +474,7 @@ def fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_calcia
     if regole.direttori:
         # DEC14: la proprietà giudica il direttore rispetto all'obiettivo; il direttore giudica il tecnico
         for posizione, s in enumerate(classifica, start=1):
-            if dr.giudizio_proprieta(s, posizione):
+            if dr.giudizio_proprieta(s, posizione, (premi or {}).get(s.numero, 0)):
                 s.direttore = dr.nuovo(rnd, regole.livello_ia)
                 s.peso_futuro = s.direttore.orizzonte
                 esoneri_direttori += 1
@@ -829,7 +834,26 @@ def statistiche_salute(squadre, esito, salute, per_id):
             "condizione_titolari": statistics.fmean(titolari) if titolari else None}
 
 
-def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=None):
+def statistiche_competizioni(squadre, esito):
+    """DEC12: squalifiche della stagione, coppa (posizione in campionato di vincitrice e finalista, rigori) e
+    premi di fiducia per i club (LEG61)."""
+    n, s = len(squadre), esito["sanzioni"]
+    out = {"squalifiche": s["squalifiche"] / n, "giornate_squalifica": s["giornate"] / n,
+           "rossi_diretti": s["rossi_diretti"], "per_gialli": s["per_gialli"] / n, "premi": {}}
+    c = esito.get("coppa")
+    if c and c["vincitore"] is not None:
+        partite = [p for t in c["turni"] for p in t["partite"]]
+        out["vincitore"] = esito["classifica"].index(c["vincitore"]) + 1
+        out["finalista"] = esito["classifica"].index(c["finalista"]) + 1
+        out["rigori"] = sum(p["rigori"] is not None for p in partite) / len(partite)
+        out["sorprese"] = sum(esito["classifica"].index(p["passa"]) > esito["classifica"].index(
+            p["ospite"] if p["passa"] == p["casa"] else p["casa"]) for p in partite) / len(partite)
+        out["premi"] = {squadre[c["vincitore"]].numero: dr.PREMIO_COPPA[0],
+                        squadre[c["finalista"]].numero: dr.PREMIO_COPPA[1]}
+    return out
+
+
+def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=None, coppa=None, squalifiche=None):
     """Doppio girone. Restituisce le squadre in ordine di classifica, le forze delle rose (senza il tecnico)
     e le prestazioni dei giocatori ({id: minuti, voti, gol, assist}).
 
@@ -837,6 +861,8 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
     Senza: la forza è quella della rosa più l'effetto segnaposto del tecnico, gol di Poisson, prestazioni None.
     a_meta(classifica parziale): dopo il girone d'andata; restituisce le squadre che hanno cambiato tecnico.
     salute: {id: motore_partita.Salute} della carriera (DEC09), aggiornato sul posto; None = senza infortuni.
+    coppa: indici della classifica della stagione prima ([] = sorteggio), None = senza coppa (DEC12).
+    squalifiche: quelle non ancora scontate della carriera, aggiornate sul posto (LEG65).
     """
     rose = {s.numero: s.forza() for s in squadre}
     if dati is not None and regole is not None and regole.motore:
@@ -857,7 +883,7 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
             return nuovi
 
         esito = motore_partita.gioca_campionato(per_motore, dati, rnd, a_meta=cambi if a_meta else None,
-                                                salute=salute)
+                                                salute=salute, coppa=coppa, squalifiche=squalifiche)
         return [squadre[i] for i in esito["classifica"]], rose, esito
     forze = {s.numero: rose[s.numero] + (effetto_tecnico(s, regole) if regole else 0.0) for s in squadre}
     punti, differenza = Counter(), Counter()
@@ -1039,6 +1065,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         return cambiate
 
     salute = {} if (regole.salute and regole.motore and dati is not None) else None
+    squalifiche = {}            # DEC12: le squalifiche non scontate passano alla stagione dopo (LEG65)
+    ordine_coppa = [] if (regole.coppa and regole.motore and dati is not None) else None  # prima stagione: sorteggio
     for numero_stagione in range(1, regole.stagioni + 1):
         if salute:
             import motore_partita
@@ -1050,7 +1078,10 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
                          for s in squadre}
             esoneri_meta = contatori["esoneri_meta"]
         classifica, forze, esito = gioca_stagione(squadre, rnd, regole, dati,
-                                                  a_meta=a_meta if regole.direttori else None, salute=salute)
+                                                  a_meta=a_meta if regole.direttori else None, salute=salute,
+                                                  coppa=ordine_coppa, squalifiche=squalifiche)
+        if ordine_coppa is not None:
+            ordine_coppa = [squadre.index(s) for s in classifica]
         stagione = {
             "classifica": [s.numero for s in classifica],
             "forza_media": statistics.fmean(forze.values()),
@@ -1068,6 +1099,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             stagione["mandato"] = statistiche_mandato(squadre, esito, per_id)
         if esito is not None and salute is not None:
             stagione["salute"] = statistiche_salute(squadre, esito, salute, per_id)
+        if esito is not None:
+            stagione["competizioni"] = statistiche_competizioni(squadre, esito)
         # Fine stagione: età e ritiri (in rosa e tra gli svincolati)
         if esito is not None:
             titolari, rendimenti = prestazioni_stagione(esito, per_id)
@@ -1088,7 +1121,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         stagione["ritiri"] = len(ritirati_ids)
         stagione["ex_calciatori_entrati"] = 0
         if not fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_ora, regole, rnd,
-                                     stagione, storico_esoneri):
+                                     stagione, storico_esoneri,
+                                     premi=stagione["competizioni"]["premi"] if esito is not None else None):
             stagione["problemi"] = ["squadra senza tecnico"]
 
         # Contratti in scadenza (DEC11): opzione e prelazione sugli esordienti, gli altri diventano svincolati
@@ -1283,6 +1317,23 @@ def analizza(risultati, regole):
             riga["Infortuni gravissimi nella lega (media)"] = round(ms("gravissimi"), 2)
             cond = [x["salute"]["condizione_titolari"] for x in st if x["salute"]["condizione_titolari"] is not None]
             riga["Condizione dei titolari a fine stagione (media)"] = round(statistics.fmean(cond), 1) if cond else "-"
+        if all("competizioni" in x for x in st):
+            mc = lambda k: statistics.fmean(x["competizioni"][k] for x in st)
+            riga["Squalifiche per squadra"] = round(mc("squalifiche"), 2)
+            riga["Squalifiche per somma di gialli per squadra"] = round(mc("per_gialli"), 2)
+            riga["Giornate di squalifica per squadra"] = round(mc("giornate_squalifica"), 2)
+            riga["Rossi diretti nella lega"] = round(mc("rossi_diretti"), 2)
+            coppe = [x["competizioni"] for x in st if "vincitore" in x["competizioni"]]
+            if coppe:
+                riga["Coppa: posizione in campionato della vincitrice (media)"] = round(
+                    statistics.fmean(x["vincitore"] for x in coppe), 2)
+                riga["Coppa: vinta dalla prima in campionato (%)"] = round(
+                    100 * sum(x["vincitore"] == 1 for x in coppe) / len(coppe), 1)
+                riga["Coppa: vinta da una squadra della metà bassa (%)"] = round(
+                    100 * sum(x["vincitore"] > regole.squadre / 2 for x in coppe) / len(coppe), 1)
+                riga["Coppa: partite decise ai rigori (%)"] = round(100 * statistics.fmean(x["rigori"] for x in coppe), 1)
+                riga["Coppa: passa la squadra più in basso in campionato (%)"] = round(
+                    100 * statistics.fmean(x["sorprese"] for x in coppe), 1)
         if all("gol_partita" in x for x in st):
             riga["Gol a partita (motore)"] = round(statistics.fmean(x["gol_partita"] for x in st), 2)
             riga["Titolari per squadra (motore, almeno metà dei minuti)"] = round(
@@ -1353,7 +1404,13 @@ def analizza(risultati, regole):
             valori = [x[chiave] for x in per_stagione if isinstance(x.get(chiave), (int, float))]
             if valori:
                 sintesi[chiave + ", media delle stagioni"] = round(statistics.fmean(valori), 1)
-        for chiave, cifre in (("Infortuni per giocatore", 2),
+        for chiave, cifre in (("Squalifiche per squadra", 2), ("Rossi diretti nella lega", 2),
+                              ("Coppa: posizione in campionato della vincitrice (media)", 2),
+                              ("Coppa: vinta dalla prima in campionato (%)", 1),
+                              ("Coppa: vinta da una squadra della metà bassa (%)", 1),
+                              ("Coppa: partite decise ai rigori (%)", 1),
+                              ("Coppa: passa la squadra più in basso in campionato (%)", 1),
+                              ("Infortuni per giocatore", 2),
                               ("Indisponibili per infortunio a squadra (media delle giornate)", 2),
                               ("Infortuni gravi o gravissimi (%)", 1), ("Infortuni in partita (%)", 1)):
             valori = [x[chiave] for x in per_stagione if isinstance(x.get(chiave), (int, float))]
@@ -1446,8 +1503,7 @@ def scrivi_rapporto(esiti, configurazioni):
          "giocatore vale quanto le sue aree con i pesi di quella posizione, meno "
          f"{PENALITA_SECONDARIA} se è una posizione secondaria e meno {PENALITA_FUORI_RUOLO} se non è sua; un posto "
          "scoperto vale zero. La forza guida draft e mercato dei club IA. Partite: doppio girone giocato da "
-         "motore_partita.py (possessi e zone, modulo e compiti del tecnico, squalifiche: 1 giornata per rosso e ogni 5 "
-         "gialli). Senza motore: gol con distribuzione di Poisson (media 1,35, fattore campo, scarto di forza pesato 0,07)."),
+         "motore_partita.py (possessi e zone, modulo e compiti del tecnico, squalifiche secondo la riga Competizioni). Senza motore: gol con distribuzione di Poisson (media 1,35, fattore campo, scarto di forza pesato 0,07)."),
         ("Club", "Tutti gestiti dal computer, ciascuno con un direttore sportivo (vedi la riga Direttori sportivi). "
          "Valuta i giocatori secondo quanto li conosce (DEC08, LEG38-LEG42, conoscenza.py: errore personale e costante, da "
          "5 punti con conoscenza zero a quasi nulla per la propria rosa, più 0,3 per anno sotto i 25; conoscenza "
@@ -1492,6 +1548,16 @@ def scrivi_rapporto(esiti, configurazioni):
          "punti persi per sempre). In partita cambio forzato, o in dieci a cambi finiti. Rientro dai gravi con "
          f"condizione {mp.RIENTRO:g}; il tecnico fa riposare chi è sotto {mp.RIPOSO[0]:g} secondo la propensione alla "
          f"rotazione. Pausa estiva di {mp.PAUSA_ESTIVA} settimane: gli infortuni lunghi proseguono."),
+        ("Competizioni", "DEC12, LEG59-LEG66, con il motore partita (la coppa si spegne con --senza-coppa). Coppa della "
+         "lega a eliminazione diretta in partita secca, giocata in settimana dopo alcune giornate: turno preliminare "
+         "tra le ultime della stagione prima fino a 16 squadre, poi ottavi, quarti, semifinali e finale in campo "
+         "neutro; in casa chi era più in basso; in parità rigori subito (5 a testa, poi a oltranza). Nella settimana "
+         f"di coppa il recupero si divide in due metà e il tecnico fa riposare sotto {mp.RIPOSO_COPPA:g}. Fiducia: "
+         f"+{dr.PREMIO_COPPA[0]} alla vincitrice e +{dr.PREMIO_COPPA[1]} alla finalista, se il direttore non è già "
+         "esonerato. Squalifiche: doppio giallo 1 giornata, rosso diretto da 1 a 3 (60%, 30%, 10%), una giornata ogni "
+         f"{mp.GIALLI_PER_SQUALIFICA['campionato']} gialli in campionato e ogni {mp.GIALLI_PER_SQUALIFICA['coppa']} in "
+         "coppa, conteggi separati; le squalifiche non scontate passano alla stagione dopo. A parità di punti: "
+         "differenza reti, gol fatti, scontri diretti, sorteggio."),
         ("Catalogo", "Tutti i giocatori del database, fasce S-D. Il bacino iniziale estrae a sorte, per fascia e ruolo, "
          "il 20% degli S, il 30% degli A e il 40% di B, C e D; il resto è la riserva da cui escono le classi annuali."),
         ("Draft iniziale", "Ordine sorteggiato, invertito a ogni giro, fino a 25 giocatori. Negli ultimi giri si "
@@ -1538,7 +1604,7 @@ def scrivi_rapporto(esiti, configurazioni):
          f"la squadra è affidata a un traghettatore di indice {INDICE_SENZA_TECNICO}; i tecnici generati hanno filosofia "
          f"casuale e competenze vicine all'indice. Senza motore: segnaposto di {Regole.peso_tecnico} punti di forza per "
          f"punto di indice sopra o sotto {CENTRO_TECNICI}. Le forze nelle tabelle sono quelle delle rose, senza il tecnico."),
-        ("Limiti", "Nessun utente umano, nessun infortunio, nessuna coppa; i tecnici generati non hanno ancora una "
+        ("Limiti", "Nessun utente umano; i tecnici generati non hanno ancora una "
          "scheda ricavata dalla carriera del calciatore. Con il motore le carriere sono meno numerose (è più lento): "
          "le percentuali vanno lette con il loro margine d'errore."),
     ]
@@ -1579,6 +1645,8 @@ def main():
                         help="i direttori non danno il mandato al tecnico (LEG32)")
     parser.add_argument("--senza-salute", action="store_true",
                         help="con il motore: senza condizione tra le partite e infortuni (DEC09)")
+    parser.add_argument("--senza-coppa", action="store_true",
+                        help="con il motore: senza la coppa della lega (DEC12)")
     parser.add_argument("--livello-ia", default="Normale", choices=list(dr.LIVELLI),
                         help="competenza media dei direttori sportivi del computer (LEG48)")
     parser.add_argument("--senza-motore", action="store_true",
@@ -1621,7 +1689,7 @@ def main():
                   peso_tecnico=args.peso_tecnico, motore=not args.senza_motore,
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
-                  mandato=not args.senza_mandato, salute=not args.senza_salute,
+                  mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
                   soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,

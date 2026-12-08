@@ -30,6 +30,7 @@ FIDUCIA_DENTRO = 5         # obiettivo centrato
 FIDUCIA_SOPRA = (10, 3)    # sopra l'obiettivo: base + per posizione, fino a FIDUCIA_MASSIMA_PASSO
 FIDUCIA_SOTTO = (10, 5)    # sotto: base + per posizione
 FIDUCIA_MASSIMA_PASSO = 25
+PREMIO_COPPA = (5, 2)       # LEG61: fiducia per la vittoria della coppa e per la finale persa
 META_STAGIONE = 3          # posizioni sotto l'obiettivo a metà stagione per cambiare tecnico (pazienza 1)
 SCARTO_TAGLIO = 5.0        # lo svincolato deve valere almeno tanto più del tagliato, secondo il club
 TAGLI_MASSIMI = 1          # per club e sessione
@@ -104,8 +105,9 @@ def distanza(s, posizione):
     return posizione - basso if posizione > basso else posizione - alto if posizione < alto else 0
 
 
-def giudizio_proprieta(s, posizione):
-    """LEG35: aggiorna la fiducia; restituisce True se il direttore è esonerato."""
+def giudizio_proprieta(s, posizione, premio=0):
+    """LEG35: aggiorna la fiducia; restituisce True se il direttore è esonerato. premio: fiducia dalla coppa
+    (LEG61), aggiunta solo se il direttore resta: la coppa non salva dall'esonero."""
     d = s.direttore
     scarto = distanza(s, posizione)
     if scarto == 0:
@@ -115,6 +117,8 @@ def giudizio_proprieta(s, posizione):
     else:
         passo = -min(FIDUCIA_MASSIMA_PASSO, FIDUCIA_SOTTO[0] + FIDUCIA_SOTTO[1] * scarto)
     d.fiducia = max(0.0, min(100.0, d.fiducia + passo))
+    if d.fiducia > 0:
+        d.fiducia = min(100.0, d.fiducia + premio)
     d.stagioni += 1
     d.stagioni_sotto = d.stagioni_sotto + 1 if scarto > 0 else 0
     return d.fiducia <= 0

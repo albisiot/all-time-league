@@ -275,7 +275,8 @@ function filtriElenco(ammessi = null) {
 }
 
 function voceGiocatore(g, destra = null) {
-  const inf = g.inf ? `<span class="etichetta rossa">${esc(g.inf[0])}</span>` : "";
+  const inf = (g.inf ? `<span class="etichetta rossa">${esc(g.inf[0])}</span>` : "")
+    + (g.squal ? `<span class="etichetta rossa">squalificato</span>` : g.diff ? `<span class="etichetta gialla">diffidato</span>` : "");
   const extra = [g.titolare ? '<span class="etichetta verde">titolare</span>' : "", g.ex ? '<span class="etichetta gialla">tuo ex</span>' : "",
     g.offerta ? `<span class="etichetta verde">offerta ${num(g.offerta)}</span>` : ""].join("");
   return `<button class="voce" data-giocatore="${esc(g.id)}">${posB(g.pos)}
@@ -363,6 +364,25 @@ function partite(ultima) {
   }).join("");
 }
 
+// Coppa (LEG59): partite con i rigori, chi passa in grassetto
+function partiteCoppa(lista) {
+  return lista.map((m) => {
+    const mia = m.casa === stato.utente || m.ospite === stato.utente;
+    const nome = (i, n) => (m.passa === i ? `<b>${esc(n)}</b>` : esc(n));
+    const marc = m.marcatori.map(([n, g]) => `${esc(n)}${g > 1 ? " ×" + g : ""}`).join(", ");
+    const sotto = [m.rigori ? `${m.rigori[0]}–${m.rigori[1]} ai rigori` : "", mia && marc ? marc : ""].filter(Boolean).join(" · ");
+    return `<div class="partita ${mia ? "mia" : ""}"><span class="casa">${nome(m.casa, m.nc)}</span><span class="ris">${m.gol[0]}–${m.gol[1]}</span><span>${nome(m.ospite, m.no)}</span>
+      ${sotto ? `<div class="marcatori">${sotto}</div>` : ""}</div>`;
+  }).join("");
+}
+function statoCoppa(cp) {
+  if (cp.vincitore) return cp.eliminato ? "La tua coppa è finita." : "Hai vinto la coppa: la proprietà ne terrà conto.";
+  if (cp.eliminato) return `Sei fuori dalla coppa. Prossimo turno: ${cp.prossimo.nome.toLowerCase()}, dopo la giornata ${cp.prossimo.dopo}.`;
+  const p = cp.prossimo;
+  return p.utente ? `Coppa: giochi ${p.nome === "Finale" ? "la finale" : `il turno: ${p.nome.toLowerCase()}`} dopo la giornata ${p.dopo}.`
+    : `Coppa: entri agli ottavi; prima si gioca il turno preliminare dopo la giornata ${p.dopo}.`;
+}
+
 function ufficioStagione() {
   const p = stato.prossima;
   return `<div class="carta evidenza">
@@ -379,11 +399,15 @@ function ufficioStagione() {
 async function ultimaGiornata() {
   const box = $("#ultima-giornata");
   if (!box) return;
-  const c = await chiama("classifica");
+  const [c, cp] = await Promise.all([chiama("classifica"), chiama("coppa")]);
   if (!c.ultima.length || !$("#ultima-giornata")) return;
   const mie = c.righe.findIndex((r) => r.n === stato.utente);
   const vicini = c.righe.slice(Math.max(0, mie - 3), mie + 4);
+  const turno = cp.attiva && cp.turni.length && cp.turni[cp.turni.length - 1].giornata === c.giornata ? cp.turni[cp.turni.length - 1] : null;
+  const mioTurno = turno && turno.partite.filter((m) => m.casa === stato.utente || m.ospite === stato.utente);
   box.innerHTML = `<h3>Giornata ${c.giornata}</h3><div class="carta">${partite(c.ultima)}</div>
+    ${mioTurno && mioTurno.length ? `<h3>Coppa · ${esc(turno.nome)}</h3><div class="carta">${partiteCoppa(mioTurno)}</div>` : ""}
+    ${cp.attiva ? `<p class="tenue piccolo">${statoCoppa(cp)}</p>` : ""}
     <h3>Classifica</h3><div class="carta">${tabellaClassifica(vicini, Math.max(0, mie - 3))}
     <div class="bottoni"><button class="bottone secondario piccolo" data-azione="vai-lega">Classifica completa</button></div></div>`;
 }
@@ -403,7 +427,8 @@ function riepilogo(r) {
   return `<div class="carta evidenza"><h2>Stagione ${r.stagione}: ${u.posizione}° posto</h2>
       <p>${esc(u.club)} · obiettivo ${u.obiettivo[0]}°–${u.obiettivo[1]}° · <b>${esito}</b></p>
       <div class="cifre"><div class="cifra"><b>${u.fiducia_prima} → ${u.fiducia_dopo}</b><span>fiducia</span></div>
-        <div class="cifra"><b>${esc(r.campione)}</b><span>campione</span></div></div>
+        <div class="cifra"><b>${esc(r.campione)}</b><span>campione</span></div>
+        ${r.coppa ? `<div class="cifra"><b>${esc(r.coppa)}</b><span>coppa${u.coppa ? ` · tu: ${esc(u.coppa)}` : ""}</span></div>` : ""}</div>
       <p class="tenue piccolo">Tecnico: ${esc(u.tecnico)} · mandato: ${esc(u.mandato)}</p></div>
     <h3>Classifica finale</h3><div class="carta">${tabellaClassifica(r.classifica, 0, u.obiettivo)}</div>
     <h3>Marcatori</h3><div class="carta">${r.marcatori.map((m, i) => `<div class="piccolo">${i + 1}. <a data-giocatore="${esc(m.id)}">${esc(m.nome)}</a> <span class="tenue">${esc(m.club)}</span> — ${m.gol} gol</div>`).join("")}</div>`;
@@ -527,16 +552,25 @@ async function vistaRosa(v) {
 }
 
 // La lega è divisa in sezioni (una alla volta) invece di una pagina lunga otto schermate.
-const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["marcatori", "Marcatori"], ["calendario", "Calendario"], ["club", "Club"]];
+const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["calendario", "Calendario"], ["club", "Club"]];
 let sezioneLega = "classifica";
 async function vistaLega(v) {
   v.innerHTML = `<div class="vuoto">Carico…</div>`;
-  const [c, cal] = await Promise.all([chiama("classifica"), chiama("calendario")]);
+  const [c, cal, cp] = await Promise.all([chiama("classifica"), chiama("calendario"), chiama("coppa")]);
   const ob = stato.obiettivo;
   const sezioni = {
     classifica: () => `<h3 style="margin-top:0">${c.finale ? "Classifica finale" : c.giornata ? `Giornata ${c.giornata} di ${c.giornate}` : "Classifica"}</h3>
       <div class="carta">${c.righe.length ? tabellaClassifica(c.righe, 0, ob) : '<span class="tenue">Il campionato non è ancora cominciato.</span>'}
-        <p class="tenue piccolo">Tocca un club per vederne la rosa. In giallo la zona del tuo obiettivo.</p></div>`,
+        <p class="tenue piccolo">Tocca un club per vederne la rosa. In giallo la zona del tuo obiettivo.
+          A parità di punti contano differenza reti, gol fatti, scontri diretti e infine il sorteggio.</p></div>`,
+    coppa: () => {
+      if (!cp.attiva) return `<div class="vuoto">${cp.ultima ? `L'ultima coppa l'ha vinta ${esc(cp.ultima)}.<br>` : ""}La coppa comincia con il campionato.</div>`;
+      return `<div class="carta ${cp.vincitore ? "evidenza" : ""}">${cp.vincitore ? `<h2>${esc(cp.vincitore)} vince la coppa</h2>` : "<h2>Coppa della lega</h2>"}
+          <p class="tenue piccolo">${statoCoppa(cp)}</p>
+          <p class="tenue piccolo">Partita secca, in casa chi era più in basso nella stagione prima, finale in campo neutro;
+            in parità subito i rigori. Si gioca in settimana: ${cp.nomi.map((n, i) => `${n.toLowerCase()} dopo la giornata ${cp.giornate[i]}`).join(", ")}.</p></div>
+        ${cp.turni.slice().reverse().map((t) => `<h3>${esc(t.nome)} · dopo la giornata ${t.giornata}</h3><div class="carta">${partiteCoppa(t.partite)}</div>`).join("")}`;
+    },
     risultati: () => (c.ultima.length ? `<h3 style="margin-top:0">Giornata ${c.giornata}</h3><div class="carta">${partite(c.ultima)}</div>`
       : '<div class="vuoto">Nessuna giornata giocata</div>'),
     marcatori: () => (c.marcatori.length ? `<div class="carta">${tabellaAPezzi(
@@ -562,9 +596,9 @@ async function vistaNotizie(v) {
   if (vistaStoria) {
     const storia = await chiama("storia");
     v.innerHTML = `<div class="filtri"><button class="chip" data-azione="notizie">Notizie</button><button class="chip attiva">Storia</button></div>
-      ${storia.length ? storia.slice().reverse().map((r) => `<div class="carta"><b>Stagione ${r.stagione}</b> · campione ${esc(r.campione)}<br>
+      ${storia.length ? storia.slice().reverse().map((r) => `<div class="carta"><b>Stagione ${r.stagione}</b> · campione ${esc(r.campione)}${r.coppa ? ` · coppa ${esc(r.coppa)}` : ""}<br>
         <span class="tenue piccolo">${esc(r.utente.club)}: ${r.utente.posizione}° (obiettivo ${r.utente.obiettivo[0]}°–${r.utente.obiettivo[1]}°),
-        fiducia ${r.utente.fiducia_prima} → ${r.utente.fiducia_dopo}, tecnico ${esc(r.utente.tecnico)}.
+        fiducia ${r.utente.fiducia_prima} → ${r.utente.fiducia_dopo}, tecnico ${esc(r.utente.tecnico)}${r.utente.coppa ? `, coppa: ${esc(r.utente.coppa)}` : ""}.
         Capocannoniere: ${r.marcatori[0] ? `${esc(r.marcatori[0].nome)} (${r.marcatori[0].gol})` : "—"}</span></div>`).join("") : '<div class="vuoto">Nessuna stagione conclusa</div>'}
       <div class="bottoni"><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
     return;
@@ -598,7 +632,11 @@ async function mostraGiocatore(id) {
       <div class="cerca"><input id="offerta" type="number" min="0.3" step="0.05" value="${(g.offerta || g.richiesta).toFixed(2)}">
       <button class="bottone" data-azione="offri" data-id="${esc(g.id)}">Offri</button>
       ${g.offerta ? `<button class="bottone secondario" data-azione="ritira" data-id="${esc(g.id)}">Ritira</button>` : ""}</div></div>` : "";
-  const sal = g.inf ? `<span class="etichetta rossa">infortunio ${esc(g.inf[0])}: ${g.inf[1] === g.inf[2] ? g.inf[1] : g.inf[1] + "–" + g.inf[2]} giornate</span>` : "";
+  const giornate = (n) => `${n} giornat${n === 1 ? "a" : "e"}`;
+  const sal = (g.inf ? `<span class="etichetta rossa">infortunio ${esc(g.inf[0])}: ${g.inf[1] === g.inf[2] ? g.inf[1] : g.inf[1] + "–" + g.inf[2]} giornate</span>` : "")
+    + (g.squal ? `<span class="etichetta rossa">squalificato in campionato: ${giornate(g.squal)}</span>` : "")
+    + (g.squal_coppa ? `<span class="etichetta rossa">squalificato in coppa: ${giornate(g.squal_coppa)}</span>` : "")
+    + (g.diff ? `<span class="etichetta gialla">diffidato: al prossimo giallo salta una giornata</span>` : "");
   apriFoglio(`<h2>${esc(g.nome)} ${fasciaB(g.fascia)}</h2>
     <p class="tenue">${posB(g.pos)} ${esc(g.nome_pos)}${g.sec.length ? " · anche " + g.sec.join(", ") : ""} · ${g.eta} anni · ${esc(g.naz || "—")}
       ${g.anno ? " · nato nel " + g.anno : ""}${g.piede ? " · piede " + esc(g.piede) : ""}${g.altezza ? " · " + g.altezza + " cm" : ""} ${sal}</p>
