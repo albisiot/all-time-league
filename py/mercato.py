@@ -2,7 +2,7 @@
 
 Lega chiusa con le stesse risorse per tutti:
 - tetto ingaggi uguale per tutti i club, rigido, pari a MARGINE_TETTO volte il monte ingaggi medio della lega
-  a inizio estate, prima delle scadenze;
+  a inizio estate, prima delle scadenze; il margine si sceglie a inizio partita (TETTI, LEG67), anche senza tetto;
 - stipendio fissato alla firma dal valore atteso nel contratto, rispetto alla forza media degli undici della lega
   in quel momento (1 credito): raddoppia ogni RADDOPPIO punti, con un minimo;
 - contratti da 1 a 5 stagioni: nel draft iniziale scadenze sfalsate da 1 a 4; dal draft annuale contratto da
@@ -11,7 +11,8 @@ Lega chiusa con le stesse risorse per tutti:
   mercato entra nel tetto (prelazione); tutti gli altri diventano svincolati;
 - mercato degli svincolati: ogni svincolato sceglie tra i club che lo vogliono e hanno spazio nel tetto. Conta lo
   stipendio offerto (chi ha più spazio offre fino al 30% in più), il ruolo promesso (titolare, e quanto più forte
-  dei titolari del suo ruolo), poi un poco il club di prima e la forza della squadra;
+  dei titolari del suo ruolo), poi un poco il club di prima e la forza della squadra; senza tetto lo stipendio
+  conta solo fino al premio massimo sopra la richiesta;
 - firme per tornare ai minimi di ruolo: sempre possibili allo stipendio minimo, anche oltre il tetto.
 
 I club decidono chi vale il posto da titolare secondo la propria stima (conoscenza.py), non il valore reale.
@@ -31,6 +32,7 @@ RIFERIMENTO = {"valore": 70.0}
 RADDOPPIO = 6.0             # punti di valore per raddoppiare lo stipendio
 MINIMO = 0.3                # stipendio minimo in crediti
 MARGINE_TETTO = 1.03        # tetto = margine × monte ingaggi medio della lega
+TETTI = {"Stretto": 1.00, "Normale": MARGINE_TETTO, "Largo": 1.15, "Nessuno": math.inf}  # scelta a inizio partita
 DURATA_INIZIALE = (1, 4)    # contratti del draft iniziale: scadenze sfalsate
 DURATA_ESORDIENTE = 3
 OPZIONE_ESORDIENTE = 2      # stagioni in più a scelta del club
@@ -84,13 +86,14 @@ def contratti_iniziali(squadre, rnd):
             firma(g, s, stipendio_di_mercato(g), rnd.randint(*DURATA_INIZIALE))
 
 
-def tetto(squadre):
-    """Inizio estate, prima delle scadenze: margine × monte ingaggi medio della lega. Aggiorna anche il valore di
-    riferimento degli stipendi."""
+def tetto(squadre, margine=None):
+    """Inizio estate, prima delle scadenze: margine × monte ingaggi medio della lega (predefinito MARGINE_TETTO;
+    math.inf = senza tetto). Aggiorna anche il valore di riferimento degli stipendi."""
     RIFERIMENTO["valore"] = statistics.fmean(s.forza() for s in squadre)
     for s in squadre:
         s.morto = 0.0  # i tagli pesano solo sulla stagione in cui avvengono
-    return MARGINE_TETTO * statistics.fmean(monte(s) for s in squadre)
+    margine = MARGINE_TETTO if margine is None else margine
+    return math.inf if math.isinf(margine) else margine * statistics.fmean(monte(s) for s in squadre)
 
 
 def contratto_esordiente(g, s, numero_scelta, scelte_totali):
@@ -166,7 +169,11 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
         candidati = sorted(candidati + [g for g in liberi if g.id in offerte_utente and g.id not in visti], key=ordine)
     firmati = set()
 
+    senza_tetto = math.isinf(valore_tetto)
+
     def utilita(s, g, offerta, richiesta, titolare, margine):
+        if senza_tetto:  # LEG67: senza tetto i soldi non costano; oltre il premio massimo non convincono di più
+            offerta = min(offerta, richiesta * (1 + PREMIO_MASSIMO))
         return (PESO_SOLDI * math.log(offerta / richiesta) + PESO_TITOLARE * titolare
                 + PESO_RUOLO * max(0.0, min(10.0, margine))
                 + (PESO_LEALTA if g.ex_squadra == s.numero else 0.0)
@@ -261,5 +268,5 @@ def libera(g):
 
 def riepilogo(squadre, valore_tetto):
     monti = [monte(s) for s in squadre]
-    return {"tetto": valore_tetto, "monte_medio": statistics.fmean(monti), "monte_max": max(monti),
+    return {"tetto": valore_tetto if math.isfinite(valore_tetto) else None, "monte_medio": statistics.fmean(monti), "monte_max": max(monti),
             "monte_min": min(monti), "sopra_tetto": sum(m > valore_tetto + 1e-9 for m in monti)}

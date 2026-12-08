@@ -161,6 +161,7 @@ class Regole:
     peso_tecnico: float = 0.1
     motore: bool = True             # partite giocate da motore_partita.py; False = gol di Poisson (segnaposto)
     mercato: bool = True            # contratti, tetto ingaggi e mercato degli svincolati (mercato.py, DEC11)
+    margine_tetto: float = None     # tetto = margine × monte medio; None = mercato.MARGINE_TETTO, inf = senza (LEG67)
     tecnici_iniziali: float = 0.6   # quota dei tecnici disponibili che entra nella lega all'inizio
     ingressi_tecnici: int = 3       # tecnici che entrano dalla riserva a ogni stagione
     eta_tecnico: tuple = (40, 55, 46)       # chi entra dalla riserva nelle stagioni successive
@@ -1130,7 +1131,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         if regole.mercato:
             for g in liberi:
                 mercato.libera(g)
-            valore_tetto = mercato.tetto(squadre)
+            valore_tetto = mercato.tetto(squadre, regole.margine_tetto)
             mercato.scadenze(squadre, liberi, valore_tetto, regole, contatori)
 
         # Draft annuale
@@ -1282,7 +1283,7 @@ def analizza(risultati, regole):
         riga["Tecnici generati in panchina (media)"] = round(statistics.fmean(x["generati_in_panchina"] for x in st), 2)
         if all("mercato" in x for x in st):
             mm = lambda k: round(statistics.fmean(x["mercato"][k] for x in st), 2)
-            riga["Tetto ingaggi (crediti)"] = mm("tetto")
+            riga["Tetto ingaggi (crediti)"] = mm("tetto") if all(x["mercato"]["tetto"] is not None for x in st) else "nessuno"
             riga["Monte ingaggi: medio / più alto / più basso"] = f'{mm("monte_medio")} / {mm("monte_max")} / {mm("monte_min")}'
             riga["Club sopra il tetto (media)"] = mm("sopra_tetto")
             riga["Contratti scaduti (media)"] = mm("scaduti")
@@ -1354,7 +1355,9 @@ def analizza(risultati, regole):
         "Bacino iniziale": "completo" if all(v >= 1 for v in regole.bacino.values()) else "estratto a sorte",
         "Carriere simulate": n,
         "Partite": f"motore partita {__import__('motore_partita').VERSIONE}" if regole.motore else "gol di Poisson (segnaposto)",
-        "Mercato": "contratti e tetto ingaggi (DEC11)" if regole.mercato else "senza contratti, limite LEG19",
+        "Mercato": ("senza contratti, limite LEG19" if not regole.mercato else "contratti senza tetto ingaggi"
+                    if regole.margine_tetto is not None and math.isinf(regole.margine_tetto)
+                    else f"contratti e tetto ingaggi {regole.margine_tetto or mercato.MARGINE_TETTO:g} (DEC11)"),
         "Forza: 1ª scelta meno media": round(forze_iniziali[0] - statistics.fmean(forze_iniziali), 2),
         "Forza: posizione migliore meno peggiore": round(max(forze_iniziali) - min(forze_iniziali), 2),
         "Titoli stagione 1 delle prime 3 posizioni (%)": round(titoli_top3, 1),
@@ -1567,7 +1570,8 @@ def scrivi_rapporto(esiti, configurazioni):
          "raggiunge; i club IA completano la rosa fino a 25. Senza mercato: oltre i minimi al massimo 3 svincolati a "
          "stagione (regola provvisoria LEG19). Se gli svincolati mancano, integrazione dalla riserva."),
         ("Mercato e contratti", "DEC11, regole LEG24-LEG30, in mercato.py (si spegne con --senza-mercato). Tetto ingaggi uguale per "
-         f"tutti, rigido: {mercato.MARGINE_TETTO:g} volte il monte ingaggi medio della lega a inizio estate. Stipendio "
+         f"tutti, rigido: {mercato.MARGINE_TETTO:g} volte il monte ingaggi medio della lega a inizio estate (con --tetto: "
+         "Stretto 1, Largo 1,15, Nessuno; senza tetto lo stipendio convince solo fino al 30% sopra la richiesta, LEG67). Stipendio "
          "fissato alla firma: 1 credito per un giocatore che vale quanto la forza media degli undici della lega, "
          f"raddoppia ogni {mercato.RADDOPPIO:g} punti (valore atteso: crescita possibile e declino delle prossime "
          f"stagioni a metà), minimo {mercato.MINIMO:g}. Contratti: draft iniziale da {mercato.DURATA_INIZIALE[0]} a "
@@ -1647,6 +1651,8 @@ def main():
                         help="con il motore: senza condizione tra le partite e infortuni (DEC09)")
     parser.add_argument("--senza-coppa", action="store_true",
                         help="con il motore: senza la coppa della lega (DEC12)")
+    parser.add_argument("--tetto", default="Normale", choices=list(mercato.TETTI),
+                        help="tetto ingaggi (LEG67): Stretto 1, Normale 1,03, Largo 1,15 volte il monte medio; Nessuno")
     parser.add_argument("--livello-ia", default="Normale", choices=list(dr.LIVELLI),
                         help="competenza media dei direttori sportivi del computer (LEG48)")
     parser.add_argument("--senza-motore", action="store_true",
@@ -1690,7 +1696,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

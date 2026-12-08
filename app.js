@@ -94,6 +94,10 @@ const NOMI_FASI = {
 };
 const POSIZIONI = ["POR", "DC", "TER", "MED", "CC", "TRQ", "ALA", "ATT"];
 const RUOLO_POS = { POR: "Portiere", DC: "Difensore", TER: "Difensore", MED: "Centrocampista", CC: "Centrocampista", TRQ: "Centrocampista", ALA: "Attaccante", ATT: "Attaccante" };
+// Tetto ingaggi a scelta (LEG67): margine sul monte ingaggi medio della lega
+const TETTI = [["Stretto", "Stretto: pari al monte medio"], ["Normale", "Normale: monte medio + 3%"],
+  ["Largo", "Largo: monte medio + 15%"], ["Nessuno", "Nessun tetto"]];
+const tettoT = (x) => (x == null ? "nessuno" : num(x));
 const RUOLI_BREVI = { Portiere: "POR", Difensore: "DIF", Centrocampista: "CEN", Attaccante: "ATT" };
 
 function stemma(colori, nome = "") {
@@ -179,6 +183,8 @@ function vistaIniziale(salvataggio) {
         <div class="riga-form"><label>Difficoltà</label><select id="n-livello">${["Facile", "Normale", "Difficile", "Esperto"].map((l) => `<option ${l === "Normale" ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       </div>
       <div class="riga-form"><label>Posizione nel draft iniziale</label><select id="n-posizione"><option value="">Sorteggio</option>${Array.from({ length: 30 }, (_, i) => `<option value="${i + 1}">${i + 1}ª scelta</option>`).join("")}</select></div>
+      <div class="riga-form"><label>Tetto ingaggi</label><select id="n-tetto">${TETTI.map(([k, t]) => `<option value="${k}" ${k === "Normale" ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div class="tenue piccolo" style="margin-top:4px">Uguale per tutti i club, ricalcolato ogni estate sul monte ingaggi medio della lega. Senza tetto conta di più il ruolo promesso e la forza della squadra.</div></div>
       <label class="riga-form"><input type="checkbox" id="n-esonero" checked> La proprietà può esonerarti</label>
       ${salvataggio ? `<p class="tenue piccolo">La nuova carriera sostituisce quella salvata.</p>` : ""}
       <div class="bottoni"><button class="bottone" data-azione="nuova">Crea la lega</button></div>
@@ -196,7 +202,7 @@ async function nuovaCarriera() {
   const args = {
     nome: $("#n-nome").value, colori: [$("#n-c1").value, $("#n-c2").value], squadre: Number($("#n-squadre").value),
     livello: $("#n-livello").value, posizione: $("#n-posizione").value ? Number($("#n-posizione").value) : null,
-    esonero: $("#n-esonero").checked,
+    esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value,
   };
   if (args.posizione && args.posizione > args.squadre) return avviso(`Con ${args.squadre} squadre la posizione va da 1 a ${args.squadre}`);
   scheda = "ufficio";
@@ -467,7 +473,7 @@ function ufficioRinnovi() {
   const sc = stato.scadenze;
   const nomi = { opzione: "Esercita l'opzione", prelazione: "Prelazione", libera: "Lascia andare" };
   return `<div class="carta evidenza"><h2>Contratti in scadenza</h2>
-      <p>Tetto ingaggi <b>${num(stato.tetto)}</b> · monte attuale <b>${num(stato.monte)}</b></p>
+      <p>Tetto ingaggi <b>${tettoT(stato.tetto)}</b> · monte attuale <b>${num(stato.monte)}</b></p>
       <p class="tenue piccolo">Gli esordienti hanno l'opzione del club (2 stagioni a stipendio doppio) e, fino a 24 anni, la prelazione allo stipendio di mercato.
       Gli altri diventano svincolati: potrai fare loro un'offerta, e preferiscono un poco il club di prima.</p></div>
     ${sc.length ? sc.map((g) => `<div class="carta">${voceGiocatore(g, `${num(g.stip)}<small>stipendio</small>`)}
@@ -480,10 +486,11 @@ function ufficioRinnovi() {
 
 function ufficioSvincolati() {
   return `<div class="carta evidenza"><h2>Mercato degli svincolati</h2>
-      <div class="cifre"><div class="cifra"><b>${num(stato.spazio)}</b><span>spazio nel tetto</span></div>
+      <div class="cifre"><div class="cifra"><b>${stato.spazio == null ? "∞" : num(stato.spazio)}</b><span>${stato.spazio == null ? "nessun tetto" : "spazio nel tetto"}</span></div>
         <div class="cifra"><b>${stato.offerte.length}</b><span>offerte</span></div><div class="cifra"><b>${stato.rosa}</b><span>in rosa</span></div></div>
       <p class="tenue piccolo">Fai le tue offerte, poi chiudi la sessione: ogni svincolato sceglie tra i club che lo vogliono secondo stipendio,
-      ruolo promesso (se sarebbe titolare), club di prima e forza della squadra. La richiesta è stimata dalla tua conoscenza.</p>
+      ruolo promesso (se sarebbe titolare), club di prima e forza della squadra. La richiesta è stimata dalla tua conoscenza.
+      ${stato.spazio == null ? "Senza tetto ingaggi uno stipendio oltre il 30% sopra la richiesta non convince di più." : ""}</p>
       ${stato.offerte.map((o) => `<div class="piccolo">${esc(o.nome)} — ${num(o.stipendio)} <button class="bottone secondario piccolo" data-azione="ritira" data-id="${esc(o.id)}">ritira</button></div>`).join("")}
       <div class="bottoni"><button class="bottone" data-azione="chiudi-mercato">Chiudi la sessione</button></div></div>
     ${filtriElenco()}`;
@@ -495,7 +502,7 @@ function ufficioCompletamento() {
   return `<div class="carta evidenza"><h2>Completa la rosa</h2>
       ${stato.esito_mercato.length ? `<p>Le tue offerte:</p>${stato.esito_mercato.map((e) => `<div class="piccolo">${esc(e.nome)} (${num(e.offerta)}): ${esc(e.esito)}</div>`).join("")}` : ""}
       <p>${manca ? `Mancano: ${Object.entries(m).filter(([, x]) => x).map(([r, x]) => `${x} ${RUOLI_BREVI[r]}`).join(", ")}${stato.mancanti_totale ? ` · ${stato.mancanti_totale} per arrivare a 18` : ""}.` : "La rosa rispetta i minimi."} In rosa: ${stato.rosa}.</p>
-      <p class="tenue piccolo">Ora gli svincolati rimasti firmano allo stipendio minimo per una stagione, anche oltre il tetto.</p>
+      <p class="tenue piccolo">Ora gli svincolati rimasti firmano allo stipendio minimo per una stagione${stato.tetto == null ? "" : ", anche oltre il tetto"}.</p>
       <div class="bottoni">${manca ? `<button class="bottone secondario" data-azione="completa-minimi">Completa i minimi per me</button>` : ""}
         <button class="bottone" data-azione="inizia-stagione" ${manca ? "disabled" : ""}>Inizia la stagione ${stato.stagione + 1}</button></div></div>
     ${filtriElenco()}`;
@@ -539,7 +546,7 @@ async function vistaRosa(v) {
   if (form) for (const t of form.titolari) (righe[t.posto] = righe[t.posto] || []).push(t);
   const linee = [["ATT", "ALA", "TRQ"], ["CC", "MED"], ["TER", "DC"], ["POR"]];
   v.innerHTML = `<div class="carta ${mia ? "evidenza" : ""}" style="display:flex;gap:12px;align-items:center">${stemma(r.colori, r.nome)}
-      <div style="flex:1"><h2 style="margin:0">${esc(r.nome)}</h2><div class="tenue piccolo">${r.giocatori.length} giocatori · monte ${num(r.monte)} su un tetto di ${num(r.tetto)}</div></div>
+      <div style="flex:1"><h2 style="margin:0">${esc(r.nome)}</h2><div class="tenue piccolo">${r.giocatori.length} giocatori · monte ${num(r.monte)}${r.tetto == null ? " · nessun tetto" : ` su un tetto di ${num(r.tetto)}`}</div></div>
       ${mia ? "" : `<button class="bottone secondario piccolo" data-azione="mia-rosa">La mia</button>`}</div>
     ${r.tecnico ? `<h3>Tecnico</h3>${voceTecnico(r.tecnico)}` : ""}
     ${form ? `<h3>Formazione probabile · ${esc(form.modulo)}</h3><div class="carta campo">${linee.map((l) => {
@@ -672,7 +679,7 @@ async function mostraGiocatore(id) {
   if (f === "completamento" && g.club == null) azioni.push(`<button class="bottone" data-azione="firma-minimo" data-id="${esc(g.id)}">Firma al minimo (1 stagione)</button>`);
   if (mio && ["rinnovi", "draft", "svincolati", "completamento"].includes(f)) azioni.push(`<button class="bottone pericolo" data-azione="taglia" data-id="${esc(g.id)}">Taglia</button>`);
   const offerta = f === "svincolati" && g.club == null ? `<div class="carta"><h3 style="margin-top:0">Offerta</h3>
-      <p class="tenue piccolo">Richiesta stimata ~${num(g.richiesta)} crediti · contratto di ${g.durata} stagion${g.durata === 1 ? "e" : "i"} · spazio ${num(stato.spazio)}</p>
+      <p class="tenue piccolo">Richiesta stimata ~${num(g.richiesta)} crediti · contratto di ${g.durata} stagion${g.durata === 1 ? "e" : "i"}${stato.spazio == null ? "" : ` · spazio ${num(stato.spazio)}`}</p>
       <div class="cerca"><input id="offerta" type="number" min="0.3" step="0.05" value="${(g.offerta || g.richiesta).toFixed(2)}">
       <button class="bottone" data-azione="offri" data-id="${esc(g.id)}">Offri</button>
       ${g.offerta ? `<button class="bottone secondario" data-azione="ritira" data-id="${esc(g.id)}">Ritira</button>` : ""}</div></div>` : "";

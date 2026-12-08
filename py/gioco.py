@@ -13,6 +13,7 @@ api() è il punto d'ingresso della PWA (cartella pwa, Pyodide): comandi e viste 
 Ricorda: se cambia la sequenza di carriera() in simula_draft.py, va riportata anche qui.
 """
 import json
+import math
 import re
 import pickle
 import random
@@ -136,12 +137,16 @@ class Lega:
     """Una carriera dell'utente. Lo stato si salva con pickle (salva/ripristina) senza i dati statici."""
 
     def __init__(self, nome_club="", colori=None, squadre=24, livello="Normale", posizione=None, seme=None,
-                 esonero=True):
+                 esonero=True, tetto="Normale"):
         self.seme = seme if seme is not None else random.randrange(2 ** 31)
         self.rnd = rnd = random.Random(self.seme)
         self.livello, self.esonero = livello, esonero
+        if tetto not in mercato.TETTI:
+            raise ValueError("Tetto ingaggi sconosciuto")
+        self.tipo_tetto = tetto     # LEG67: Stretto, Normale, Largo o Nessuno
         self.regole = sd.Regole(nome="gioco", squadre=squadre, limite_svincolati=None,
-                                livello_ia=dr.LIVELLI[livello], soglie_fasce=sd.soglie_fasce_tecnici(CATALOGO_TECNICI))
+                                livello_ia=dr.LIVELLI[livello], margine_tetto=mercato.TETTI[tetto],
+                                soglie_fasce=sd.soglie_fasce_tecnici(CATALOGO_TECNICI))
         self.giocatori = sd.crea_giocatori(CATALOGO, rnd)
         self.per_id = {g.id: g for g in self.giocatori}
         bacino, self.riserva = sd.estrai_bacino(self.giocatori, self.regole, rnd)
@@ -217,6 +222,7 @@ class Lega:
     def __setstate__(self, stato):
         stato.setdefault("squalifiche", {})   # salvataggi di prima della DEC12
         stato.setdefault("ordine_coppa", [])
+        stato.setdefault("tipo_tetto", "Normale")   # salvataggi di prima della LEG67
         self.__dict__.update(stato)
         mercato.RIFERIMENTO["valore"] = self.riferimento
         if self.campionato is not None:
@@ -396,7 +402,7 @@ class Lega:
         if self.draft["tipo"] == "iniziale":
             self.liberi = self.candidati.rimasti()
             mercato.contratti_iniziali(self.squadre, self.rnd)
-            self.tetto = mercato.tetto(self.squadre)
+            self.tetto = mercato.tetto(self.squadre, self.regole.margine_tetto)
             self.candidati = None
             self._prepara_stagione()
         else:
@@ -643,7 +649,7 @@ class Lega:
             raise ValueError("Fase sbagliata")
         for g in self.liberi:
             mercato.libera(g)
-        self.tetto = mercato.tetto(self.squadre)
+        self.tetto = mercato.tetto(self.squadre, self.regole.margine_tetto)
         mercato.scadenze(self.ai(), self.liberi, self.tetto, self.regole, self.contatori)
         for g in self.u.rosa:
             g.anni -= 1
@@ -733,6 +739,11 @@ class Lega:
     def spazio(self):
         return self.tetto - mercato.monte(self.u)
 
+    @staticmethod
+    def _cifra_tetto(x):
+        """Tetto o spazio per l'app: None senza tetto (il JSON non ha l'infinito)."""
+        return round(x, 2) if math.isfinite(x) else None
+
     def offri(self, id_, stipendio):
         if self.fase != "svincolati":
             raise ValueError("Il mercato non è aperto")
@@ -746,7 +757,7 @@ class Lega:
             raise ValueError(f"Rosa massima {ROSA_MASSIMA}")
         altre = sum(v for k, v in self.offerte.items() if k != id_)
         if altre + stipendio > self.spazio() + 1e-9:
-            raise ValueError("Le offerte superano lo spazio nel tetto ingaggi")
+            raise ValueError("Le offerte superano lo spazio nel tetto ingaggi")  # mai senza tetto: spazio infinito
         self.offerte[id_] = stipendio
 
     def ritira_offerta(self, id_):
@@ -953,7 +964,7 @@ class Lega:
         giocatori = sorted((self.breve(g, stat) for g in s.rosa), key=lambda d: (ordine.get(d["pos"], 9), -d["stima"]))
         return {"numero": numero, "nome": self.nome(numero), "colori": self.club[numero]["colori"],
                 "giocatori": giocatori, "tecnico": self.vista_tecnico(s.tecnico),
-                "monte": round(mercato.monte(s), 2), "tetto": round(self.tetto, 2),
+                "monte": round(mercato.monte(s), 2), "tetto": self._cifra_tetto(self.tetto),
                 "ruoli": {r: s.conta(r) for r in sd.RUOLI}, "minimi": self.regole.minimi,
                 "formazione": self.formazione(numero),
                 "obiettivo": list(s.direttore.obiettivo) if s.direttore and numero == self.utente else None}
@@ -1147,7 +1158,8 @@ class Lega:
         u, fase = self.u, self.fase
         d = {"fase": fase, "stagione": self.stagione, "utente": self.utente, "club": self.club[self.utente],
              "fiducia": round(u.direttore.fiducia), "obiettivo": list(u.direttore.obiettivo),
-             "tetto": round(self.tetto, 2), "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
+             "tetto": self._cifra_tetto(self.tetto), "tipo_tetto": self.tipo_tetto,
+             "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
              "tecnico": self.vista_tecnico(u.tecnico), "rosa": len(u.rosa), "livello": self.livello,
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre]}
@@ -1198,7 +1210,7 @@ class Lega:
                                       "decisione": self.decisioni.get(id_, "libera")})
         elif fase == "svincolati":
             d["offerte"] = [{"id": k, "nome": self.per_id[k].nome, "stipendio": v} for k, v in self.offerte.items()]
-            d["spazio"] = round(self.spazio(), 2)
+            d["spazio"] = self._cifra_tetto(self.spazio())
         elif fase == "completamento":
             ruoli, totale = self.mancanti()
             d["mancanti"], d["mancanti_totale"] = ruoli, totale
@@ -1234,7 +1246,7 @@ def api(comando, argomenti="{}", avanzamento=None):
         if comando == "nuova":
             LEGA = Lega(nome_club=a.get("nome", ""), colori=a.get("colori"), squadre=int(a.get("squadre", 24)),
                         livello=a.get("livello", "Normale"), posizione=a.get("posizione"),
-                        seme=a.get("seme"), esonero=a.get("esonero", True))
+                        seme=a.get("seme"), esonero=a.get("esonero", True), tetto=a.get("tetto", "Normale"))
             return _risposta(LEGA.stato(), True)
         if LEGA is None:
             raise ValueError("Nessuna partita in corso")
