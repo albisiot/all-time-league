@@ -145,11 +145,12 @@ function apriFoglio(html) {
 function chiudiFoglio() { $("#foglio").hidden = true; document.body.classList.remove("foglio-aperto"); }
 $("#foglio").addEventListener("click", (ev) => { if (ev.target.closest("[data-chiudi]")) chiudiFoglio(); });
 
-// Click delegati: data-giocatore, data-tecnico, data-club, data-azione
+// Click delegati: data-giocatore, data-tecnico, data-club, data-azione, data-partita
 document.addEventListener("click", (ev) => {
-  const el = ev.target.closest("[data-giocatore],[data-tecnico],[data-club],[data-azione]");
+  const el = ev.target.closest("[data-giocatore],[data-tecnico],[data-club],[data-azione],[data-partita]");
   if (!el || el.disabled) return;
   if (el.dataset.azione) return eseguiAzione(el.dataset.azione, el);
+  if (el.dataset.partita) return mostraPartita(el.dataset.partita);
   if (el.dataset.giocatore) return mostraGiocatore(el.dataset.giocatore);
   if (el.dataset.tecnico) return mostraTecnico(el.dataset.tecnico);
   if (el.dataset.club) { rosaClub = Number(el.dataset.club); scheda = "rosa"; chiudiFoglio(); window.scrollTo(0, 0); disegna(); }
@@ -359,7 +360,7 @@ function partite(ultima) {
     const mia = m.casa === stato.utente || m.ospite === stato.utente;
     const lista = (lato) => m.marcatori.filter((x) => x[2] === lato).map(([n, g]) => `${esc(n)}${g > 1 ? " ×" + g : ""}`).join(", ") || "—";
     const marc = m.marcatori.length ? `${esc(m.nc)}: ${lista(true)} · ${esc(m.no)}: ${lista(false)}` : "";
-    return `<div class="partita ${mia ? "mia" : ""}"><span class="casa">${esc(m.nc)}</span><span class="ris">${m.gol[0]}–${m.gol[1]}</span><span>${esc(m.no)}</span>
+    return `<div class="partita ${mia ? "mia" : ""} ${m.chiave ? "toccabile" : ""}" ${m.chiave ? `data-partita="${esc(m.chiave)}"` : ""}><span class="casa">${esc(m.nc)}</span><span class="ris">${m.gol[0]}–${m.gol[1]}</span><span>${esc(m.no)}</span>
       ${mia ? `<div class="marcatori">${marc || "nessun gol"}<br>possesso ${m.possesso}% · tiri ${m.tiri[0]}–${m.tiri[1]} (in porta ${m.in_porta[0]}–${m.in_porta[1]})</div>` : ""}</div>`;
   }).join("");
 }
@@ -371,7 +372,7 @@ function partiteCoppa(lista) {
     const nome = (i, n) => (m.passa === i ? `<b>${esc(n)}</b>` : esc(n));
     const marc = m.marcatori.map(([n, g]) => `${esc(n)}${g > 1 ? " ×" + g : ""}`).join(", ");
     const sotto = [m.rigori ? `${m.rigori[0]}–${m.rigori[1]} ai rigori` : "", mia && marc ? marc : ""].filter(Boolean).join(" · ");
-    return `<div class="partita ${mia ? "mia" : ""}"><span class="casa">${nome(m.casa, m.nc)}</span><span class="ris">${m.gol[0]}–${m.gol[1]}</span><span>${nome(m.ospite, m.no)}</span>
+    return `<div class="partita ${mia ? "mia" : ""} ${m.chiave ? "toccabile" : ""}" ${m.chiave ? `data-partita="${esc(m.chiave)}"` : ""}><span class="casa">${nome(m.casa, m.nc)}</span><span class="ris">${m.gol[0]}–${m.gol[1]}</span><span>${nome(m.ospite, m.no)}</span>
       ${sotto ? `<div class="marcatori">${sotto}</div>` : ""}</div>`;
   }).join("");
 }
@@ -582,7 +583,7 @@ async function vistaLega(v) {
       // Visibili le ultime 3 giocate e le prossime 10; le altre dietro il bottone
       const prossima = cal.findIndex((p) => !p.ris);
       const da = prossima < 0 ? Math.max(0, cal.length - 13) : Math.max(0, prossima - 3);
-      return `<div class="carta">${tabellaAPezzi("", cal.map((p) => `<tr><td>${p.g}</td><td class="club">${p.casa ? "in casa con" : "a casa di"} ${esc(p.avv)}</td><td>${p.ris || ""}</td></tr>`),
+      return `<div class="carta">${tabellaAPezzi("", cal.map((p) => `<tr ${p.chiave ? `class="toccabile" data-partita="${esc(p.chiave)}"` : ""}><td>${p.g}</td><td class="club">${p.casa ? "in casa con" : "a casa di"} ${esc(p.avv)}</td><td>${p.ris || ""}</td></tr>`),
         da, da + 13, "Tutto il calendario")}</div>`;
     },
     club: () => `<div class="lista">${stato.club_tutti.map((k) => `<button class="voce ${k.n === stato.utente ? "mia" : ""}" data-club="${k.n}">${stemma(k.colori, k.nome)}<div class="corpo"><div class="nome">${esc(k.nome)}</div></div></button>`).join("")}</div>`,
@@ -612,6 +613,49 @@ async function vistaNotizie(v) {
 // ------------------------------------------------------------ schede
 function barre(voci, max = 100) {
   return `<div class="barre">${voci.map(([n, v]) => `<div class="barra-v"><span>${esc(n)}</span><div class="traccia"><div style="width:${Math.max(2, (v / max) * 100)}%"></div></div><b>${v}</b></div>`).join("")}</div>`;
+}
+
+// Scheda di una partita giocata: statistiche, minuti e voti di ogni giocatore, cronaca
+const ICONE_EVENTO = { gol: "⚽", giallo: '<span class="cartellino"></span>', rosso: '<span class="cartellino rosso"></span>',
+  infortunio: '<span class="croce">✚</span>', cambio: '<span class="cambio">⇄</span>' };
+async function mostraPartita(chiave) {
+  let p;
+  try { p = await chiama("partita", { chiave }); } catch (e) { return avviso(e.message); }
+  const [A, B] = p.squadre;
+  const [sa, sb] = p.stat;
+  const rigaStat = (nome, a, b, testo = (x) => x) => {
+    const tot = a + b || 1;
+    return `<div class="stat-riga"><b>${testo(a)}</b><span>${nome}</span><b>${testo(b)}</b>
+      <div class="stat-barra"><div style="width:${(100 * a) / tot}%;background:${A.colori[0]}"></div><div style="width:${(100 * b) / tot}%;background:${B.colori[0]}"></div></div></div>`;
+  };
+  const voto = (v) => (v == null ? '<span class="tenue">s.v.</span>' : `<span class="voto ${v >= 7 ? "alto" : v <= 5.5 ? "basso" : ""}">${num(v, 1)}</span>`);
+  const icone = (g) => [
+    g.gol ? `⚽${g.gol > 1 ? "×" + g.gol : ""}` : "",
+    g.ass ? `<span class="tenue">ass${g.ass > 1 ? "×" + g.ass : ""}</span>` : "",
+    g.gialli && !g.rosso ? ICONE_EVENTO.giallo : "", g.gialli > 1 || g.rosso ? ICONE_EVENTO.rosso : "",
+    g.inf ? ICONE_EVENTO.infortunio : "", g.titolare ? "" : `<span class="tenue">↑${g.entrato}'</span>`,
+  ].filter(Boolean).join(" ");
+  const voti = (s) => {
+    const righe = s.giocatori.map((g) => `<tr data-giocatore="${esc(g.id)}" class="${g.titolare ? "" : "riserva"}"><td>${posB(g.posto)}</td>
+      <td class="club">${esc(g.nome)}</td><td class="icone">${icone(g)}</td><td>${g.min}'</td><td>${voto(g.voto)}</td></tr>`);
+    return `<h3>${stemma(s.colori, s.nome)} ${esc(s.nome)}</h3><div class="carta"><table>
+      <tr><th></th><th class="club">Giocatore</th><th></th><th>Min</th><th>Voto</th></tr>${righe.join("")}</table></div>`;
+  };
+  const eventi = p.eventi.map((e) => `<div class="evento lato${e.lato}"><span class="minuto">${e.min}'</span>
+      <span class="segno" style="background:${p.squadre[e.lato].colori[0]}"></span>${ICONE_EVENTO[e.tipo] || ""} <span>${esc(e.testo)}</span></div>`).join("");
+  const utente = (s) => (s.n === p.utente ? "mia" : "");
+  apriFoglio(`<p class="tenue piccolo" style="margin:0 0 6px">${esc(p.titolo)}</p>
+    <div class="tabellino"><div class="${utente(A)}">${stemma(A.colori, A.nome)}<span>${esc(A.nome)}</span></div>
+      <div class="punteggio">${p.gol[0]}–${p.gol[1]}</div>
+      <div class="${utente(B)}">${stemma(B.colori, B.nome)}<span>${esc(B.nome)}</span></div></div>
+    ${p.rigori ? `<p class="centro tenue">${p.rigori[0]}–${p.rigori[1]} ai rigori</p>` : ""}
+    <div class="carta">${rigaStat("Possesso", sa.possesso, sb.possesso, (x) => x + "%")}${rigaStat("Tiri", sa.tiri, sb.tiri)}
+      ${rigaStat("In porta", sa.in_porta, sb.in_porta)}${rigaStat("Gol attesi", sa.xg, sb.xg, (x) => num(x, 1))}
+      ${rigaStat("Calci d'angolo", sa.corner, sb.corner)}${rigaStat("Falli", sa.falli, sb.falli)}
+      ${rigaStat("Ammonizioni", sa.gialli, sb.gialli)}${sa.rossi + sb.rossi ? rigaStat("Espulsioni", sa.rossi, sb.rossi) : ""}</div>
+    ${voti(A)}${voti(B)}
+    <p class="tenue piccolo">Voto da 3 a 10, solo per chi ha giocato almeno 20 minuti (s.v. = senza voto). Tocca un giocatore per la sua scheda.</p>
+    <h3>Cronaca</h3><div class="carta">${eventi || '<span class="tenue">Nessun evento</span>'}</div>`);
 }
 
 async function mostraGiocatore(id) {

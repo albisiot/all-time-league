@@ -13,6 +13,7 @@ api() è il punto d'ingresso della PWA (cartella pwa, Pyodide): comandi e viste 
 Ricorda: se cambia la sequenza di carriera() in simula_draft.py, va riportata anche qui.
 """
 import json
+import re
 import pickle
 import random
 import statistics
@@ -223,6 +224,7 @@ class Lega:
             if not self.squalifiche:
                 self.squalifiche = {"campionato": self.campionato.squalificati,
                                     "coppa": self.campionato.squalificati_coppa}
+            self.campionato.segui = {self.utente}   # dettaglio delle partite dell'utente (scheda partita)
 
     def _stile(self, t):
         """Tecnico com'è in campo (senza mandato). I tecnici generati ricevono uno stile fisso per partita."""
@@ -455,6 +457,7 @@ class Lega:
             self.notizia("Mandato al tecnico: " + self.descrivi_mandato(), "utente")
         self.campionato = mp.Campionato(self.per_motore, DATI, self.rnd, salute=self.salute,
                                         coppa=self.ordine_coppa, squalifiche=self.squalifiche)
+        self.campionato.segui = {self.utente}
         self.fase = "stagione"
 
     def descrivi_mandato(self):
@@ -986,7 +989,7 @@ class Lega:
             ultima.append({"casa": m["casa"], "ospite": m["ospite"], "nc": self.nome(m["casa"]),
                            "no": self.nome(m["ospite"]), "gol": list(m["gol"]), "marcatori": marcatori,
                            "possesso": round(100 * sc.get("possesso", 0.5)), "tiri": [sc["tiri"], so["tiri"]],
-                           "in_porta": [sc["in_porta"], so["in_porta"]]})
+                           "in_porta": [sc["in_porta"], so["in_porta"]], "chiave": m.get("chiave")})
         return {"righe": self._righe_classifica(fonte, ordine), "giornata": c.numero_giornata,
                 "giornate": len(c.giornate), "marcatori": self._marcatori(c.giocatori, 15),
                 "finale": self.esito is not None, "ultima": ultima}
@@ -1019,7 +1022,9 @@ class Lega:
                               c.squadra_del_giocatore.get(gid) == p["casa"]] for gid, n in p["marcatori"]]
                 partite.append({"casa": p["casa"], "ospite": p["ospite"], "nc": nome(p["casa"]), "no": nome(p["ospite"]),
                                 "gol": list(p["gol"]), "rigori": list(p["rigori"]) if p["rigori"] else None,
-                                "passa": p["passa"], "marcatori": marcatori})
+                                "passa": p["passa"], "marcatori": marcatori,
+                                "chiave": p.get("chiave") if p.get("chiave") in c.dettagli
+                                or p.get("chiave") in c.dettagli_settimana else None})
             turni.append({"nome": t["nome"], "giornata": t["giornata"], "partite": partite})
         prossimo = None
         if not k.finita:
@@ -1044,7 +1049,65 @@ class Lega:
         for partita in esito:
             if partita["g"] in self.risultati:
                 partita["ris"] = self.risultati[partita["g"]]
+        for k, giornata in enumerate(c.giornate[:c.numero_giornata]):
+            for a, b in giornata:
+                if self.utente in (a, b) and f"c{k + 1}-{a}-{b}" in c.dettagli:
+                    next(p for p in esito if p["g"] == k + 1)["chiave"] = f"c{k + 1}-{a}-{b}"
         return esito
+
+    TIPI_GOL = {"area": "in area", "fuori": "da fuori", "volo": "al volo", "testa": "di testa",
+                "ravvicinato": "da vicino", "ribattuta": "su ribattuta", "testa_piazzato": "di testa su piazzato",
+                "punizione": "su punizione", "rigore": "su rigore"}
+
+    def _evento(self, testo):
+        """Evento della cronaca in forma leggibile: (tipo, testo)."""
+        m = re.match(r"GOL di (.+?) \((\w+)(?:, assist (.+))?\) (\d+-\d+)$", testo)
+        if m:
+            nome, tipo, assist, ris = m.groups()
+            return "gol", f"{nome} {self.TIPI_GOL.get(tipo, tipo)}" + (f", assist {assist}" if assist else "") + f" ({ris})"
+        for prefisso, tipo in (("giallo a ", "giallo"), ("espulso ", "rosso"), ("infortunio a ", "infortunio"),
+                               ("entra ", "cambio")):
+            if testo.startswith(prefisso):
+                resto = testo[len(prefisso):]
+                if tipo == "cambio":
+                    dentro, _, fuori = resto.partition(" per ")
+                    return tipo, f"{dentro} per {fuori}"
+                if tipo == "infortunio":
+                    return tipo, resto.replace(" (contrasto)", ", in un contrasto")
+                return tipo, resto
+        return "altro", testo
+
+    def partita(self, chiave):
+        """Scheda di una partita giocata (dell'utente, o di qualunque squadra nell'ultima settimana):
+        risultato, statistiche, minuti e voti di ogni giocatore, cronaca."""
+        c = self.campionato
+        d = c.dettagli.get(chiave) or c.dettagli_settimana.get(chiave) if c is not None else None
+        if d is None:
+            raise ValueError("Dettaglio della partita non disponibile")
+        if chiave.startswith("k"):
+            turno = int(chiave[1:].split("-")[0])
+            titolo = "Coppa · " + c.coppa.nomi[turno - 1]
+        else:
+            titolo = f"Giornata {chiave[1:].split('-')[0]}"
+        squadre = [{"n": i, "nome": self.nome(i), "colori": self.club[i]["colori"], "giocatori": []}
+                   for i in (d["casa"], d["ospite"])]
+        for gid, lato, posto, minuti, voto, gol, assist, gialli, rosso, infortunio, entrato in d["giocatori"]:
+            g = self.per_id.get(gid)
+            squadre[lato]["giocatori"].append({
+                "id": gid, "nome": g.nome if g else str(gid), "posto": posto, "min": minuti, "voto": voto,
+                "gol": gol, "ass": assist, "gialli": gialli, "rosso": bool(rosso), "inf": bool(infortunio),
+                "entrato": entrato, "titolare": entrato == 0})
+        ordine = {p: k for k, p in enumerate(("POR", "TER", "DC", "MED", "CC", "ALA", "TRQ", "ATT"))}
+        for s in squadre:
+            s["giocatori"].sort(key=lambda x: (not x["titolare"], x["entrato"] if not x["titolare"] else 0,
+                                               ordine.get(x["posto"], 9)))
+        stat = [{k: (round(v, 2) if k == "xg" else round(100 * v) if k == "possesso" else v) for k, v in s.items()}
+                for s in d["stat"]]
+        eventi = [{"min": m, "lato": lato, "tipo": tipo, "testo": testo}
+                  for m, lato, (tipo, testo) in ((m, lato, self._evento(x)) for m, lato, x in d["eventi"])]
+        return {"chiave": chiave, "titolo": titolo, "squadre": squadre, "gol": list(d["gol"]),
+                "rigori": list(d["rigori"]) if d["rigori"] else None, "stat": stat, "eventi": eventi,
+                "utente": self.utente}
 
     def elenco(self, filtro=None):
         """Candidati del draft o svincolati, ordinati per stima del club dell'utente.
@@ -1159,7 +1222,7 @@ def ripristina(dati):
 
 
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
-                      "notizie", "tecnico", "coppa"}
+                      "notizie", "tecnico", "coppa", "partita"}
 
 
 def api(comando, argomenti="{}", avanzamento=None):
@@ -1185,6 +1248,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "classifica": lambda: L.classifica(),
             "calendario": lambda: L.calendario(),
             "coppa": lambda: L.coppa(),
+            "partita": lambda: L.partita(a["chiave"]),
             "elenco": lambda: L.elenco(a),
             "storia": lambda: L.storia,
             "notizie": lambda: L.notizie[::-1],

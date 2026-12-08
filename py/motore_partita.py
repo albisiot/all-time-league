@@ -1308,7 +1308,7 @@ class Partita:
                 esito["giocatori"][g.s.id] = {"squadra": S.nome, "minuti": round(minuti), "voto": voto,
                                               "gol": g.gol, "assist": g.assist, "gialli": g.gialli,
                                               "rosso": g.rosso, "posto": g.pos, "compito": g.compito,
-                                              "infortunio": g.infortunio}
+                                              "infortunio": g.infortunio, "entrato": round(g.entrato)}
         return esito
 
 
@@ -1521,6 +1521,9 @@ class Campionato:
         self.ultima_coppa = None         # turno di coppa giocato nella settimana dell'ultima giornata
         self.infortuni, self.indisponibili = [], 0
         self.coppa = Coppa(n, coppa, len(self.giornate), rnd) if coppa is not None else None
+        self.segui = set()               # squadre di cui conservare il dettaglio di ogni partita (il gioco: l'utente)
+        self.dettagli = {}               # chiave -> dettaglio, per le partite delle squadre seguite
+        self.dettagli_settimana = {}     # chiave -> dettaglio, per tutte le partite dell'ultima settimana
         if salute is not None:
             for sq in squadre:
                 for s, _ in sq["rosa"]:
@@ -1540,6 +1543,9 @@ class Campionato:
         stato.setdefault("sanzioni", {"squalifiche": 0, "giornate": 0, "rossi_diretti": 0, "per_gialli": 0})
         stato.setdefault("coppa", None)
         stato.setdefault("ultima_coppa", None)
+        stato.setdefault("segui", set())
+        stato.setdefault("dettagli", {})
+        stato.setdefault("dettagli_settimana", {})
         self.__dict__.update(stato)
 
     @property
@@ -1602,6 +1608,25 @@ class Campionato:
                                                     giovani=sq.get("giovani", frozenset()), riposo=riposo)
         return self.cache[chiave], in_gara
 
+    def conserva(self, chiave, e, a, b):
+        """Dettaglio di una partita per il gioco: statistiche, giocatori con minuti e voti, cronaca. Solo quando
+        qualcuno lo segue (self.segui): il simulatore non conserva niente."""
+        if not self.segui:
+            return None
+        nomi = (self.squadre[a]["nome"], self.squadre[b]["nome"])
+        voci = ("possesso", "tiri", "in_porta", "xg", "falli", "gialli", "rossi", "corner", "rigori")
+        d = {"casa": a, "ospite": b, "gol": tuple(e["gol"]), "rigori": e.get("rigori"),
+             "stat": [{k: s.get(k, 0) for k in voci} for s in e["stat"]],
+             "giocatori": [(gid, 0 if st["squadra"] == nomi[0] else 1, st["posto"], st["minuti"], st["voto"], st["gol"],
+                            st["assist"], st["gialli"], st["rosso"], st["infortunio"], st["entrato"])
+                           for gid, st in e["giocatori"].items()],
+             "eventi": [(m, 0 if nome == nomi[0] else 1, testo) for m, nome, testo in (e["cronaca"] or [])
+                        if testo != "rigore"]}
+        self.dettagli_settimana[chiave] = d
+        if a in self.segui or b in self.segui:
+            self.dettagli[chiave] = d
+        return chiave
+
     def dopo_partita(self, e, gialli, squalificati, soglia, numero_giornata):
         """Condizione, infortuni e squalifiche dopo una partita (campionato o coppa)."""
         salute, rnd, squadra_del_giocatore = self.salute, self.rnd, self.squadra_del_giocatore
@@ -1636,10 +1661,12 @@ class Campionato:
         self.indisponibili += len(infortunati)
         sconta(self.squalificati)
         self.ultima = []
+        self.dettagli_settimana = {}
         for a, b in giornata:
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
-                              rnd.getrandbits(32), dati, salute=in_gara if salute is not None else None)
+                              rnd.getrandbits(32), dati, registro=bool(self.segui),
+                              salute=in_gara if salute is not None else None)
             ga, gb = e["gol"]
             self.fatti[a] += ga
             self.fatti[b] += gb
@@ -1663,7 +1690,8 @@ class Campionato:
                 self.scontri[(a, b)] = self.scontri.get((a, b), 0) + 1
                 self.scontri[(b, a)] = self.scontri.get((b, a), 0) + 1
             self.ultima.append({"casa": a, "ospite": b, "gol": (ga, gb), "stat": e["stat"],
-                                "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]]})
+                                "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]],
+                                "chiave": self.conserva(f"c{numero_giornata + 1}-{a}-{b}", e, a, b)})
             for gid, st in e["giocatori"].items():
                 tot = giocatori.setdefault(gid, {"minuti": 0, "presenze": 0, "voti": [], "gol": 0, "assist": 0,
                                                  "squadra": squadra_del_giocatore.get(gid)})
@@ -1727,13 +1755,14 @@ class Campionato:
         for a, b in coppie:
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
-                              rnd.getrandbits(32), self.dati, salute=in_gara if salute is not None else None,
-                              campo_neutro=finale, rigori=True)
+                              rnd.getrandbits(32), self.dati, registro=bool(self.segui),
+                              salute=in_gara if salute is not None else None, campo_neutro=finale, rigori=True)
             ga, gb = e["gol"]
             rigori = e.get("rigori")
             passa = a if (ga, rigori[0] if rigori else 0) > (gb, rigori[1] if rigori else 0) else b
             turno["partite"].append({"casa": a, "ospite": b, "gol": (ga, gb), "rigori": rigori, "passa": passa,
-                                     "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]]})
+                                     "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]],
+                                     "chiave": self.conserva(f"k{len(c.turni) + 1}-{a}-{b}", e, a, b)})
             self.dopo_partita(e, self.gialli_coppa, self.squalificati_coppa, GIALLI_PER_SQUALIFICA["coppa"],
                               numero_giornata)
         vincitori = [p["passa"] for p in turno["partite"]]

@@ -192,3 +192,29 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
   text-align: center; min-width: 74px; }
 .maglia b { display: block; font-size: 10px; color: var(--tenue); }
 .vuoto { text-align: center; color: var(--tenue); padding: 30px 0; }
+
+/* scheda partita */
+.toccabile { cursor: pointer; }
+.partita.toccabile:active, tr.toccabile:active td { background: var(--carta2); }
+.partita.toccabile .ris::after { content: "›"; margin-left: 4px; color: var(--tenue); font-weight: 400; }
+.tabellino { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; margin: 4px 0 10px; clear: both; }
+.tabellino > div:not(.punteggio) { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center;
+  font-weight: 700; font-size: 14px; min-width: 0; }
+.tabellino > div.mia span { color: #bbf7d0; }
+.tabellino .punteggio { font-size: 32px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.centro { text-align: center; }
+.stat-riga { display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; font-size: 13px; padding: 5px 0 2px; }
+.stat-riga b:last-of-type { text-align: right; } .stat-riga span { text-align: center; color: var(--tenue); }
+.stat-barra { grid-column: 1 / -1; display: flex; gap: 2px; height: 4px; margin-top: 4px; }
+.stat-barra div { border-radius: 2px; min-width: 2px; }
+h3 .stemma { display: inline-flex; width: 22px; height: 22px; font-size: 8px; vertical-align: middle; margin-right: 4px; }
+td.icone { text-align: left; font-size: 12px; } td.icone .cartellino { vertical-align: -1px; }
+tr.riserva td { color: var(--tenue); }
+.voto { font-weight: 700; } .voto.alto { color: var(--verde); } .voto.basso { color: #fca5a5; }
+.cartellino { display: inline-block; width: 8px; height: 11px; border-radius: 1.5px; background: var(--giallo); vertical-align: -1px; }
+.cartellino.rosso { background: var(--rosso); }
+.croce { color: var(--rosso); font-weight: 700; } .cambio { color: var(--blu); }
+.evento { display: flex; align-items: center; gap: 7px; font-size: 13px; padding: 4px 0; border-bottom: 1px solid var(--bordo); }
+.evento:last-child { border-bottom: 0; }
+.evento .minuto { min-width: 30px; text-align: right; color: var(--tenue); font-variant-numeric: tabular-nums; }
+.evento .segno { width: 4px; align-self: stretch; border-radius: 2px; flex: none; }
