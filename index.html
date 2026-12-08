@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="All-Time League">
+  <title>All-Time League</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="testata" hidden>
+    <div class="stemma" id="stemma"></div>
+    <div class="titolo">
+      <div id="nome-club" class="nome-club"></div>
+      <div id="sottotitolo" class="sottotitolo"></div>
+    </div>
+    <div class="fiducia" id="fiducia" title="Fiducia della proprietà"></div>
+  </header>
+
+  <main id="vista"></main>
+
+  <nav id="schede" hidden>
+    <button data-tab="ufficio" class="attiva"><span>🏢</span>Ufficio</button>
+    <button data-tab="rosa"><span>👕</span>Rosa</button>
+    <button data-tab="lega"><span>🏆</span>Lega</button>
+    <button data-tab="notizie"><span>📰</span>Notizie</button>
+  </nav>
+
+  <div id="foglio" class="foglio" hidden>
+    <div class="foglio-sfondo" data-chiudi></div>
+    <div class="foglio-corpo">
+      <button class="foglio-chiudi" data-chiudi aria-label="Chiudi">✕</button>
+      <div id="foglio-contenuto"></div>
+    </div>
+  </div>
+
+  <div id="attesa" class="attesa">
+    <div class="attesa-box">
+      <div class="palla"></div>
+      <div id="attesa-testo">Avvio…</div>
+      <div class="barra" id="attesa-barra" hidden><div></div></div>
+    </div>
+  </div>
+
+  <div id="avviso" class="avviso" hidden></div>
+  <div id="aggiorna" class="aggiorna" hidden>Nuova versione pronta. <button id="ricarica">Ricarica</button></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

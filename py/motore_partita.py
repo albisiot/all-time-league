@@ -1,0 +1,1629 @@
+"""Motore partita per possessi e zone (DEC04, DEC05; schede MOT001-MOT019 del catalogo).
+
+Una partita è una sequenza di possessi. Il campo ha 3 fasce (difesa, centrocampo,
+ultimo terzo) e 3 corridoi (sinistra, centro, destra). Ogni possesso attraversa fasi:
+
+  costruzione  (o lancio lungo)  ->  risalita  ->  rifinitura  ->  conclusione
+
+In ogni fase la squadra che attacca e quella che difende si confrontano con un
+valore di fase: media delle capacità adatte a quella fase, pesata secondo posizione,
+corridoio e compito dei giocatori in campo. La probabilità di riuscita è logistica:
+
+  p = 1 / (1 + e^-(base della fase + K × (attacco − difesa) + contesto))
+
+Le scelte (lanciare o costruire, corridoio, canale di rifinitura, rischio) vengono
+dalla filosofia del tecnico (Allenatori.xlsx) e dalle tendenze dei giocatori; il
+compito (CMP01-CMP14) decide chi partecipa a ogni fase. Chi gioca contro le proprie
+tendenze rende un po' meno (adesione); chi gioca fuori posizione rende meno.
+La superiorità numerica conta: uomini in più sulla fascia, a centrocampo e in area.
+K è basso di proposito: le leghe all-time partono equilibrate ma in carriera le squadre
+si allontanano, e con una sensibilità alta le partite diventerebbero sbilanciate e piene di gol.
+Calibrazione e verifica: calibra_motore.py (indicatori in Calibrazione_motore.xlsx).
+
+Contesto: fatica (tenuta e preparazione fisica), punteggio e minuto, campo di casa,
+inferiorità numerica, competenze del tecnico (piano partita, analisi, lettura,
+motivazione, sostituzioni). Nessuna correzione per epoca: la scala è già relativa.
+
+Salute e carichi (DEC09, LEG51-LEG58): energia in gara, condizione tra le partite e infortuni sono stati distinti.
+La condizione (0-100) cala con i minuti e risale ogni settimana; chi parte sotto 100 comincia con meno energia e
+rischia di più. Infortuni in partita (falli subiti, sforzi con poca energia) e in settimana; gravità in quattro
+classi, cambio forzato o squadra in dieci, ricaduta dopo il rientro. Lo stato vive in gioca_campionato(salute=...).
+
+Mandato del direttore sportivo (LEG32, applica_mandato): modulo, dimensione di gioco e minuti ai giovani, che il
+tecnico accetta secondo flessibilità e preferenza per i giovani; le richieste lontane dalla sua filosofia costano
+un po' di adesione a tutti.
+
+Ogni partita produce risultato, statistiche di squadra e, per ogni giocatore,
+minuti, voto (1-10), gol, assist e cartellini. A parità di seme la partita è identica.
+
+Uso: python strumenti/motore_partita.py [--seme 1]   partita di prova tra due squadre del draft
+"""
+import argparse
+import bisect
+import math
+import random
+import re
+import statistics
+import zlib
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import openpyxl
+
+CARTELLA = Path(__file__).resolve().parent.parent
+VALORI = CARTELLA / "Calciatori_valori.xlsx"
+ALLENATORI = CARTELLA / "Allenatori.xlsx"
+CATALOGO = CARTELLA / "Manageriale_calcio_attributi_e_sistemi.xlsx"
+VERSIONE = "1.0"
+
+# ------------------------------------------------------------------ parametri di calibrazione
+K = 0.07              # logit per punto di differenza tra valore d'attacco e valore di difesa
+CASA = 0.08           # logit a favore della squadra di casa in ogni confronto e conclusione
+INFERIORITA = 0.45    # logit in meno per ogni giocatore in meno
+# punti di valore di fase per ogni giocatore in più dell'avversario nella zona del confronto
+SUPERIORITA = {"fascia": 4.3, "centro": 2.1, "area": 4.3}
+BASE = {"costruzione": 1.40, "lancio": -0.10, "risalita": 0.0, "cross": -2.39, "filtrante": -2.69,
+        "dribbling": -2.39, "combinazione": -2.29}
+FALLO = {"costruzione": 0.035, "lancio": 0.07, "risalita": 0.065, "cross": 0.015, "filtrante": 0.04,
+         "dribbling": 0.12, "combinazione": 0.05}
+RIGORE = {"cross": 0.08, "filtrante": 0.06, "dribbling": 0.032, "combinazione": 0.022}
+XG = {"fuori": 0.042, "area": 0.122, "volo": 0.090, "testa": 0.091, "ravvicinato": 0.303, "ribattuta": 0.179,
+      "testa_piazzato": 0.085, "punizione": 0.073, "rigore": 0.76}
+BLOCCO = {"fuori": 0.30, "area": 0.20, "volo": 0.12, "testa": 0.06, "ravvicinato": 0.08, "ribattuta": 0.25,
+          "testa_piazzato": 0.06, "punizione": 0.20, "rigore": 0.0}
+IN_PORTA = {"fuori": 0.29, "area": 0.37, "volo": 0.30, "testa": 0.33, "ravvicinato": 0.55, "ribattuta": 0.35,
+            "testa_piazzato": 0.33, "punizione": 0.33, "rigore": 0.72}
+TIRO_CAP = {"fuori": (("CAL019", .7), ("CAL020", .3)), "area": (("CAL018", .75), ("CAL043", .25)),
+            "volo": (("CAL018", .7), ("CAL020", .3)), "testa": (("CAL021", .8), ("CAL041", .2)),
+            "ravvicinato": (("CAL018", .6), ("CAL043", .4)), "ribattuta": (("CAL018", .7), ("CAL038", .3)),
+            "testa_piazzato": (("CAL021", .8), ("CAL033", .2)), "punizione": (("CAL049", 1.0),),
+            "rigore": (("CAL050", .7), ("CAL043", .3))}
+PARATA_CAP = {"fuori": (("POR001", .3), ("POR002", .4), ("POR004", .3)),
+              "area": (("POR001", .5), ("POR002", .3), ("POR004", .2)),
+              "volo": (("POR001", .5), ("POR002", .3), ("POR004", .2)),
+              "testa": (("POR001", .5), ("POR002", .3), ("POR006", .2)),
+              "ravvicinato": (("POR005", .5), ("POR001", .3), ("POR007", .2)),
+              "ribattuta": (("POR001", .6), ("POR004", .4)),
+              "testa_piazzato": (("POR001", .4), ("POR002", .3), ("POR006", .3)),
+              "punizione": (("POR002", .5), ("POR001", .5)),
+              "rigore": (("POR001", .5), ("POR005", .5))}
+TIRO_K, PARATA_K = 0.021, 0.019   # logit per punto di capacità sopra o sotto 70
+GIALLO, ROSSO_DIRETTO = 0.16, 0.0015
+DURATA = {"costruzione": 10, "lancio": 7, "risalita": 9, "rifinitura": 8, "tiro": 25, "gol": 70,
+          "fallo": 25, "corner": 35, "punizione": 35, "rigore": 80}
+FINESTRE_CAMBI = (46, 60, 70, 80)
+PAREGGIO = (72, 0.3)   # in parità dal minuto dato: logit in meno in attacco e in più in difesa
+                       # (78 e 0,15 fino al 07/12/2026: col mandato i pareggi scendevano sotto 0,24)
+CAMBI_MASSIMI = 5
+
+# ------------------------------------------------------------------ moduli
+MODULI_MOTORE = {
+    "4-3-3": ("POR", "DC", "DC", "TER", "TER", "MED", "CC", "CC", "ALA", "ALA", "ATT"),
+    "4-2-3-1": ("POR", "DC", "DC", "TER", "TER", "MED", "CC", "TRQ", "ALA", "ALA", "ATT"),
+    "4-4-2": ("POR", "DC", "DC", "TER", "TER", "MED", "CC", "ALA", "ALA", "ATT", "ATT"),
+    "4-3-1-2": ("POR", "DC", "DC", "TER", "TER", "MED", "CC", "CC", "TRQ", "ATT", "ATT"),
+    "3-5-2": ("POR", "DC", "DC", "DC", "TER", "TER", "MED", "CC", "TRQ", "ATT", "ATT"),
+    "3-4-3": ("POR", "DC", "DC", "DC", "TER", "TER", "MED", "CC", "ALA", "ALA", "ATT"),
+    "4-2-2-2": ("POR", "DC", "DC", "TER", "TER", "MED", "CC", "TRQ", "TRQ", "ATT", "ATT"),
+    "3-4-2-1": ("POR", "DC", "DC", "DC", "TER", "TER", "MED", "CC", "TRQ", "TRQ", "ATT"),
+    "4-3-2-1": ("POR", "DC", "DC", "TER", "TER", "MED", "CC", "CC", "TRQ", "TRQ", "ATT"),
+    "3-3-1-3": ("POR", "DC", "DC", "DC", "MED", "CC", "CC", "TRQ", "ALA", "ALA", "ATT"),
+    "WM": ("POR", "DC", "DC", "DC", "MED", "CC", "TRQ", "TRQ", "ALA", "ALA", "ATT"),
+    "MM": ("POR", "DC", "DC", "DC", "MED", "CC", "TRQ", "ALA", "ALA", "ATT", "ATT"),
+    "Metodo": ("POR", "DC", "DC", "TER", "TER", "MED", "TRQ", "TRQ", "ALA", "ALA", "ATT"),
+}
+MODULI_COMUNI = ("4-3-3", "4-2-3-1", "4-4-2", "4-3-1-2", "3-5-2")
+LATI_DOPPI = ("TER", "ALA")  # il primo dei due gioca a sinistra, il secondo a destra
+OPPOSTO = {"sx": "dx", "dx": "sx", "c": "c"}
+
+
+def modulo_motore(testo):
+    """Moduli storici del catalogo Allenatori -> uno dei MODULI_MOTORE."""
+    t = (testo or "").lower()
+    for chiave, nome in (("3-4-3 (rombo)", "3-3-1-3"), ("wm", "WM"), ("metodo", "Metodo"), ("(mm)", "MM"),
+                         ("2-3-5", "Metodo"), ("rombo", "4-3-1-2"), ("libero", "3-5-2"), ("verrou", "3-5-2"),
+                         ("1-3-3-3", "3-5-2"), ("senza ali", "4-3-1-2"), ("4-1-4-1", "4-3-3"), ("4-2-4", "4-4-2"),
+                         ("3-4-1-2", "3-5-2")):
+        if chiave in t:
+            return nome
+    base = t.split(" ")[0]
+    return base if base in MODULI_MOTORE else "4-4-2"
+
+
+# ------------------------------------------------------------------ fasi: chi partecipa e con quali capacità
+PESI = {
+    "costruzione": {"POR": 0.25, "DC": 1.0, "TER": 0.6, "MED": 1.0, "CC": 0.7},
+    "pressing": {"ATT": 1.0, "ALA": 0.9, "TRQ": 0.8, "CC": 0.6, "MED": 0.3},
+    "lancio": {"POR": 0.6, "DC": 0.6, "MED": 0.5, "CC": 0.4, "TER": 0.3},
+    "bersaglio": {"ATT": 1.0, "ALA": 0.4, "TRQ": 0.3},
+    "aereo": {"DC": 1.0, "MED": 0.4, "TER": 0.3},
+    "risalita": {"MED": 0.8, "CC": 1.0, "TRQ": 0.9, "TER": 0.5, "ALA": 0.5, "ATT": 0.3},
+    "filtro": {"MED": 1.0, "CC": 0.9, "TRQ": 0.8, "DC": 0.5, "TER": 0.4, "ALA": 0.3, "ATT": 0.2},
+    "cross": {"TER": 0.7, "ALA": 1.0},
+    "testa": {"ATT": 1.0, "ALA": 0.4, "CC": 0.3, "TRQ": 0.3, "DC": 0.15, "MED": 0.1},
+    "testa_piazzato": {"ATT": 1.0, "DC": 0.9, "CC": 0.4, "MED": 0.4, "ALA": 0.3, "TRQ": 0.3, "TER": 0.2},
+    "difesa_area": {"DC": 1.0, "TER": 0.5, "MED": 0.4},
+    "rifinitore": {"TRQ": 1.0, "CC": 0.9, "MED": 0.5, "ALA": 0.4, "ATT": 0.3},
+    "taglio": {"ATT": 1.0, "ALA": 0.6, "CC": 0.3, "TRQ": 0.4},
+    "copertura": {"DC": 1.0, "TER": 0.4, "MED": 0.4},
+    "dribbling": {"ALA": 1.0, "TRQ": 0.8, "ATT": 0.7, "TER": 0.3, "CC": 0.4},
+    "uno_contro_uno": {"TER": 1.0, "DC": 0.6, "MED": 0.5, "ALA": 0.2},
+    "combinazione": {"TRQ": 1.0, "CC": 0.9, "ATT": 0.7, "ALA": 0.6, "MED": 0.4, "TER": 0.2},
+    "chiusura": {"DC": 1.0, "MED": 0.9, "CC": 0.5, "TER": 0.4, "TRQ": 0.35},
+    "finalizzatori": {"ATT": 1.0, "ALA": 0.6, "TRQ": 0.6, "CC": 0.3, "MED": 0.08, "TER": 0.05, "DC": 0.04},
+    "tiratori": {"TRQ": 1.0, "CC": 0.8, "ALA": 0.7, "ATT": 0.6, "MED": 0.5, "TER": 0.15, "DC": 0.1},
+}
+VALORI_FASE = {
+    "costruzione": (("CAL014", .35), ("CAL009", .25), ("CAL043", .2), ("CAL037", .2)),
+    "pressing": (("CAL034", .25), ("CAL035", .25), ("CAL038", .25), ("CAL046", .15), ("CAL028", .1)),
+    "lancio": (("CAL015", .7), ("CAL037", .3)),
+    "bersaglio": (("CAL027", .4), ("CAL021", .2), ("CAL032", .2), ("CAL033", .2)),
+    "aereo": (("CAL027", .5), ("CAL033", .25), ("CAL032", .25)),
+    "risalita": (("CAL014", .3), ("CAL015", .15), ("CAL011", .2), ("CAL037", .2), ("CAL039", .15)),
+    "filtro": (("CAL026", .3), ("CAL040", .25), ("CAL038", .25), ("CAL023", .2)),
+    "cross": (("CAL017", .8), ("CAL028", .1), ("CAL011", .1)),
+    "testa": (("CAL021", .5), ("CAL041", .3), ("CAL033", .2)),
+    "testa_piazzato": (("CAL021", .5), ("CAL027", .2), ("CAL033", .3)),
+    "difesa_area": (("CAL027", .4), ("CAL040", .35), ("CAL025", .25)),
+    "rifinitore": (("CAL016", .45), ("CAL037", .35), ("CAL039", .2)),
+    "taglio": (("CAL041", .4), ("CAL028", .2), ("CAL029", .2), ("CAL038", .2)),
+    "copertura": (("CAL040", .4), ("CAL029", .25), ("CAL038", .25), ("CAL044", .1)),
+    "dribbling": (("CAL012", .5), ("CAL028", .2), ("CAL030", .15), ("CAL031", .15)),
+    "uno_contro_uno": (("CAL023", .4), ("CAL028", .2), ("CAL040", .2), ("CAL030", .2)),
+    "combinazione": (("CAL014", .35), ("CAL009", .3), ("CAL039", .2), ("CAL041", .15)),
+    "chiusura": (("CAL040", .35), ("CAL038", .3), ("CAL026", .2), ("CAL025", .15)),
+}
+# Esponente della capacità nella scelta di chi conclude: i migliori tirano più spesso
+SCELTA_TIRATORE = {"finalizzatori": ("CAL018", 3), "tiratori": ("CAL019", 4), "testa": ("CAL021", 3),
+                   "testa_piazzato": ("CAL021", 3)}
+FASI_PER_LATO = ("cross", "dribbling", "uno_contro_uno")
+# Compiti: moltiplicatori del peso nella fase
+COMPITO = {
+    ("costruzione", "CMP01"): 3.0, ("costruzione", "CMP14"): 0.3, ("lancio", "CMP14"): 1.6, ("lancio", "CMP01"): 0.7,
+    ("costruzione", "CMP06"): 1.6, ("risalita", "CMP06"): 1.4, ("rifinitore", "CMP06"): 1.5,
+    ("filtro", "CMP02"): 1.8, ("filtro", "CMP05"): 1.6, ("risalita", "CMP05"): 0.7, ("chiusura", "CMP05"): 1.3,
+    ("copertura", "CMP03"): 1.4, ("chiusura", "CMP03"): 1.2, ("copertura", "CMP02"): 0.8,
+    ("cross", "CMP04"): 1.5, ("cross", "CMP13"): 0.3, ("uno_contro_uno", "CMP13"): 1.3, ("dribbling", "CMP13"): 0.3,
+    ("dribbling", "CMP04"): 1.3, ("combinazione", "CMP13"): 0.5,
+    ("taglio", "CMP07"): 2.5, ("finalizzatori", "CMP07"): 2.5, ("testa", "CMP07"): 2.0, ("tiratori", "CMP07"): 1.3,
+    ("combinazione", "CMP08"): 1.5, ("rifinitore", "CMP08"): 1.3, ("taglio", "CMP08"): 0.5,
+    ("dribbling", "CMP09"): 1.2, ("finalizzatori", "CMP09"): 1.5, ("tiratori", "CMP09"): 1.4, ("cross", "CMP09"): 0.5,
+    ("cross", "CMP10"): 1.3, ("dribbling", "CMP10"): 1.3, ("finalizzatori", "CMP10"): 0.7,
+    ("bersaglio", "CMP11"): 1.8, ("combinazione", "CMP11"): 1.6, ("taglio", "CMP11"): 0.5, ("testa", "CMP11"): 1.3,
+    ("taglio", "CMP12"): 1.8, ("finalizzatori", "CMP12"): 1.2, ("bersaglio", "CMP12"): 0.6,
+}
+# Difesa che risponde a ogni fase d'attacco
+DIFESA_DI = {"costruzione": "pressing", "lancio": "aereo", "risalita": "filtro", "cross": "difesa_area",
+             "filtrante": "copertura", "dribbling": "uno_contro_uno", "combinazione": "chiusura"}
+DIM_TAT = {"DIM01": "TAT001", "DIM02": "TAT002", "DIM03": "TAT003", "DIM04": "TAT004", "DIM05": "TAT005",
+           "DIM06": "TAT006", "DIM07": "TAT008", "DIM08": "TAT011", "DIM09": "TAT009", "DIM10": "TAT010"}
+
+
+def sig(x):
+    return 1.0 / (1.0 + math.exp(-x))
+
+
+def logit(p):
+    return math.log(p / (1 - p))
+
+
+# ------------------------------------------------------------------ dati
+
+@dataclass
+class Scheda:
+    """Dati fissi di un calciatore, ai valori del picco."""
+    id: str
+    nome: str
+    posizione: str
+    secondarie: tuple
+    livello: float            # complessivo nella posizione principale
+    scarti: dict              # posizione -> valore rispetto alla principale (penalità comprese)
+    cap: dict                 # capacità CAL e, per i portieri, POR
+    tat: dict                 # tendenze (portieri: POR013, POR015)
+    anno: int = 0
+
+    def valore_in(self, pos):
+        if (pos == "POR") != (self.posizione == "POR"):
+            return self.livello - 40
+        return self.livello + self.scarti.get(pos, -6)
+
+    def penalita(self, pos):
+        if pos == self.posizione:
+            return 0
+        if (pos == "POR") != (self.posizione == "POR"):
+            return -30
+        return -2 if pos in self.secondarie else -6
+
+
+@dataclass
+class Compito:
+    id: str
+    posizioni: tuple
+    capacita: tuple
+    richieste: dict           # DIMxx -> (minimo, massimo)
+    por015: str = ""          # "corta" o "rinvio" per i portieri
+
+
+FILOSOFIA = ("ritmo", "verticalita", "ampiezza", "liberta", "costruzione", "linea", "pressing", "compattezza",
+             "marcatura", "dopo_perdita", "dopo_recupero")
+COMPETENZE = ("ins_tecnico", "ins_tattico", "prep_fisica", "sviluppo", "analisi", "piano", "lettura",
+              "sostituzioni", "motivazione", "comunicazione", "flessibilita")
+
+
+@dataclass
+class Allenatore:
+    id: str
+    nome: str
+    fil: dict
+    comp: dict
+    modulo: str = "4-4-2"
+    compiti: tuple = ()
+    giovani: float = 50.0       # ALL029 preferenza per i giovani
+    dissonanza: float = 0.0     # punti persi da tutti per richieste del mandato lontane dalla filosofia (LEG32)
+    bonus_giovani: float = 0.0  # vantaggio dei giovani nella scelta dell'undici (mandato, LEG32)
+    rotazione: float = 50.0     # ALL030 propensione alla rotazione (LEG55)
+
+    @property
+    def indice(self):
+        return statistics.fmean(self.comp.values())
+
+    @property
+    def dim(self):
+        f = self.fil
+        m = lambda a, b: (f[a] + f[b]) / 2
+        return {"DIM01": m("verticalita", "liberta"), "DIM02": f["verticalita"], "DIM03": 100 - f["ritmo"],
+                "DIM04": m("verticalita", "dopo_recupero"), "DIM05": 100 - f["ampiezza"], "DIM06": f["liberta"],
+                "DIM07": m("liberta", "dopo_recupero"), "DIM08": m("ritmo", "verticalita"),
+                "DIM09": m("linea", "pressing"), "DIM10": f["pressing"]}
+
+    @classmethod
+    def generico(cls, id_, nome, indice, rnd):
+        """Tecnico senza scheda (generato o traghettatore): filosofia casuale, competenze vicine all'indice."""
+        fil = {k: max(10, min(90, round(rnd.gauss(50, 15)))) for k in FILOSOFIA if k != "marcatura"}
+        fil["marcatura"] = "Zona"
+        comp = {k: max(20, min(98, round(rnd.gauss(indice, 4)))) for k in COMPETENZE}
+        giovani = max(10, min(90, round(rnd.gauss(55, 15))))
+        rotazione = max(10, min(90, round(rnd.gauss(50, 15))))
+        return cls(id_, nome, fil, comp, rnd.choice(MODULI_COMUNI), (), giovani, rotazione=rotazione)
+
+
+def _tabella_modelli(ws, titolo):
+    righe = list(ws.iter_rows(values_only=True))
+    k = next(i for i, r in enumerate(righe) if r[0] == titolo)
+    intestazioni = righe[k + 2]
+    dati = {}
+    for r in righe[k + 3:]:
+        if not r[0]:
+            break
+        dati[r[0]] = dict(zip(intestazioni, r))
+    return dati
+
+
+def carica_schede(percorso=VALORI):
+    """Tutti i calciatori di Calciatori_valori.xlsx: capacità, tendenze, posizioni e valore per posizione."""
+    import simula_draft  # import qui: simula_draft usa questo modulo
+    valori = simula_draft.leggi_valori(percorso)
+    wb = openpyxl.load_workbook(percorso, read_only=True)
+    righe = wb["Capacità"].iter_rows(values_only=True)
+    codici = next(righe)
+    next(righe)
+    cap = {r[0]: {c: float(v) for c, v in zip(codici[3:], r[3:]) if v is not None} for r in righe if r[0]}
+    medie = {p: {c: float(v) for c, v in d.items() if str(c).startswith("TAT")}
+             for p, d in _tabella_modelli(wb["Modelli"], "Tendenze medie per posizione").items()}
+    tat, anni = {}, {}
+    for foglio, prefissi in (("Calciatori", ("TAT",)), ("Portieri", ("POR",))):
+        it = wb[foglio].iter_rows(values_only=True)
+        intest = [str(c).split("\n")[0] if c else "" for c in next(it)]
+        for r in it:
+            d = dict(zip(intest, r))
+            if not d.get("ID"):
+                continue
+            anni[d["ID"]] = int(d["Anno"])
+            tat[d["ID"]] = {c: float(v) for c, v in d.items() if c.startswith(prefissi) and isinstance(v, (int, float))}
+            if foglio == "Portieri":
+                cap[d["ID"]].update(tat[d["ID"]])  # POR001-POR010 sono capacità
+                tat[d["ID"]] = {c: tat[d["ID"]].get(c, 50.0) for c in ("POR013", "POR015")}
+    wb.close()
+    schede = {}
+    for i, v in valori.items():
+        if i not in cap:
+            continue
+        schede[i] = Scheda(i, "", v["posizione"], v["secondarie"], v["picco"], v["scarti"], cap[i], tat.get(i, {}),
+                           anni.get(i, 0))
+    nomi = openpyxl.load_workbook(percorso, read_only=True)["Capacità"].iter_rows(min_row=3, max_col=2, values_only=True)
+    for i, n in nomi:
+        if i in schede:
+            schede[i].nome = n
+    return schede, medie
+
+
+def carica_compiti(percorso=CATALOGO):
+    ws = openpyxl.load_workbook(percorso, read_only=True)["Compiti"]
+    compiti = {}
+    for r in ws.iter_rows(min_row=7, values_only=True):
+        if not (r[0] and str(r[0]).startswith("CMP")):
+            continue
+        richieste = {d: (int(a), int(b)) for d, a, b in re.findall(r"(DIM\d\d)\s*(\d+)\s*[–-]\s*(\d+)", str(r[6]))}
+        por = "corta" if "costruzione corta" in str(r[6]) else "rinvio" if "rinvio" in str(r[6]) else ""
+        compiti[r[0]] = Compito(r[0], tuple(re.findall(r"[A-Z]{2,3}", str(r[2]))),
+                                tuple(re.findall(r"(?:CAL|POR)\d{3}", str(r[5]))), richieste, por)
+    return compiti
+
+
+def carica_allenatori(percorso=ALLENATORI):
+    ws = openpyxl.load_workbook(percorso, read_only=True)["Allenatori"]
+    tecnici = {}
+    for r in ws.iter_rows(min_row=4, values_only=True):
+        if not r[0]:
+            break
+        fil = dict(zip(FILOSOFIA, r[7:18]))
+        comp = dict(zip(COMPETENZE, r[22:33]))
+        compiti = tuple(c.strip() for c in str(r[42] or "").split(",") if c.strip())
+        giovani = float(r[34]) if isinstance(r[34], (int, float)) else 50.0
+        rotazione = float(r[35]) if isinstance(r[35], (int, float)) else 50.0
+        tecnici[r[0]] = Allenatore(r[0], r[1], fil, comp, modulo_motore(r[18]), compiti, giovani,
+                                   rotazione=rotazione)
+    return tecnici
+
+
+@dataclass
+class Dati:
+    schede: dict
+    medie_tendenze: dict
+    compiti: dict
+    allenatori: dict
+
+
+def carica_dati():
+    schede, medie = carica_schede()
+    return Dati(schede, medie, carica_compiti(), carica_allenatori())
+
+
+# ------------------------------------------------------------------ formazione
+
+class Interprete:
+    """Un calciatore in campo in questa partita."""
+    __slots__ = ("s", "pos", "lato", "compito", "base", "fatica90", "pen", "entrato", "uscito", "gol", "assist",
+                 "tiri", "in_porta", "parate", "occasioni", "dv", "dp", "falli", "gialli", "rosso", "subiti",
+                 "adesione", "valore_posto", "vf", "pen0", "rischio", "controllo", "infortunio")
+
+    def __init__(self, scheda, delta, pos, lato, compito, adesione, fatica90, minuto, salute=(0.0, 0.0)):
+        self.s, self.pos, self.lato, self.compito = scheda, pos, lato, compito
+        spost = delta + adesione + scheda.penalita(pos)
+        self.base = {k: v + spost for k, v in scheda.cap.items()}
+        self.adesione, self.fatica90, self.entrato, self.uscito = adesione, fatica90, minuto, None
+        self.valore_posto = scheda.valore_in(pos) + delta + adesione
+        self.gol = self.assist = self.tiri = self.in_porta = self.parate = self.occasioni = 0
+        self.dv = self.dp = self.falli = self.gialli = self.subiti = 0
+        self.rosso = False
+        self.pen0, self.rischio = salute   # energia che manca già all'inizio (condizione) e rischio di infortunio
+        self.pen = self.pen0
+        self.controllo, self.infortunio = minuto, None
+        self.ricalcola()
+
+    def ricalcola(self):
+        """Valori di fase senza fatica (le formule hanno pesi che sommano a 1: la fatica si toglie dopo)."""
+        b = self.base
+        self.vf = {f: sum(b.get(k, 40.0) * w for k, w in formula) for f, formula in VALORI_FASE.items()}
+
+    def penalita_fatica(self, minuto):
+        return self.pen0 + self.fatica90 * max(0.0, minuto - self.entrato) / 90
+
+    def aggiorna(self, minuto):
+        self.pen = self.penalita_fatica(minuto)
+
+    def c(self, codice, predefinito=40.0):
+        return self.base.get(codice, predefinito) - self.pen
+
+    def v(self, formula):
+        b = self.base
+        return sum(b.get(k, 40.0) * w for k, w in formula) - self.pen
+
+
+def punteggio_compito(scheda, compito, req_squadra):
+    """Quanto un calciatore è adatto a un compito: capacità richieste e tendenze vicine alle richieste."""
+    cap = statistics.fmean(scheda.cap.get(c, 40.0) for c in compito.capacita) if compito.capacita else 50.0
+    dist = 0.0
+    for d, (a, b) in compito.richieste.items():
+        t = scheda.tat.get(DIM_TAT[d], 50.0)
+        dist += max(0.0, a - t, t - b)
+    if compito.por015:
+        t = scheda.tat.get("POR015", 50.0)
+        dist += max(0.0, 50 - t) if compito.por015 == "corta" else max(0.0, t - 50)
+    return cap - 0.15 * dist
+
+
+def assegna_compiti(posti, schede, allenatore, dati):
+    """Un compito per giocatore: prima i compiti preferiti del tecnico, poi il più adatto per posizione."""
+    compiti = [None] * len(posti)
+    for cid in allenatore.compiti:
+        c = dati.compiti.get(cid)
+        if not c:
+            continue
+        candidati = [j for j, p in enumerate(posti) if compiti[j] is None and p in c.posizioni]
+        if candidati:
+            j = max(candidati, key=lambda j: punteggio_compito(schede[j], c, None))
+            compiti[j] = cid
+    for j, p in enumerate(posti):
+        if compiti[j] is None:
+            adatti = [c for c in dati.compiti.values() if p in c.posizioni]
+            if p == "POR":  # portiere: decide anche il tecnico
+                corta = allenatore.fil["costruzione"] >= 55
+                adatti = [c for c in adatti if (c.por015 == "corta") == corta] or adatti
+            compiti[j] = max(adatti, key=lambda c: punteggio_compito(schede[j], c, None)).id if adatti else ""
+    return compiti
+
+
+def adesione(scheda, pos, compito, allenatore, dati):
+    """Punti persi giocando contro le proprie tendenze (0 se coerente, fino a −4)."""
+    if pos == "POR":
+        return 0.0
+    medie = dati.medie_tendenze.get(pos, {})
+    dim = allenatore.dim
+    c = dati.compiti.get(compito)
+    dist = []
+    for d, tat in DIM_TAT.items():
+        if c and d in c.richieste:
+            a, b = c.richieste[d]
+            richiesta = (a + b) / 2
+        else:
+            richiesta = medie.get(tat, 50.0) + 0.6 * (dim[d] - 50)
+        dist.append(abs(scheda.tat.get(tat, 50.0) - richiesta))
+    scala = 1.3 - 0.6 * statistics.fmean((allenatore.comp["ins_tattico"], allenatore.comp["comunicazione"],
+                                          allenatore.comp["flessibilita"])) / 100
+    return max(-4.0, min(0.5, -0.25 * (statistics.fmean(dist) - 13) * scala))
+
+
+def schiera(rosa, posti, bonus=None):
+    """Abbinamento goloso giocatore-posto. rosa: lista di (Scheda, delta). Restituisce (media, {posto: indice}).
+    bonus: {id: punti} in più nella scelta (giovani con il mandato), non nel valore."""
+    if bonus:
+        coppie = sorted(((s.valore_in(p) + d + bonus.get(s.id, 0.0), i, j) for i, (s, d) in enumerate(rosa)
+                         for j, p in enumerate(posti)), reverse=True)
+    else:
+        coppie = sorted(((s.valore_in(p) + d, i, j) for i, (s, d) in enumerate(rosa) for j, p in enumerate(posti)),
+                        reverse=True)
+    usati_g, scelta, totale = set(), {}, 0.0
+    for v, i, j in coppie:
+        if i not in usati_g and j not in scelta:
+            usati_g.add(i)
+            scelta[j] = i
+            totale += v
+            if len(scelta) == len(posti):
+                break
+    return totale / len(posti), scelta
+
+
+def scegli_modulo(rosa, allenatore, bonus=None):
+    """Il modulo del tecnico; un tecnico flessibile passa a un modulo comune se la rosa vi si adatta meglio."""
+    proprio = allenatore.modulo
+    media, scelta = schiera(rosa, MODULI_MOTORE[proprio], bonus)
+    migliore = (media, proprio, scelta)
+    for nome in MODULI_COMUNI:
+        if nome != proprio:
+            m, s = schiera(rosa, MODULI_MOTORE[nome], bonus)
+            if m > migliore[0]:
+                migliore = (m, nome, s)
+    soglia = 3.0 * (1 - allenatore.comp["flessibilita"] / 100)
+    if migliore[0] - media > soglia:
+        return migliore[1], migliore[2]
+    return proprio, scelta
+
+
+@dataclass
+class Formazione:
+    """Undici, compiti e panchina decisi prima della partita (riutilizzabile tra partite)."""
+    modulo: str
+    titolari: list    # (Scheda, delta, posto, lato, compito, adesione)
+    panchina: list    # (Scheda, delta)
+
+
+def prepara_formazione(rosa, allenatore, dati, panchina_max=9, giovani=frozenset(), riposo=None):
+    """giovani: id dei giovani della rosa, favoriti nella scelta se il tecnico ha accettato il mandato (LEG32).
+    riposo: {id: punti} di svantaggio nella scelta per chi ha la condizione bassa (rotazione, LEG55)."""
+    bonus = dict.fromkeys(giovani, allenatore.bonus_giovani) if allenatore.bonus_giovani and giovani else None
+    if riposo:
+        bonus = dict(bonus or {})
+        for i, p in riposo.items():
+            bonus[i] = bonus.get(i, 0.0) - p
+    modulo, scelta = scegli_modulo(rosa, allenatore, bonus)
+    posti = MODULI_MOTORE[modulo]
+    schede = [rosa[scelta[j]][0] for j in range(len(posti))]
+    compiti = assegna_compiti(posti, schede, allenatore, dati)
+    visti, titolari = {}, []
+    for j, p in enumerate(posti):
+        s, d = rosa[scelta[j]]
+        visti[p] = visti.get(p, 0) + 1
+        lato = ("sx" if visti[p] == 1 else "dx") if p in LATI_DOPPI and posti.count(p) == 2 else "c"
+        titolari.append((s, d, p, lato, compiti[j],
+                         adesione(s, p, compiti[j], allenatore, dati) - allenatore.dissonanza))
+    usati = set(scelta.values())
+    resto = sorted((rosa[i] for i in range(len(rosa)) if i not in usati),
+                   key=lambda x: -(x[0].livello + x[1]))
+    portieri = [x for x in resto if x[0].posizione == "POR"][:1]
+    panchina = portieri + [x for x in resto if x not in portieri][:panchina_max - len(portieri)]
+    return Formazione(modulo, titolari, panchina)
+
+
+def valore_formazione(rosa, allenatore, dati, giovani=frozenset()):
+    """Valore medio dell'undici che il tecnico schiera: valore nel posto più adesione (senza fatica né stile)."""
+    f = prepara_formazione(rosa, allenatore, dati, giovani=giovani)
+    return statistics.fmean(s.valore_in(p) + d + ad for s, d, p, _, _, ad in f.titolari)
+
+
+# ------------------------------------------------------------------ mandato al tecnico (LEG32)
+# Il direttore sportivo può chiedere un modulo, una dimensione di gioco e più minuti ai giovani. Modulo e dimensione
+# consumano la tolleranza del tecnico (dalla flessibilità, ALL027): chi è identitario rifiuta, chi è flessibile
+# accetta. I giovani dipendono dalla sua preferenza (ALL029). Ogni richiesta accettata lontana dalla sua filosofia
+# costa a tutti un po' di adesione (MOT023), meno se comunica bene (ALL025). Valori da tarare.
+MANDATO_PASSO = 20             # punti di filosofia di una richiesta di dimensione
+TOLLERANZA = (25, 0.6)         # flessibilità sotto la quale non cambia nulla; punti di tolleranza per punto sopra
+DISTANZA_MODULO = (15, 30)     # distanza di un altro modulo: stessa linea difensiva, linea diversa
+GIOVANI_ACCETTA = 45           # preferenza per i giovani + metà della flessibilità sopra 50 che serve per accettare
+ETA_GIOVANI = 22               # giovani: fino a questa età
+BONUS_GIOVANI = 6.0            # punti di vantaggio nella scelta dell'undici
+DISSONANZA = 0.15              # punti persi da tutti per 20 punti di distanza, con comunicazione 50
+                               # (0,5 provato il 07/12/2026: costava più di quanto l'adattamento rendesse)
+DIM_FILOSOFIA = {              # tratti di filosofia che formano ogni dimensione (segno: verso)
+    "DIM01": (("verticalita", 1), ("liberta", 1)), "DIM02": (("verticalita", 1),), "DIM03": (("ritmo", -1),),
+    "DIM04": (("verticalita", 1), ("dopo_recupero", 1)), "DIM05": (("ampiezza", -1),), "DIM06": (("liberta", 1),),
+    "DIM07": (("liberta", 1), ("dopo_recupero", 1)), "DIM08": (("ritmo", 1), ("verticalita", 1)),
+    "DIM09": (("linea", 1), ("pressing", 1)), "DIM10": (("pressing", 1),)}
+
+
+@dataclass
+class Mandato:
+    """Fino a 3 richieste, una per tipo. dimensione: (DIMxx, +1 per di più, -1 per di meno)."""
+    modulo: str | None = None
+    dimensione: tuple | None = None
+    giovani: bool = False
+
+    def richieste(self):
+        return [k for k in ("modulo", "dimensione", "giovani") if getattr(self, k)]
+
+
+def tolleranza(allenatore):
+    zero, pendenza = TOLLERANZA
+    return max(0.0, pendenza * (allenatore.comp["flessibilita"] - zero))
+
+
+def linea_difensiva(modulo):
+    return MODULI_MOTORE[modulo].count("DC")
+
+
+def applica_mandato(allenatore, mandato):
+    """Il tecnico com'è in campo dopo il mandato ed esito {richiesta: quota accettata da 0 a 1}.
+    Ordine: modulo, dimensione, giovani; modulo e dimensione consumano la stessa tolleranza."""
+    if mandato is None or not mandato.richieste():
+        return allenatore, {}
+    c = allenatore.comp
+    resto, distanza, esito = tolleranza(allenatore), 0.0, {}
+    fil, modulo, bonus = dict(allenatore.fil), allenatore.modulo, 0.0
+    if mandato.modulo:
+        if mandato.modulo == allenatore.modulo:
+            esito["modulo"] = 1.0
+        else:
+            d = DISTANZA_MODULO[linea_difensiva(mandato.modulo) != linea_difensiva(allenatore.modulo)]
+            esito["modulo"] = float(d <= resto)
+            if d <= resto:
+                modulo, resto, distanza = mandato.modulo, resto - d, distanza + d
+    if mandato.dimensione:
+        dim, verso = mandato.dimensione
+        passo = min(MANDATO_PASSO, resto)
+        if passo >= MANDATO_PASSO / 2:  # accetta anche in parte, fino a dove arriva
+            for k, segno in DIM_FILOSOFIA[dim]:
+                fil[k] = max(0, min(100, fil[k] + verso * segno * passo))
+            resto, distanza = resto - passo, distanza + passo
+            esito["dimensione"] = passo / MANDATO_PASSO
+        else:
+            esito["dimensione"] = 0.0
+    if mandato.giovani:
+        accetta = allenatore.giovani + 0.5 * (c["flessibilita"] - 50) >= GIOVANI_ACCETTA
+        esito["giovani"] = float(accetta)
+        if accetta:
+            bonus = BONUS_GIOVANI
+            distanza += max(0.0, 50 - allenatore.giovani) / 2
+    dissonanza = DISSONANZA * distanza / 20 * (1.3 - 0.6 * c["comunicazione"] / 100)
+    return replace(allenatore, fil=fil, modulo=modulo, dissonanza=dissonanza, bonus_giovani=bonus), esito
+
+
+# ------------------------------------------------------------------ squadra in partita
+
+def scegli(pool, rnd):
+    giocatori, cumulati = pool
+    if not giocatori:
+        return None
+    return giocatori[bisect.bisect_right(cumulati, rnd() * cumulati[-1])]
+
+
+class InCampo:
+    def __init__(self, nome, formazione, allenatore, casa, salute=None):
+        """salute: {id: (energia che manca all'inizio, rischio di infortunio)}; None = senza salute e infortuni."""
+        self.nome, self.formazione, self.all, self.casa = nome, formazione, allenatore, casa
+        f, c = allenatore.fil, allenatore.comp
+        self.fattore_fatica = (0.85 + 0.3 * f["pressing"] / 100) * (1.15 - 0.3 * c["prep_fisica"] / 100)
+        self.salute = salute
+        self.senza_contatto = 1.15 - 0.3 * c["prep_fisica"] / 100   # la preparazione fisica riduce questi
+        self.campo = [Interprete(s, d, p, l, cmp, ad, self.fatica90(s, d), 0, self.stato(s))
+                      for s, d, p, l, cmp, ad in formazione.titolari]
+        self.panchina = list(formazione.panchina)
+        self.usciti = []
+        self.cambi = self.finestre = self.mancanti = 0
+        self.gol = 0
+        self.stat = dict.fromkeys(("tiri", "in_porta", "xg", "falli", "gialli", "rossi", "corner", "rigori",
+                                   "tempo", "possessi", "gol_testa", "gol_fuori", "gol_rigore", "gol_piazzato"), 0)
+        self.stat["xg"] = 0.0
+        self.stat["infortuni"] = 0
+        self.mod_att = self.mod_def = 0.0
+        self.stile()
+
+    def fatica90(self, s, d):
+        return 6.0 * (1.4 - (s.cap.get("CAL034", 50) + d) / 100) * self.fattore_fatica
+
+    def stato(self, s):
+        return self.salute.get(s.id, (0.0, 1.0)) if self.salute is not None else (0.0, 0.0)
+
+    @property
+    def portiere(self):
+        return next((g for g in self.campo if g.pos == "POR"), self.campo[0])
+
+    def stile(self):
+        """Parametri di gioco dalla filosofia del tecnico."""
+        f = self.all.fil
+        self.p_lancio = max(0.03, min(0.5, 0.10 + 0.30 * f["verticalita"] / 100 - 0.22 * f["costruzione"] / 100))
+        self.press_logit = 0.55 * (f["pressing"] - 50) / 50 + 0.15 * (f["linea"] - 50) / 50
+        self.spazi_concessi = 0.25 * max(0.0, (f["pressing"] - 50) / 50) * (1 - 0.5 * f["compattezza"] / 100)
+        self.p_largo = 0.25 + 0.45 * f["ampiezza"] / 100
+        self.pazienza = 0.55 * (1 - f["ritmo"] / 100) + 0.30 * f["costruzione"] / 100
+        self.ritmo = 1.15 - 0.30 * f["ritmo"] / 100
+        self.slancio = 0.20 * (f["ritmo"] - 50) / 50  # ritmo alto: difesa avversaria meno ordinata
+        self.p_contro = 0.20 + 0.60 * f["dopo_recupero"] / 100
+        self.bonus_contro = 0.55
+        self.riorganizza = 0.35 * f["compattezza"] / 100 + 0.15 * (1 - f["dopo_perdita"] / 100)
+        self.contropressing = 0.04 + 0.14 * f["dopo_perdita"] / 100
+        self.linea_alta = (f["linea"] - 50) / 50
+        self.aggressivita = 0.8 + 0.4 * self.all.dim["DIM09"] / 100
+        c = self.all.comp
+        self.bonus_tecnico = 0.15 * ((c["analisi"] + c["piano"]) / 2 - 70) / 30
+
+    def valuta(self, minuto):
+        """Valori di fase con la fatica di questo minuto; gruppi e scelte solo se è cambiata la formazione."""
+        for g in self.campo:
+            g.aggiorna(minuto)
+        if not getattr(self, "composta", False):
+            self.componi()
+        self.r = {}
+        for chiave, (gioc, pesi, tot) in self.gruppi.items():
+            fase, lato = chiave
+            if tot and fase in VALORI_FASE:
+                valore = sum(w * (g.vf[fase] - g.pen) for g, w in zip(gioc, pesi)) / tot
+            else:
+                valore = 40.0
+            if lato is None:
+                self.r[fase] = valore
+            else:
+                self.r.setdefault(fase, {})[lato] = valore
+
+    def componi(self):
+        """Chi partecipa a ogni fase e con quale peso; rigoristi e battitori; canali di rifinitura."""
+        self.composta = True
+        self.gruppi, self.pool = {}, {}
+        for fase, pesi_pos in PESI.items():
+            per_lato = fase in FASI_PER_LATO
+            for lato in (("sx", "c", "dx") if per_lato else (None,)):
+                gioc, pesi, cum, tot = [], [], [], 0.0
+                for g in self.campo:
+                    w = pesi_pos.get(g.pos, 0.0) * COMPITO.get((fase, g.compito), 1.0)
+                    if per_lato:
+                        if lato == "c":
+                            w *= 1.0 if g.lato == "c" else 0.3
+                        else:
+                            w *= 1.0 if g.lato == lato else (0.25 if g.lato == "c" else 0.0)
+                    if w <= 0:
+                        continue
+                    if fase in SCELTA_TIRATORE:
+                        cap, esp = SCELTA_TIRATORE[fase]
+                        w *= (max(10.0, g.base.get(cap, 40.0)) / 70) ** esp
+                    tot += w
+                    gioc.append(g)
+                    pesi.append(w)
+                    cum.append(tot)
+                self.gruppi[(fase, lato)] = (gioc, pesi, tot)
+                if per_lato:
+                    self.pool.setdefault(fase, {})[lato] = (gioc, cum)
+                else:
+                    self.pool[fase] = (gioc, cum)
+        por = self.portiere
+        self.gk_alte = por.base.get("POR006", 50.0) - 70
+        self.gk_profondita = por.base.get("POR008", 50.0) - 70
+        self.gk_org = por.base.get("POR010", 50.0) - 70
+        self.p_lancio_gk = 0.12 if por.compito == "CMP14" else 0.0
+        movimento = [g for g in self.campo if g.pos != "POR"] or self.campo
+        self.rigorista = max(movimento, key=lambda g: g.base.get("CAL050", 0))
+        self.punizionista = max(movimento, key=lambda g: g.base.get("CAL049", 0))
+        self.battitore = max(movimento, key=lambda g: g.base.get("CAL051", 0))
+        # superiorità numerica: quanti giocatori occupano ogni fascia, il centrocampo e l'area
+        self.n_lato = {l: sum(1 for g in self.campo if g.lato == l and g.pos != "POR") for l in ("sx", "dx")}
+        self.n_centro = sum(1.0 if g.pos in ("MED", "CC", "TRQ") else 0.5 if g.pos == "ALA" else 0.0 for g in self.campo)
+        self.n_punte = sum(1 for g in self.campo if g.pos == "ATT")
+        self.n_centrali = sum(1 for g in self.campo if g.pos == "DC")
+        # canali di rifinitura
+        f = self.all.fil
+        lib = 0.6 + 0.8 * f["liberta"] / 100
+        tat = lambda gruppo, t: statistics.fmean([g.s.tat.get(t, 50.0) for g in gruppo]) / 100 if gruppo else 0.5
+        self.canali_largo = {}
+        quote = {}
+        for lato in ("sx", "dx"):
+            esterni = [g for g in self.campo if g.lato == lato]
+            quote[lato] = sum(PESI["cross"].get(g.pos, 0) + PESI["dribbling"].get(g.pos, 0) for g in esterni) + 0.2
+            pesi = (("cross", 1.0 + 0.6 * (1 - f["liberta"] / 100)),
+                    ("dribbling", 0.4 + 1.0 * tat(esterni, "TAT008") * lib),
+                    ("combinazione", 0.5 + 0.6 * f["costruzione"] / 100))
+            self.canali_largo[lato] = self._cumula(pesi)
+        self.quota_sx = quote["sx"] / (quote["sx"] + quote["dx"])
+        centrali = [g for g in self.campo if g.pos in ("CC", "TRQ", "MED")]
+        attaccanti = [g for g in self.campo if g.pos in ("TRQ", "ATT", "ALA")]
+        lungo = max((g.base.get("CAL019", 40.0) for g in self.campo if g.pos != "POR"), default=50.0)
+        pesi = (("filtrante", 0.4 + 0.8 * f["verticalita"] / 100 + 0.4 * tat(centrali, "TAT001")),
+                ("dribbling", 0.3 + 0.8 * tat(attaccanti, "TAT008") * lib),
+                ("combinazione", 0.6 + 0.6 * (1 - f["verticalita"] / 100) + 0.3 * f["costruzione"] / 100),
+                ("lungo", max(0.10, 0.26 + 0.40 * (lungo - 70) / 30)))
+        self.canali_centro = self._cumula(pesi)
+
+    @staticmethod
+    def _cumula(pesi):
+        nomi, cum, t = [], [], 0.0
+        for n, w in pesi:
+            t += w
+            nomi.append(n)
+            cum.append(t)
+        return nomi, cum
+
+
+# ------------------------------------------------------------------ partita
+
+class Partita:
+    def __init__(self, casa, ospite, seme, registro=False):
+        """casa, ospite: InCampo. registro=True conserva la cronaca degli eventi principali (MOT016)."""
+        self.casa, self.ospite = casa, ospite
+        self.rng = random.Random(seme)
+        self.rnd = self.rng.random
+        self.registro = [] if registro else None
+        self.t = 0.0
+        self.tempo = 1
+
+    @property
+    def minuto(self):
+        return min(self.t / 60, 45.0) if self.tempo == 1 else 45 + (self.t - 2700) / 60
+
+    def nota(self, squadra, testo):
+        if self.registro is not None:
+            self.registro.append((int(self.minuto) + 1, squadra.nome, testo))
+
+    def altra(self, s):
+        return self.ospite if s is self.casa else self.casa
+
+    # -------------------------------------------- confronti
+    def duello(self, A, D, fase, a, d, extra=0.0, lato="c"):
+        """Esito di una fase. Restituisce 'ok', 'no' oppure 'fallo'."""
+        rnd = self.rnd
+        dfase = DIFESA_DI[fase]
+        if rnd() < FALLO[fase] * D.aggressivita:
+            pool = D.pool[dfase][OPPOSTO[lato]] if dfase in FASI_PER_LATO else D.pool[dfase]
+            colpevole = scegli(pool, rnd) or D.campo[-1]
+            self.fallo(D, colpevole)
+            if A.salute is not None:
+                afase = "testa" if fase == "cross" else ("rifinitore" if fase == "filtrante" else fase)
+                if fase == "lancio":
+                    afase = "bersaglio"
+                pa = A.pool[afase][lato] if afase in FASI_PER_LATO else A.pool[afase]
+                vittima = scegli(pa, rnd)
+                if vittima is not None and vittima in A.campo and rnd() < INFORTUNIO_CONTATTO * vittima.rischio:
+                    self.infortunio(A, vittima, "contatto")
+            return "fallo"
+        x = (BASE[fase] + K * (a - d) + extra + A.mod_att - D.mod_def + (CASA if A.casa else -CASA)
+             - INFERIORITA * (A.mancanti - D.mancanti))
+        ok = rnd() < sig(x)
+        afase = "testa" if fase == "cross" else ("rifinitore" if fase == "filtrante" else fase)
+        if fase == "lancio":
+            afase = "bersaglio"
+        pa = A.pool[afase][lato] if afase in FASI_PER_LATO else A.pool[afase]
+        pd = D.pool[dfase][OPPOSTO[lato]] if dfase in FASI_PER_LATO else D.pool[dfase]
+        ga, gd = scegli(pa, rnd), scegli(pd, rnd)
+        if ok:
+            if ga:
+                ga.dv += 1
+            if gd:
+                gd.dp += 1
+        else:
+            if ga:
+                ga.dp += 1
+            if gd:
+                gd.dv += 1
+        return "ok" if ok else "no"
+
+    def fallo(self, D, g):
+        D.stat["falli"] += 1
+        g.falli += 1
+        self.t += DURATA["fallo"]
+        rnd = self.rnd
+        if rnd() < ROSSO_DIRETTO:
+            self.espelli(D, g, "rosso diretto")
+        elif rnd() < GIALLO * (0.7 + 0.6 * g.s.tat.get("TAT012", 50.0) / 100) * (0.30 if g.gialli else 1.0):
+            g.gialli += 1
+            D.stat["gialli"] += 1
+            self.nota(D, f"giallo a {g.s.nome}")
+            if g.gialli == 2:
+                self.espelli(D, g, "secondo giallo")
+
+    def espelli(self, D, g, motivo):
+        if g not in D.campo:
+            return
+        g.rosso = True
+        D.stat["rossi"] += 1
+        self.nota(D, f"espulso {g.s.nome} ({motivo})")
+        self.togli(D, g)
+
+    def togli(self, D, g):
+        """Fuori senza cambio (espulso, o infortunato a cambi finiti): la squadra resta in dieci."""
+        g.uscito = self.minuto
+        D.campo.remove(g)
+        D.usciti.append(g)
+        D.mancanti += 1
+        if g.pos == "POR":  # entra il portiere di riserva al posto di un giocatore di movimento
+            riserva = next((x for x in D.panchina if x[0].posizione == "POR"), None)
+            if riserva and D.cambi < CAMBI_MASSIMI and len(D.campo) > 1:
+                fuori = min((x for x in D.campo), key=lambda x: x.valore_posto)
+                self.sostituisci(D, fuori, riserva, "POR", "c", "CMP14")
+            elif D.campo:
+                sost = max(D.campo, key=lambda x: x.base.get("CAL027", 0))
+                sost.pos = "POR"
+                sost.base = {k: v - 30 for k, v in sost.base.items()}
+                for k in ("POR001", "POR002", "POR003", "POR004", "POR005", "POR006", "POR007", "POR008"):
+                    sost.base[k] = 25.0
+                sost.ricalcola()
+        D.composta = False
+        D.valuta(self.minuto)
+
+    def infortunio(self, S, g, tipo):
+        """LEG54: esce con un cambio forzato (conta tra i 5); a cambi finiti la squadra resta in dieci."""
+        if g not in S.campo or g.infortunio:
+            return
+        g.infortunio = tipo
+        S.stat["infortuni"] += 1
+        self.nota(S, f"infortunio a {g.s.nome}" + (" (contrasto)" if tipo == "contatto" else ""))
+        por = g.pos == "POR"
+        entra = None
+        if S.cambi < CAMBI_MASSIMI:
+            adatti = [x for x in S.panchina if (x[0].posizione == "POR") == por]
+            entra = max(adatti, key=lambda x: x[0].valore_in(g.pos) + x[1], default=None)
+        if entra is not None:
+            self.sostituisci(S, g, entra, g.pos, g.lato, g.compito)
+            S.valuta(self.minuto)
+        else:
+            self.togli(S, g)
+
+    def controlla_infortuni(self, S):
+        """Infortuni senza contatto dall'ultimo controllo: più probabili con poca energia (LEG53)."""
+        if S.salute is None:
+            return
+        m = self.minuto
+        for g in list(S.campo):
+            durata = m - g.controllo
+            if durata <= 0:
+                continue
+            g.controllo = m
+            energia = 1 + g.penalita_fatica(m) / 3
+            p = INFORTUNIO_SFORZO * g.rischio * S.senza_contatto * energia * durata / 90
+            if self.rnd() < p:
+                self.infortunio(S, g, "sforzo")
+
+    def sostituisci(self, S, fuori, entra, pos, lato, compito):
+        s, d = entra
+        S.panchina.remove(entra)
+        ad = adesione(s, pos, compito, S.all, self.dati) if getattr(self, "dati", None) else 0.0
+        nuovo = Interprete(s, d, pos, lato, compito, ad, S.fatica90(s, d), self.minuto, S.stato(s))
+        fuori.uscito = self.minuto
+        S.campo[S.campo.index(fuori)] = nuovo
+        S.usciti.append(fuori)
+        S.cambi += 1
+        S.composta = False
+        self.nota(S, f"entra {s.nome} per {fuori.s.nome}")
+
+    # -------------------------------------------- possesso
+    def possesso(self, A, D, linea, trans):
+        """Gioca un possesso di A. Restituisce (prossima squadra in possesso, fascia di partenza, transizione)."""
+        rnd = self.rnd
+        A.stat["possessi"] += 1
+        inizio = self.t
+        spazi = 0.0
+        try:
+            while True:
+                if linea == 0:
+                    if trans:  # contropiede da dietro: si salta la costruzione
+                        linea = 1
+                        continue
+                    if rnd() < max(A.p_lancio, A.p_lancio_gk) + (0.10 if A.mod_att > 0.05 else 0.0):
+                        self.t += DURATA["lancio"] * A.ritmo
+                        e = self.duello(A, D, "lancio", 0.5 * A.r["lancio"] + 0.5 * A.r["bersaglio"], D.r["aereo"])
+                        if e == "ok":
+                            linea = 2 if rnd() < 0.25 + 0.25 * max(0.0, D.linea_alta) else 1
+                            continue
+                        if e == "fallo":
+                            linea = 1
+                            continue
+                        return self.perdita(A, D, 1)
+                    self.t += DURATA["costruzione"] * A.ritmo
+                    e = self.duello(A, D, "costruzione", A.r["costruzione"], D.r["pressing"], -D.press_logit)
+                    if e == "ok":
+                        linea, spazi = 1, D.spazi_concessi
+                        continue
+                    if e == "fallo":
+                        continue
+                    return self.perdita(A, D, 0)
+                if linea == 1:
+                    self.t += DURATA["risalita"] * A.ritmo
+                    extra = (spazi + A.slancio - 0.25 * D.linea_alta
+                             + ((A.bonus_contro - D.riorganizza) if trans else 0.0))
+                    spazi = 0.0
+                    e = self.duello(A, D, "risalita", A.r["risalita"] + SUPERIORITA["centro"] * (A.n_centro - D.n_centro),
+                                    D.r["filtro"], extra)
+                    if e == "ok":
+                        linea = 2
+                        continue
+                    trans = False
+                    if e == "fallo":
+                        continue
+                    if rnd() < self.p_riciclo(A):
+                        linea = 0
+                        continue
+                    return self.perdita(A, D, 1)
+                esito = self.rifinitura(A, D, trans)
+                trans = False
+                if esito is None:  # pallone tornato indietro, possesso conservato
+                    linea = 1
+                    self.t += DURATA["risalita"] * A.ritmo
+                    continue
+                return esito
+        finally:
+            A.stat["tempo"] += self.t - inizio
+
+    def p_riciclo(self, A):
+        p = 0.15 + 0.40 * A.pazienza
+        if A.mod_att > 0.05:
+            p *= 0.5
+        elif A.mod_def > 0.05:
+            p *= 1.5
+        return min(0.75, p)
+
+    def perdita(self, A, D, zona):
+        """A perde palla nella sua fascia 'zona': contropressing, altrimenti riparte D (forse in contropiede)."""
+        rnd = self.rnd
+        if zona >= 1 and rnd() < A.contropressing * (1 + 0.3 * (A.r["pressing"] - D.r["risalita"]) / 10):
+            return A, zona, False
+        return D, 2 - zona, rnd() < D.p_contro * (0.6 if zona == 0 else 1.0)
+
+    def rifinitura(self, A, D, trans):
+        rnd = self.rnd
+        self.t += DURATA["rifinitura"] * A.ritmo
+        extra = A.slancio + ((A.bonus_contro - D.riorganizza) if trans else 0.0)
+        if rnd() < A.p_largo:
+            lato = "sx" if rnd() < A.quota_sx else "dx"
+            nomi, cum = A.canali_largo[lato]
+        else:
+            lato = "c"
+            nomi, cum = A.canali_centro
+        canale = nomi[bisect.bisect_right(cum, rnd() * cum[-1])]
+        if canale == "lungo":
+            return self.tiro(A, D, "fuori", scegli(A.pool["tiratori"], rnd), None)
+        if canale == "cross":
+            a = 0.55 * A.r["cross"][lato] + 0.45 * A.r["testa"]
+            d = D.r["difesa_area"] + 0.15 * D.gk_alte + 0.05 * D.gk_org
+        elif canale == "filtrante":
+            a = 0.5 * A.r["rifinitore"] + 0.5 * A.r["taglio"]
+            d = D.r["copertura"] + 0.10 * D.gk_profondita - 3.0 * D.linea_alta + 0.05 * D.gk_org
+        elif canale == "dribbling":
+            a = A.r["dribbling"][lato]
+            d = D.r["uno_contro_uno"][OPPOSTO[lato]]
+        else:
+            a = A.r["combinazione"]
+            d = D.r["chiusura"] + 0.05 * D.gk_org
+        if lato != "c" and canale in ("cross", "dribbling"):
+            a += SUPERIORITA["fascia"] * (A.n_lato[lato] - D.n_lato[OPPOSTO[lato]])
+        if canale in ("cross", "filtrante"):
+            a += SUPERIORITA["area"] * (A.n_punte - 1) - SUPERIORITA["area"] * (D.n_centrali - 2)
+        e = self.duello(A, D, canale, a, d, extra, lato)
+        if e == "fallo":
+            if rnd() < RIGORE[canale]:
+                return self.rigore(A, D)
+            return self.punizione(A, D)
+        if e == "ok":
+            if canale == "cross":
+                crossatore = scegli(A.pool["cross"][lato], rnd)
+                if rnd() < 0.6:
+                    return self.tiro(A, D, "testa", scegli(A.pool["testa"], rnd), crossatore)
+                return self.tiro(A, D, "volo", scegli(A.pool["finalizzatori"], rnd), crossatore)
+            if canale == "filtrante":
+                rifinitore = scegli(A.pool["rifinitore"], rnd)
+                ricevitore = scegli(A.pool["taglio"], rnd)
+                if ricevitore is rifinitore:
+                    rifinitore = None
+                return self.tiro(A, D, "ravvicinato" if rnd() < 0.7 else "area", ricevitore, rifinitore)
+            if canale == "dribbling":
+                dribblatore = scegli(A.pool["dribbling"][lato], rnd)
+                if rnd() < (0.65 if lato == "c" else 0.45):
+                    return self.tiro(A, D, "area", dribblatore, None)
+                tiratore = scegli(A.pool["finalizzatori"], rnd)
+                return self.tiro(A, D, "area", tiratore, dribblatore if dribblatore is not tiratore else None)
+            passatore = scegli(A.pool["combinazione"], rnd)
+            tiratore = scegli(A.pool["finalizzatori"], rnd)
+            if tiratore is passatore:
+                tiratore = scegli(A.pool["finalizzatori"], rnd)
+            return self.tiro(A, D, "area", tiratore, passatore if passatore is not tiratore else None)
+        if canale == "cross" and rnd() < 0.30:
+            return self.corner(A, D)
+        if rnd() < self.p_riciclo(A):
+            return None
+        return self.perdita(A, D, 2)
+
+    def tiro(self, A, D, tipo, tiratore, assistente):
+        rnd = self.rnd
+        self.t += DURATA["tiro"]
+        if tiratore is None:
+            tiratore = A.campo[-1]
+        por = D.portiere
+        x = (logit(XG[tipo]) + TIRO_K * (tiratore.v(TIRO_CAP[tipo]) - 70) - PARATA_K * (por.v(PARATA_CAP[tipo]) - 70)
+             + 0.5 * (A.mod_att - D.mod_def) + (CASA if A.casa else -CASA))
+        p = sig(x)
+        A.stat["tiri"] += 1
+        A.stat["xg"] += p
+        A.stat["t_" + tipo] = A.stat.get("t_" + tipo, 0) + 1
+        tiratore.tiri += 1
+        if assistente:
+            assistente.occasioni += 1
+        if rnd() < p:
+            A.stat["in_porta"] += 1
+            tiratore.in_porta += 1
+            self.segna(A, D, tiratore, assistente, tipo)
+            return D, 0, False
+        if rnd() < BLOCCO[tipo]:
+            if rnd() < 0.38:
+                return self.corner(A, D)
+            return self.perdita(A, D, 2)
+        if rnd() < IN_PORTA[tipo]:
+            A.stat["in_porta"] += 1
+            tiratore.in_porta += 1
+            por.parate += 1
+            r = rnd()
+            if r < 0.20:
+                return self.corner(A, D)
+            if r < 0.28 and tipo != "ribattuta":
+                return self.tiro(A, D, "ribattuta", scegli(A.pool["finalizzatori"], rnd), None)
+        return D, 0, False
+
+    def segna(self, A, D, tiratore, assistente, tipo):
+        A.gol += 1
+        tiratore.gol += 1
+        if assistente and assistente is not tiratore:
+            assistente.assist += 1
+        for g in D.campo:
+            g.subiti += 1
+        chiave = {"testa": "gol_testa", "testa_piazzato": "gol_testa", "fuori": "gol_fuori", "rigore": "gol_rigore",
+                  "punizione": "gol_fuori"}.get(tipo)
+        if chiave:
+            A.stat[chiave] += 1
+        if tipo in ("testa_piazzato", "punizione"):
+            A.stat["gol_piazzato"] += 1
+        self.t += DURATA["gol"]
+        extra = f", assist {assistente.s.nome}" if assistente and assistente is not tiratore else ""
+        self.nota(A, f"GOL di {tiratore.s.nome} ({tipo}{extra}) {self.casa.gol}-{self.ospite.gol}")
+        self.contesto()
+
+    def corner(self, A, D):
+        rnd = self.rnd
+        self.t += DURATA["corner"]
+        A.stat["corner"] += 1
+        x = -1.35 + K * (A.r["testa_piazzato"] - D.r["difesa_area"]) + 0.02 * (A.battitore.base.get("CAL051", 60) - 70) \
+            - 0.01 * D.gk_alte
+        if rnd() < sig(x):
+            return self.tiro(A, D, "testa_piazzato", scegli(A.pool["testa_piazzato"], rnd), A.battitore)
+        return self.perdita(A, D, 2)
+
+    def punizione(self, A, D):
+        rnd = self.rnd
+        self.t += DURATA["punizione"]
+        if rnd() < 0.20:
+            return self.tiro(A, D, "punizione", A.punizionista, None)
+        x = -1.65 + K * (A.r["testa_piazzato"] - D.r["difesa_area"]) + 0.02 * (A.punizionista.base.get("CAL049", 60) - 70)
+        if rnd() < sig(x):
+            return self.tiro(A, D, "testa_piazzato", scegli(A.pool["testa_piazzato"], rnd), A.punizionista)
+        return self.perdita(A, D, 2)
+
+    def rigore(self, A, D):
+        self.t += DURATA["rigore"]
+        A.stat["rigori"] += 1
+        self.nota(A, "rigore")
+        return self.tiro(A, D, "rigore", A.rigorista, None)
+
+    # -------------------------------------------- contesto e cambi
+    def contesto(self):
+        m = self.minuto
+        for S in (self.casa, self.ospite):
+            O = self.altra(S)
+            diff = S.gol - O.gol
+            att = dif = S.bonus_tecnico
+            if m >= 60 and diff < 0:
+                att, dif = att + 0.12, dif - 0.08
+            if m >= 70 and diff > 0:
+                att, dif = att - 0.12, dif + 0.15
+            if m >= PAREGGIO[0] and diff == 0:  # pareggio nel finale: nessuno vuole perdere
+                att, dif = att - PAREGGIO[1], dif + PAREGGIO[1]
+            if self.tempo == 2 and getattr(S, "diff_intervallo", 1) <= 0:
+                lett = 0.15 * (S.all.comp["lettura"] - 70) / 30
+                att, dif = att + lett, dif + lett
+            if m >= 75 and diff <= 0:
+                mot = 0.15 * (S.all.comp["motivazione"] - 70) / 30
+                att, dif = att + mot, dif + mot
+            S.mod_att, S.mod_def = att, dif
+            S.ritmo_stato = 1.1 if (m >= 70 and diff > 0) else 1.0
+
+    def cambi(self, S):
+        """Il tecnico cambia i giocatori più stanchi o meno utili, se in panchina c'è di meglio."""
+        m = self.minuto
+        if S.cambi >= CAMBI_MASSIMI or not S.panchina:
+            return
+        if m > 50 and S.finestre >= 3:
+            return
+        rumore = (100 - S.all.comp["sostituzioni"]) / 25
+        soglia = 3.0 if m < 50 else 1.0
+        fatti = 0
+        candidati = []
+        for g in S.campo:
+            if g.pos == "POR" or g.entrato > 0:  # chi è entrato dalla panchina resta in campo
+                continue
+            attuale = g.valore_posto - g.penalita_fatica(m) - (1.5 if g.gialli else 0.0)
+            migliore = max((x for x in S.panchina if x[0].posizione != "POR"),
+                           key=lambda x: x[0].valore_in(g.pos) + x[1], default=None)
+            if migliore is None:
+                continue
+            guadagno = migliore[0].valore_in(g.pos) + migliore[1] - attuale + self.rng.gauss(0, rumore)
+            candidati.append((guadagno, g, migliore))
+        candidati.sort(key=lambda x: -x[0])
+        usati = set()
+        for guadagno, g, entra in candidati:
+            if guadagno < soglia or fatti >= 2 or S.cambi >= CAMBI_MASSIMI:
+                break
+            if id(entra) in usati or entra not in S.panchina:
+                continue
+            usati.add(id(entra))
+            self.sostituisci(S, g, entra, g.pos, g.lato, g.compito)
+            fatti += 1
+        if fatti:
+            if m > 50:
+                S.finestre += 1
+            S.valuta(m)
+
+    def gioca(self, dati=None):
+        self.dati = dati
+        rng = self.rng
+        for S in (self.casa, self.ospite):
+            S.valuta(0)
+        self.contesto()
+        fine_primo = 2700 + 60 * rng.randint(1, 3)
+        fine_secondo = 5400 + 60 * rng.randint(2, 6)
+        att = self.casa if rng.random() < 0.5 else self.ospite
+        primo = att
+        controlli = [15, 30]
+        linea, trans = 0, False
+        while self.t < fine_primo:
+            if controlli and self.minuto >= controlli[0]:
+                controlli.pop(0)
+                for S in (self.casa, self.ospite):
+                    self.controlla_infortuni(S)
+                    S.valuta(self.minuto)
+            att, linea, trans = self.possesso(att, self.altra(att), linea, trans)
+        # intervallo
+        self.t, self.tempo = 2700.0, 2
+        for S in (self.casa, self.ospite):
+            self.controlla_infortuni(S)
+            S.diff_intervallo = S.gol - self.altra(S).gol
+            self.cambi(S)
+            S.valuta(45)
+        self.contesto()
+        att, linea, trans = self.altra(primo), 0, False
+        controlli = [60, 70, 75, 80, 90]
+        while self.t < fine_secondo:
+            if controlli and self.minuto >= controlli[0]:
+                m = controlli.pop(0)
+                for S in (self.casa, self.ospite):
+                    self.controlla_infortuni(S)
+                    if m in FINESTRE_CAMBI:
+                        self.cambi(S)
+                    S.valuta(self.minuto)
+                self.contesto()
+            att, linea, trans = self.possesso(att, self.altra(att), linea, trans)
+        for S in (self.casa, self.ospite):
+            self.controlla_infortuni(S)
+        return self.chiudi()
+
+    def chiudi(self):
+        fine = self.minuto
+        esito = {"gol": (self.casa.gol, self.ospite.gol), "stat": (self.casa.stat, self.ospite.stat),
+                 "giocatori": {}, "cronaca": self.registro}
+        tot = self.casa.stat["tempo"] + self.ospite.stat["tempo"] or 1
+        self.casa.stat["possesso"] = self.casa.stat["tempo"] / tot
+        self.ospite.stat["possesso"] = self.ospite.stat["tempo"] / tot
+        rnd = self.rng
+        for S in (self.casa, self.ospite):
+            O = self.altra(S)
+            risultato = 0.25 if S.gol > O.gol else -0.25 if S.gol < O.gol else 0.0
+            for g in S.campo + S.usciti:
+                uscita = g.uscito if g.uscito is not None else fine
+                minuti = max(0.0, min(90.0, uscita) - g.entrato)
+                voto = None
+                if minuti >= 20:
+                    dif = g.pos in ("POR", "DC", "TER")
+                    voto = (6.0 + (0.9 if g.pos == "ATT" else 1.1) * g.gol + 0.6 * g.assist + 0.15 * g.occasioni
+                            + 0.08 * g.in_porta + 0.04 * (g.dv - g.dp) + (0.12 * g.parate if g.pos == "POR" else 0)
+                            - (0.25 if g.pos == "POR" else 0.12 if dif else 0.04) * g.subiti
+                            + risultato + (0.3 if dif and O.gol == 0 and minuti >= 60 else 0.0)
+                            - (1.5 if g.rosso else 0.0) + rnd.gauss(0, 0.25))
+                    voto = round(max(3.0, min(10.0, voto)) * 2) / 2
+                esito["giocatori"][g.s.id] = {"squadra": S.nome, "minuti": round(minuti), "voto": voto,
+                                              "gol": g.gol, "assist": g.assist, "gialli": g.gialli,
+                                              "rosso": g.rosso, "posto": g.pos, "compito": g.compito,
+                                              "infortunio": g.infortunio}
+        return esito
+
+
+def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_ospite, seme, dati=None,
+                  registro=False, salute=None):
+    """salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni."""
+    casa = InCampo(nome_casa, form_casa, all_casa, True, salute)
+    ospite = InCampo(nome_ospite, form_ospite, all_ospite, False, salute)
+    return Partita(casa, ospite, seme, registro).gioca(dati)
+
+
+# ------------------------------------------------------------------ salute e carichi (DEC09, LEG51-LEG58)
+# Tre stati distinti, ogni causa una volta sola: l'energia in gara è la fatica di InCampo; la condizione tra le
+# partite toglie energia all'inizio (PARTENZA) e alza il rischio; l'infortunio toglie il giocatore per giornate.
+CONDIZIONE_PARTITA = 12.0     # condizione persa in 90 minuti, con pressing 50
+RECUPERO = 0.6                # quota di ciò che manca a 100 recuperata in una settimana, con valori medi
+PARTENZA = 0.08               # punti di energia che mancano all'inizio per ogni punto di condizione sotto 100
+INFORTUNIO_CONTATTO = 0.0105  # probabilità per fallo subito, con rischio 1
+INFORTUNIO_SFORZO = 0.0072    # senza contatto in 90 minuti, con rischio 1 ed energia piena
+INFORTUNIO_SETTIMANA = 0.0119  # in allenamento, per settimana, con rischio 1
+RISCHIO_ETA = (29, 0.06)      # dopo quest'età il rischio cresce di tanto per anno
+RISCHIO_CONDIZIONE = 40.0     # il rischio raddoppia 40 punti sotto 100
+RICADUTA = (8, 1.5)           # giornate dopo il rientro con il rischio moltiplicato
+RIENTRO = 75.0                # condizione al rientro da un infortunio grave o gravissimo
+GRAVITA = (                   # nome, quota, giornate minime e massime, ampiezza della stima vista dal club
+    ("lieve", 0.45, 1, 1, 0), ("media", 0.35, 2, 4, 1), ("grave", 0.16, 5, 12, 3), ("gravissima", 0.04, 20, 40, 8))
+SEGNO = (1.0, 2.0, 30)        # gravissimi: da 1 a 2 punti permanenti, uno in più dopo i 30 anni
+RIPOSO = (90.0, 0.15)         # sotto questa condizione: punti di svantaggio nella scelta per punto (rotazione 50)
+PAUSA_ESTIVA = 10             # settimane tra una stagione e l'altra
+
+
+@dataclass
+class Salute:
+    """Stato di un giocatore tra le partite (STA001, STA015-STA016)."""
+    condizione: float = 100.0
+    fuori: int = 0            # giornate ancora da saltare per infortunio
+    ricaduta: int = 0         # giornate con il rischio di ricaduta
+    gravita: str = ""         # ultimo infortunio
+    stima: tuple = ()         # intervallo di giornate visto dal club (LEG54)
+    segno: float = 0.0        # punti permanenti persi (gravissimi), da togliere a fine stagione
+
+
+def suscettibilita(id_):
+    """SVI013: valore nascosto e fisso per ogni giocatore (media circa 1)."""
+    return math.exp(random.Random(zlib.crc32(id_.encode())).gauss(0, 0.4) - 0.08)
+
+
+def rischio(stato, id_, eta):
+    r = suscettibilita(id_) * (1 + RISCHIO_ETA[1] * max(0, eta - RISCHIO_ETA[0]))
+    r *= 1 + (100 - stato.condizione) / RISCHIO_CONDIZIONE
+    return r * RICADUTA[1] if stato.ricaduta > 0 else r
+
+
+def recupera(stato, scheda, allenatore, eta):
+    """Una settimana: risale una quota di ciò che manca a 100 (CAL036, ALL018, età)."""
+    r = (RECUPERO * (0.7 + 0.6 * scheda.cap.get("CAL036", 50) / 100)
+         * (0.85 + 0.3 * allenatore.comp["prep_fisica"] / 100) * max(0.5, 1 - 0.04 * max(0, eta - 30)))
+    stato.condizione += min(1.0, r) * (100 - stato.condizione)
+
+
+def nuovo_infortunio(stato, eta, rnd):
+    """Gravità, durata e stima del club (LEG54); segno permanente per i gravissimi (LEG56)."""
+    x, cumulata = rnd.random(), 0.0
+    for nome, quota, minimo, massimo, ampiezza in GRAVITA:
+        cumulata += quota
+        if x < cumulata:
+            break
+    durata = rnd.randint(minimo, massimo)
+    basso = max(1, durata - rnd.randint(0, ampiezza))
+    stato.fuori, stato.gravita, stato.stima = max(stato.fuori, durata), nome, (basso, basso + ampiezza)
+    if nome == "gravissima":
+        stato.segno += rnd.uniform(*SEGNO[:2]) + (1.0 if eta > SEGNO[2] else 0.0)
+    return nome, durata
+
+
+def pausa_estiva(salute):
+    """Tra due stagioni: condizione piena, ricadute finite, infortuni lunghi che proseguono."""
+    for stato in salute.values():
+        stato.fuori = max(0, stato.fuori - PAUSA_ESTIVA)
+        stato.condizione, stato.ricaduta = 100.0, 0
+
+
+# ------------------------------------------------------------------ campionato
+
+def calendario(n, rnd):
+    """Doppio girone con il metodo del cerchio: lista di giornate, ognuna con coppie (casa, ospite)."""
+    squadre = list(range(n)) + ([None] if n % 2 else [])
+    rnd.shuffle(squadre)
+    m = len(squadre)
+    giornate = []
+    for g in range(m - 1):
+        coppie = []
+        for i in range(m // 2):
+            a, b = squadre[i], squadre[m - 1 - i]
+            if a is not None and b is not None:
+                coppie.append((a, b) if (g + i) % 2 == 0 else (b, a))
+        giornate.append(coppie)
+        squadre = [squadre[0]] + [squadre[-1]] + squadre[1:-1]
+    return giornate + [[(b, a) for a, b in giornata] for giornata in giornate]
+
+
+class Campionato:
+    """Doppio girone giocato una giornata alla volta (DEC16): gioca_campionato lo gioca tutto di seguito, il gioco
+    (gioco.py) si ferma dopo ogni giornata e a metà stagione per le scelte dell'utente.
+
+    squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Squalifiche: 1 giornata per il rosso,
+    1 ogni 5 gialli. salute: {id: Salute}, aggiornato sul posto (si conserva tra le stagioni); None = senza
+    condizione e infortuni. Quando a_meta è vero (prima giornata del girone di ritorno) si può cambiare tecnico
+    con cambia_allenatore (LEG33). esito() chiude il campionato: va chiamata una volta sola, alla fine."""
+
+    def __init__(self, squadre, dati, rnd, raccogli_partite=False, salute=None):
+        self.squadre, self.dati, self.rnd = squadre, dati, rnd
+        self.raccogli_partite, self.salute = raccogli_partite, salute
+        n = self.n = len(squadre)
+        self.punti, self.diff, self.fatti = [0] * n, [0] * n, [0] * n
+        self.vinte, self.pari, self.perse = [0] * n, [0] * n, [0] * n
+        self.squalificati = {}           # id -> giornate da scontare
+        self.gialli = {}
+        self.giocatori = {}
+        self.squadra_del_giocatore = {g.id: i for i, sq in enumerate(squadre) for g, _ in sq["rosa"]}
+        self.partite = []
+        self.cache = {}
+        self.giornate = list(calendario(n, rnd))
+        self.numero_giornata = 0         # giornate già giocate
+        self.ultima = []                 # partite dell'ultima giornata: {casa, ospite, gol, marcatori}
+        self.infortuni, self.indisponibili = [], 0
+        if salute is not None:
+            for sq in squadre:
+                for s, _ in sq["rosa"]:
+                    salute.setdefault(s.id, Salute())
+
+    def __getstate__(self):
+        """Per i salvataggi: senza i dati del catalogo (si ricollegano) e senza la cache delle formazioni."""
+        stato = dict(self.__dict__)
+        stato["dati"], stato["cache"] = None, {}
+        return stato
+
+    @property
+    def finito(self):
+        return self.numero_giornata >= len(self.giornate)
+
+    @property
+    def a_meta(self):
+        """La prossima giornata è la prima del girone di ritorno."""
+        return self.numero_giornata == len(self.giornate) // 2
+
+    def classifica_parziale(self):
+        return sorted(range(self.n), key=lambda i: (-self.punti[i], -self.diff[i], -self.fatti[i]))
+
+    def cambia_allenatore(self, i, allenatore):
+        self.squadre[i]["allenatore"] = allenatore
+        for chiave in [k for k in self.cache if k[0] == i]:
+            del self.cache[chiave]
+
+    def gioca_giornata(self):
+        squadre, dati, rnd, salute = self.squadre, self.dati, self.rnd, self.salute
+        squalificati, gialli, giocatori, cache = self.squalificati, self.gialli, self.giocatori, self.cache
+        squadra_del_giocatore = self.squadra_del_giocatore
+        numero_giornata, giornata = self.numero_giornata, self.giornate[self.numero_giornata]
+        formazioni, in_gara, infortunati = {}, {}, set()
+        for i, sq in enumerate(squadre):
+            assenti = frozenset(g.id for g, _ in sq["rosa"] if squalificati.get(g.id, 0) > 0
+                                or (salute is not None and salute[g.id].fuori > 0))
+            riposo = None
+            if salute is not None:
+                infortunati.update(g.id for g, _ in sq["rosa"] if salute[g.id].fuori > 0)
+                rot = 0.5 + sq["allenatore"].rotazione / 100
+                riposo = {g.id: round((RIPOSO[0] - salute[g.id].condizione) * RIPOSO[1] * rot)
+                          for g, _ in sq["rosa"] if g.id not in assenti}
+                riposo = {k: v for k, v in riposo.items() if v >= 1} or None
+                eta = sq.get("eta", {})
+                in_gara.update({g.id: (PARTENZA * (100 - salute[g.id].condizione),
+                                       rischio(salute[g.id], g.id, eta.get(g.id, 27))) for g, _ in sq["rosa"]})
+            chiave = (i, assenti, frozenset(riposo.items()) if riposo else None)
+            if chiave not in cache:
+                rosa = [x for x in sq["rosa"] if x[0].id not in assenti]
+                cache[chiave] = prepara_formazione(rosa, sq["allenatore"], dati, giovani=sq.get("giovani", frozenset()),
+                                                   riposo=riposo)
+            formazioni[i] = cache[chiave]
+        self.indisponibili += len(infortunati)
+        for k in list(squalificati):
+            squalificati[k] -= 1
+            if squalificati[k] <= 0:
+                del squalificati[k]
+        self.ultima = []
+        for a, b in giornata:
+            e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
+                              squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
+                              rnd.getrandbits(32), dati, salute=in_gara if salute is not None else None)
+            ga, gb = e["gol"]
+            self.fatti[a] += ga
+            self.fatti[b] += gb
+            self.diff[a] += ga - gb
+            self.diff[b] += gb - ga
+            if ga > gb:
+                self.punti[a] += 3
+                self.vinte[a] += 1
+                self.perse[b] += 1
+            elif gb > ga:
+                self.punti[b] += 3
+                self.vinte[b] += 1
+                self.perse[a] += 1
+            else:
+                self.punti[a] += 1
+                self.punti[b] += 1
+                self.pari[a] += 1
+                self.pari[b] += 1
+            self.ultima.append({"casa": a, "ospite": b, "gol": (ga, gb), "stat": e["stat"],
+                                "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]]})
+            for gid, st in e["giocatori"].items():
+                tot = giocatori.setdefault(gid, {"minuti": 0, "presenze": 0, "voti": [], "gol": 0, "assist": 0,
+                                                 "squadra": squadra_del_giocatore.get(gid)})
+                tot["minuti"] += st["minuti"]
+                tot["presenze"] += st["minuti"] > 0
+                if st["voto"] is not None:
+                    tot["voti"].append(st["voto"])
+                tot["gol"] += st["gol"]
+                tot["assist"] += st["assist"]
+                if salute is not None and st["minuti"]:
+                    sq = squadre[squadra_del_giocatore[gid]]
+                    pressing = sq["allenatore"].fil["pressing"]
+                    salute[gid].condizione -= CONDIZIONE_PARTITA * st["minuti"] / 90 * (0.85 + 0.3 * pressing / 100)
+                    if st["infortunio"]:
+                        eta = sq.get("eta", {}).get(gid, 27)
+                        self.infortuni.append((gid, squadra_del_giocatore[gid], *nuovo_infortunio(salute[gid], eta, rnd),
+                                               st["infortunio"], numero_giornata))
+                if st["rosso"]:
+                    squalificati[gid] = 1
+                elif st["gialli"]:
+                    gialli[gid] = gialli.get(gid, 0) + 1
+                    if gialli[gid] % 5 == 0:
+                        squalificati[gid] = 1
+            if self.raccogli_partite:
+                self.partite.append({"casa": a, "ospite": b, "gol": e["gol"], "stat": e["stat"]})
+        if salute is not None:  # la settimana: recupero, rientri, ricadute, allenamento
+            for i, sq in enumerate(squadre):
+                allenatore, eta = sq["allenatore"], sq.get("eta", {})
+                senza_contatto = 1.15 - 0.3 * allenatore.comp["prep_fisica"] / 100
+                for s, _ in sq["rosa"]:
+                    stato = salute[s.id]
+                    e_ = eta.get(s.id, 27)
+                    recupera(stato, s, allenatore, e_)
+                    if stato.ricaduta > 0:
+                        stato.ricaduta -= 1
+                    if s.id in infortunati:
+                        stato.fuori -= 1
+                        if stato.fuori <= 0:
+                            stato.fuori = 0
+                            stato.ricaduta = RICADUTA[0]
+                            if stato.gravita in ("grave", "gravissima"):
+                                stato.condizione = min(stato.condizione, RIENTRO)
+                    elif stato.fuori == 0 and rnd.random() < INFORTUNIO_SETTIMANA * rischio(stato, s.id, e_) * senza_contatto:
+                        self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd), "allenamento",
+                                               numero_giornata))
+        if len(cache) > 400:
+            cache.clear()
+        self.numero_giornata += 1
+
+    def esito(self):
+        """Classifica finale (indici), punti, statistiche per giocatore (con l'indice della sua squadra) e partite."""
+        n, punti, diff, fatti = self.n, self.punti, self.diff, self.fatti
+        spareggio = [self.rnd.random() for _ in range(n)]
+        classifica = sorted(range(n), key=lambda i: (-punti[i], -diff[i], -fatti[i], spareggio[i]))
+        return {"classifica": classifica, "punti": punti, "differenza": diff, "fatti": fatti,
+                "vinte": self.vinte, "pari": self.pari, "perse": self.perse,
+                "giocatori": self.giocatori, "partite": self.partite, "giornate": 2 * (n - 1),
+                "infortuni": self.infortuni, "indisponibili": self.indisponibili / (n * len(self.giornate))}
+
+
+def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None):
+    """squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Squalifiche: 1 giornata per il
+    rosso, 1 ogni 5 gialli. Restituisce classifica (indici), punti, statistiche per giocatore (con l'indice della sua squadra) e partite.
+
+    a_meta(classifica): chiamata dopo il girone d'andata con gli indici in ordine di classifica; restituisce
+    {indice: nuovo allenatore} per i club che cambiano tecnico (LEG33).
+
+    salute: {id: Salute}, aggiornato sul posto (si conserva tra le stagioni); None = senza condizione e infortuni."""
+    c = Campionato(squadre, dati, rnd, raccogli_partite, salute)
+    while not c.finito:
+        if a_meta is not None and c.a_meta:
+            for i, allenatore in a_meta(c.classifica_parziale()).items():
+                c.cambia_allenatore(i, allenatore)
+        c.gioca_giornata()
+    return c.esito()
+
+
+# ------------------------------------------------------------------ prova
+
+def lega_di_prova(seme, dati=None, squadre=24):
+    """Una lega come all'inizio di una carriera: draft iniziale e tecnici di simula_draft."""
+    import simula_draft as sd
+    dati = dati or carica_dati()
+    catalogo_tecnici = sd.carica_tecnici()
+    regole = sd.Regole(nome="prova", squadre=squadre, soglie_fasce=sd.soglie_fasce_tecnici(catalogo_tecnici))
+    rnd = random.Random(seme)
+    giocatori = sd.crea_giocatori(sd.carica_catalogo(), rnd)
+    bacino, riserva = sd.estrai_bacino(giocatori, regole, rnd)
+    sq = [sd.Squadra(numero=i, peso_futuro=rnd.uniform(0.2, 0.8)) for i in range(regole.squadre)]
+    if regole.direttori:
+        for s in sq:
+            s.direttore = sd.dr.nuovo(rnd, regole.livello_ia, orizzonte=s.peso_futuro)
+    if regole.conoscenza:
+        sd.cn.prepara(giocatori, sq, bacino, rnd)
+    tecnici = sd.tecnici_iniziali(catalogo_tecnici, riserva, regole, rnd)
+    ordine = list(sq)
+    rnd.shuffle(ordine)
+    sd.assumi(ordine[::-1], tecnici, regole, rnd)
+    sd.draft_iniziale(sq, bacino, regole, rnd, ordine)
+    squadre_motore = [squadra_per_motore(s, dati, rnd) for s in sq]
+    for s, x in zip(sq, squadre_motore):
+        x["allenatore"] = sd.dai_mandato(s, x, regole, dati, rnd)
+    return squadre_motore, sq, dati
+
+
+def allenatore_di(tecnico, dati, rnd):
+    if tecnico is None:
+        return Allenatore.generico("TRAGHETTATORE", "Traghettatore", 60, rnd)
+    if tecnico.id in dati.allenatori:
+        return dati.allenatori[tecnico.id]
+    if getattr(tecnico, "stile", None) is None:
+        tecnico.stile = Allenatore.generico(tecnico.id, tecnico.nome, tecnico.indice, rnd)
+    return tecnico.stile
+
+
+def squadra_per_motore(s, dati, rnd):
+    """Da una Squadra di simula_draft: rosa con lo scarto tra valore attuale e valore al picco del catalogo."""
+    rosa = [(dati.schede[g.id], g.valore - dati.schede[g.id].livello) for g in s.rosa]
+    return {"nome": f"Squadra {s.numero + 1}", "rosa": rosa, "allenatore": allenatore_di(s.tecnico, dati, rnd),
+            "giovani": frozenset(g.id for g in s.rosa if g.eta <= ETA_GIOVANI), "eta": {g.id: g.eta for g in s.rosa}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--seme", type=int, default=1)
+    args = parser.parse_args()
+    squadre, _, dati = lega_di_prova(args.seme)
+    a, b = squadre[0], squadre[1]
+    fa, fb = prepara_formazione(a["rosa"], a["allenatore"], dati), prepara_formazione(b["rosa"], b["allenatore"], dati)
+    e = gioca_partita(a["nome"], fa, a["allenatore"], b["nome"], fb, b["allenatore"], args.seme, dati, registro=True)
+    for nome, f, all_ in ((a["nome"], fa, a["allenatore"]), (b["nome"], fb, b["allenatore"])):
+        print(f"\n{nome} ({f.modulo}, tecnico {all_.nome})")
+        for s, d, p, l, c, ad in f.titolari:
+            print(f"  {p:3} {l:2} {c:5} {s.nome:28} {s.livello + d:5.1f}  adesione {ad:+.1f}")
+    print()
+    for m, sq, testo in e["cronaca"]:
+        print(f"{m:3}' {sq}: {testo}")
+    print(f"\nRisultato {e['gol'][0]}-{e['gol'][1]}")
+    for nome, st in zip((a["nome"], b["nome"]), e["stat"]):
+        print(f"{nome}: tiri {st['tiri']} (in porta {st['in_porta']}), xG {st['xg']:.2f}, possesso "
+              f"{st['possesso']:.0%}, falli {st['falli']}, gialli {st['gialli']}, corner {st['corner']}")
+
+
+if __name__ == "__main__":
+    main()
