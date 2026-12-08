@@ -72,8 +72,8 @@ BASE = {"costruzione": 1.40, "lancio": -0.10, "risalita": 0.0, "cross": -2.39, "
 FALLO = {"costruzione": 0.035, "lancio": 0.07, "risalita": 0.065, "cross": 0.015, "filtrante": 0.04,
          "dribbling": 0.12, "combinazione": 0.05}
 RIGORE = {"cross": 0.08, "filtrante": 0.06, "dribbling": 0.032, "combinazione": 0.022}
-XG = {"fuori": 0.042, "area": 0.122, "volo": 0.090, "testa": 0.091, "ravvicinato": 0.303, "ribattuta": 0.179,
-      "testa_piazzato": 0.085, "punizione": 0.073, "rigore": 0.76}
+XG = {"fuori": 0.042, "area": 0.122, "volo": 0.090, "testa": 0.086, "ravvicinato": 0.303, "ribattuta": 0.179,
+      "testa_piazzato": 0.081, "punizione": 0.073, "rigore": 0.76}
 BLOCCO = {"fuori": 0.30, "area": 0.20, "volo": 0.12, "testa": 0.06, "ravvicinato": 0.08, "ribattuta": 0.25,
           "testa_piazzato": 0.06, "punizione": 0.20, "rigore": 0.0}
 IN_PORTA = {"fuori": 0.29, "area": 0.37, "volo": 0.30, "testa": 0.33, "ravvicinato": 0.55, "ribattuta": 0.35,

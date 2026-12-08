@@ -1,5 +1,5 @@
 // Service worker: tutto in cache per giocare offline. VERSIONE la aggiorna strumenti/crea_pwa.py.
-const VERSIONE = "0bdba3bbfc5b";
+const VERSIONE = "0291aa8177c2";
 const CACHE = "atl-" + VERSIONE;
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const CACHE_PYODIDE = "atl-pyodide-v314.0.8";  // separata: non si riscarica a ogni versione del gioco
