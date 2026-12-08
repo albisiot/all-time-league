@@ -17,9 +17,13 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--sfondo); color: var(--testo);
   font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
-body { min-height: 100vh; padding-bottom: calc(64px + var(--basso)); }
+/* iPhone: niente zoom col doppio tocco, niente rimbalzo oltre i bordi, niente scorrimento di lato */
+html { touch-action: manipulation; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+body { overscroll-behavior: none; overflow-x: hidden; padding-bottom: calc(64px + var(--basso)); }
+body.foglio-aperto { overflow: hidden; }
 button { font: inherit; color: inherit; cursor: pointer; }
-input, select { font: inherit; color: var(--testo); background: var(--carta2); border: 1px solid var(--bordo);
+/* 16px: sotto questa misura l'iPhone ingrandisce la pagina quando si tocca un campo */
+input, select, textarea { font: inherit; font-size: 16px; color: var(--testo); background: var(--carta2); border: 1px solid var(--bordo);
   border-radius: 8px; padding: 8px 10px; width: 100%; }
 input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--verde); }
 input[type=color] { padding: 2px; height: 40px; }
@@ -72,6 +76,8 @@ nav button.attiva { color: var(--verde); }
 
 /* liste */
 .lista { display: flex; flex-direction: column; gap: 6px; }
+div.oltre { display: contents; }
+.altri { display: flex; width: 100%; margin-top: 8px; }
 .voce { display: flex; align-items: center; gap: 10px; background: var(--carta); border: 1px solid var(--bordo);
   border-radius: 10px; padding: 9px 11px; text-align: left; width: 100%; }
 .voce:active { background: var(--carta2); }
@@ -96,7 +102,7 @@ nav button.attiva { color: var(--verde); }
 .etichetta.gialla { color: #fde68a; border-color: #854d0e; }
 
 /* filtri */
-.filtri { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; scrollbar-width: none; }
+.filtri { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 8px; scrollbar-width: none; overscroll-behavior-x: contain; }
 .filtri::-webkit-scrollbar { display: none; }
 .chip { flex: none; border: 1px solid var(--bordo); background: var(--carta); border-radius: 999px; padding: 5px 11px;
   font-size: 13px; }
@@ -110,7 +116,9 @@ table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nu
 th, td { padding: 6px 4px; text-align: right; border-bottom: 1px solid var(--bordo); font-size: 13px; }
 th { color: var(--tenue); font-weight: 600; font-size: 12px; }
 td:first-child, th:first-child { text-align: left; }
-td.club, th.club { text-align: left; max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+td, th { white-space: nowrap; }
+/* il nome del club prende lo spazio che resta e si accorcia con i puntini: le righe restano alte una riga */
+td.club, th.club { text-align: left; width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 tr.mia td { color: #bbf7d0; font-weight: 700; }
 tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 .pallino { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
@@ -141,7 +149,7 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 /* foglio (schede di giocatori e tecnici) */
 .foglio { position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; justify-content: center; }
 .foglio-sfondo { position: absolute; inset: 0; background: rgba(0, 0, 0, .55); }
-.foglio-corpo { position: relative; width: 100%; max-width: 760px; max-height: 90vh; overflow-y: auto;
+.foglio-corpo { position: relative; width: 100%; max-width: 760px; max-height: 90vh; max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   background: var(--sfondo); border: 1px solid var(--bordo); border-radius: 16px 16px 0 0;
   padding: 18px 16px calc(20px + var(--basso)); animation: sale .18s ease-out; }
 @keyframes sale { from { transform: translateY(30px); opacity: .5; } }

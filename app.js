@@ -3,6 +3,13 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (x, d = 2) => (x == null ? "–" : Number(x).toFixed(d).replace(".", ","));
 
+// ------------------------------------------------------------ iPhone: niente zoom
+// Safari ignora user-scalable=no: si bloccano a mano il pizzico (gesture*) e i movimenti a due dita.
+for (const tipo of ["gesturestart", "gesturechange", "gestureend"]) {
+  document.addEventListener(tipo, (ev) => ev.preventDefault(), { passive: false });
+}
+document.addEventListener("touchmove", (ev) => { if (ev.touches.length > 1) ev.preventDefault(); }, { passive: false });
+
 // ------------------------------------------------------------ comunicazione con il worker
 const worker = new Worker("worker.js", { type: "module" });
 const attese = new Map();
@@ -132,9 +139,10 @@ document.querySelectorAll("#schede button").forEach((b) => b.addEventListener("c
 function apriFoglio(html) {
   $("#foglio-contenuto").innerHTML = html;
   $("#foglio").hidden = false;
+  document.body.classList.add("foglio-aperto");
   $(".foglio-corpo").scrollTop = 0;
 }
-function chiudiFoglio() { $("#foglio").hidden = true; }
+function chiudiFoglio() { $("#foglio").hidden = true; document.body.classList.remove("foglio-aperto"); }
 $("#foglio").addEventListener("click", (ev) => { if (ev.target.closest("[data-chiudi]")) chiudiFoglio(); });
 
 // Click delegati: data-giocatore, data-tecnico, data-club, data-azione
@@ -286,8 +294,8 @@ async function caricaElenco() {
     const r = await chiama("elenco", args);
     if (mia !== richiestaElenco || !$("#elenco")) return;
     const f = stato.fase;
-    $("#elenco").innerHTML = r.giocatori.length ? r.giocatori.map((g) => voceGiocatore(g,
-      f === "svincolati" ? `${g.min}–${g.max}<small>chiede ~${num(g.richiesta)}</small>` : null)).join("")
+    $("#elenco").innerHTML = r.giocatori.length ? aPezzi(r.giocatori.map((g) => voceGiocatore(g,
+      f === "svincolati" ? `${g.min}–${g.max}<small>chiede ~${num(g.richiesta)}</small>` : null)))
       + (r.totale > r.giocatori.length ? `<p class="tenue piccolo centro">Primi ${r.giocatori.length} di ${r.totale}: usa i filtri.</p>` : "")
       : `<div class="vuoto">Nessun giocatore</div>`;
   } catch (e) { avviso(e.message); }
@@ -467,6 +475,21 @@ function ufficioCompletamento() {
     ${filtriElenco()}`;
 }
 
+// ------------------------------------------------------------ liste lunghe a pezzi
+// Sul telefono si mostrano le prime voci; il resto resta dietro un bottone, per non scorrere pagine intere.
+function aPezzi(voci, n = 20, etichetta = "Mostra altri") {
+  if (voci.length <= n) return voci.join("");
+  return voci.slice(0, n).join("") + `<div class="oltre" hidden>${voci.slice(n).join("")}</div>`
+    + `<button class="bottone secondario piccolo altri" data-azione="mostra-altri">${etichetta} (${voci.length - n})</button>`;
+}
+// Tabella con le righe da..a visibili e le altre nascoste; un bottone le mostra tutte.
+function tabellaAPezzi(intestazione, righe, da, a, etichetta) {
+  const nascoste = (r) => (r.length ? `<tbody class="oltre" hidden>${r.join("")}</tbody>` : "");
+  const altre = righe.length - (a - da);
+  return `<table>${intestazione}${nascoste(righe.slice(0, da))}<tbody>${righe.slice(da, a).join("")}</tbody>${nascoste(righe.slice(a))}</table>`
+    + (altre > 0 ? `<button class="bottone secondario piccolo altri" data-azione="mostra-altri">${etichetta} (${altre})</button>` : "");
+}
+
 // ------------------------------------------------------------ rosa, lega, notizie
 function tabellaClassifica(righe, primo = 0, obiettivo = null) {
   return `<table><tr><th>#</th><th class="club">Club</th><th>G</th><th>V</th><th>N</th><th>P</th><th>Gol</th><th>Pt</th></tr>
@@ -503,18 +526,35 @@ async function vistaRosa(v) {
     ${mia && estate ? `<p class="tenue piccolo">In estate puoi tagliare un giocatore dalla sua scheda.</p>` : ""}`;
 }
 
+// La lega è divisa in sezioni (una alla volta) invece di una pagina lunga otto schermate.
+const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["marcatori", "Marcatori"], ["calendario", "Calendario"], ["club", "Club"]];
+let sezioneLega = "classifica";
 async function vistaLega(v) {
   v.innerHTML = `<div class="vuoto">Carico…</div>`;
   const [c, cal] = await Promise.all([chiama("classifica"), chiama("calendario")]);
   const ob = stato.obiettivo;
-  v.innerHTML = `<h3 style="margin-top:0">${c.finale ? "Classifica finale" : c.giornata ? `Classifica · giornata ${c.giornata} di ${c.giornate}` : "Classifica"}</h3>
-    <div class="carta">${c.righe.length ? tabellaClassifica(c.righe, 0, ob) : '<span class="tenue">Il campionato non è ancora cominciato.</span>'}
-      <p class="tenue piccolo">Tocca un club per vederne la rosa. In giallo la zona del tuo obiettivo.</p></div>
-    ${c.ultima.length ? `<h3>Giornata ${c.giornata}</h3><div class="carta">${partite(c.ultima)}</div>` : ""}
-    ${c.marcatori.length ? `<h3>Marcatori</h3><div class="carta"><table><tr><th>Giocatore</th><th class="club">Club</th><th>Gol</th><th>Ass</th></tr>
-      ${c.marcatori.map((m) => `<tr data-giocatore="${esc(m.id)}"><td>${esc(m.nome)}</td><td class="club">${esc(m.club)}</td><td>${m.gol}</td><td>${m.ass}</td></tr>`).join("")}</table></div>` : ""}
-    ${cal.length ? `<h3>Il tuo calendario</h3><div class="carta"><table>${cal.map((p) => `<tr><td>${p.g}</td><td class="club">${p.casa ? "in casa con" : "a casa di"} ${esc(p.avv)}</td><td>${p.ris || ""}</td></tr>`).join("")}</table></div>` : ""}
-    <h3>Club</h3><div class="lista">${stato.club_tutti.map((k) => `<button class="voce ${k.n === stato.utente ? "mia" : ""}" data-club="${k.n}">${stemma(k.colori, k.nome)}<div class="corpo"><div class="nome">${esc(k.nome)}</div></div></button>`).join("")}</div>`;
+  const sezioni = {
+    classifica: () => `<h3 style="margin-top:0">${c.finale ? "Classifica finale" : c.giornata ? `Giornata ${c.giornata} di ${c.giornate}` : "Classifica"}</h3>
+      <div class="carta">${c.righe.length ? tabellaClassifica(c.righe, 0, ob) : '<span class="tenue">Il campionato non è ancora cominciato.</span>'}
+        <p class="tenue piccolo">Tocca un club per vederne la rosa. In giallo la zona del tuo obiettivo.</p></div>`,
+    risultati: () => (c.ultima.length ? `<h3 style="margin-top:0">Giornata ${c.giornata}</h3><div class="carta">${partite(c.ultima)}</div>`
+      : '<div class="vuoto">Nessuna giornata giocata</div>'),
+    marcatori: () => (c.marcatori.length ? `<div class="carta">${tabellaAPezzi(
+      `<tr><th>Giocatore</th><th class="club">Club</th><th>Gol</th><th>Ass</th></tr>`,
+      c.marcatori.map((m) => `<tr data-giocatore="${esc(m.id)}"><td>${esc(m.nome)}</td><td class="club">${esc(m.club)}</td><td>${m.gol}</td><td>${m.ass}</td></tr>`),
+      0, 15, "Mostra altri")}</div>` : '<div class="vuoto">Ancora nessun gol</div>'),
+    calendario: () => {
+      if (!cal.length) return '<div class="vuoto">Il calendario non è ancora pronto</div>';
+      // Visibili le ultime 3 giocate e le prossime 10; le altre dietro il bottone
+      const prossima = cal.findIndex((p) => !p.ris);
+      const da = prossima < 0 ? Math.max(0, cal.length - 13) : Math.max(0, prossima - 3);
+      return `<div class="carta">${tabellaAPezzi("", cal.map((p) => `<tr><td>${p.g}</td><td class="club">${p.casa ? "in casa con" : "a casa di"} ${esc(p.avv)}</td><td>${p.ris || ""}</td></tr>`),
+        da, da + 13, "Tutto il calendario")}</div>`;
+    },
+    club: () => `<div class="lista">${stato.club_tutti.map((k) => `<button class="voce ${k.n === stato.utente ? "mia" : ""}" data-club="${k.n}">${stemma(k.colori, k.nome)}<div class="corpo"><div class="nome">${esc(k.nome)}</div></div></button>`).join("")}</div>`,
+  };
+  v.innerHTML = `<div class="filtri">${SEZIONI_LEGA.map(([k, t]) => `<button class="chip ${sezioneLega === k ? "attiva" : ""}" data-azione="sezione-lega" data-sezione="${k}">${t}</button>`).join("")}</div>
+    ${sezioni[sezioneLega]()}`;
 }
 
 let vistaStoria = false;
@@ -531,7 +571,7 @@ async function vistaNotizie(v) {
   }
   const notizie = await chiama("notizie");
   v.innerHTML = `<div class="filtri"><button class="chip attiva">Notizie</button><button class="chip" data-azione="storia">Storia</button></div>
-    <div class="carta">${notizie.map((n) => `<div class="notizia ${n.k === "utente" ? "utente" : ""}"><small>S${n.s}</small>${esc(n.t)}</div>`).join("") || '<div class="vuoto">Nessuna notizia</div>'}</div>
+    <div class="carta">${aPezzi(notizie.map((n) => `<div class="notizia ${n.k === "utente" ? "utente" : ""}"><small>S${n.s}</small>${esc(n.t)}</div>`), 25, "Notizie precedenti") || '<div class="vuoto">Nessuna notizia</div>'}</div>
     <div class="bottoni"><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
 }
 
@@ -635,6 +675,8 @@ async function eseguiAzione(nome, el) {
     case "inizia-stagione": return azione("inizia_stagione", {}, "I club completano le rose…");
     case "vai-lega": scheda = "lega"; window.scrollTo(0, 0); return disegna();
     case "mia-rosa": rosaClub = null; return disegna();
+    case "mostra-altri": el.parentElement.querySelectorAll(".oltre").forEach((o) => (o.hidden = false)); return el.remove();
+    case "sezione-lega": sezioneLega = el.dataset.sezione; return disegna();
     case "storia": vistaStoria = true; return disegna();
     case "notizie": vistaStoria = false; return disegna();
   }
