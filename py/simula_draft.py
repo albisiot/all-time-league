@@ -43,7 +43,7 @@ Tutto ciò che non esiste ancora è sostituito da modelli segnaposto dichiarati:
 Uso: python strumenti/simula_draft.py [--carriere 24] [--stagioni 10] [--seme 1] [--senza-motore]
      [--squadre 24] [--lotteria 25,20,16,13,10,8] [--lotteria-scelte 4] [--limite-svincolati 3]
      [--peso-tecnico 0.1] [--processi 8] [--senza-mercato] [--senza-conoscenza] [--senza-direttori]
-     [--livello-ia Normale] [--senza-mandato] [--senza-salute] [--senza-staff] [--senza-allenamento] [--senza-scambi-computer] [--senza-coppa]
+     [--livello-ia Normale] [--senza-mandato] [--senza-salute] [--senza-staff] [--senza-osservatori] [--senza-allenamento] [--senza-scambi-computer] [--senza-coppa]
 --carriere: predefinite 24 con il motore partita, 100 senza.
 --squadre: da 20 a 30. --lotteria: percentuali di estrazione delle ultime squadre, dalla
 peggiore in su (quante ne indichi, tante partecipano); si usano solo nella variante con lotteria.
@@ -157,6 +157,7 @@ class Regole:
     coppa: bool = True         # con il motore: coppa della lega (DEC12, LEG59-LEG61)
     intesa: bool = True        # con il motore: intesa tra compagni e familiarità con il tecnico (LEG68-LEG72)
     staff_medico: bool = True  # con la salute: medico e preparatore atletico dei club (LEG84-LEG86)
+    osservatori: bool = True   # con lo staff: capo osservatore e analista dei club (LEG96-LEG100)
     allenamento: bool = True   # con il motore: il tecnico nella crescita e piani individuali (LEG87-LEG90)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
@@ -261,6 +262,8 @@ class Squadra:
     mandati: list = field(default_factory=list)  # (Mandato, esito) della stagione, anche al cambio di tecnico
     medico: object = None      # staff medico (staff.py, LEG84); None = nessuno
     preparatore: object = None
+    osservatore: object = None  # capo osservatore (staff.py, LEG96); None = incarichi come senza staff
+    analista: object = None     # analista (staff.py, LEG99)
     piani: dict = field(default_factory=dict)  # piani individuali di allenamento (allenamento.py, LEG88)
     scelte: list = field(default_factory=list)  # scelte del prossimo draft annuale possedute (scambi.Scelta, LEG94)
 
@@ -317,7 +320,7 @@ class Squadra:
         d = self.direttore
         if d is not None:
             sbaglio += d.errore_giudizio(g, rnd)
-            incertezza = math.hypot(cn.deviazione(self.conoscenza.livello(g), g),
+            incertezza = math.hypot(self.conoscenza.deviazione(g),
                                     dr.GIUDIZIO_MASSIMO * (1 - d.quota))
             sbaglio -= d.diffidenza(incertezza)
         return g.valore + sbaglio
@@ -863,6 +866,25 @@ def statistiche_staff(squadre, esito, salute):
     return out
 
 
+def statistiche_osservatori(squadre):
+    """LEG96-LEG100: per club osservatore, analista e incertezza media delle stime sui giocatori degli altri club e
+    sui giovani (deviazione dell'errore secondo la conoscenza)."""
+    altri = [g for s in squadre for g in s.rosa]
+    out = {}
+    for s in squadre:
+        o, a = s.osservatore, s.analista
+        fuori = [g for g in altri if g.squadra != s.numero]
+        giovani = [g for g in fuori if g.eta < cn.ETA_PICCO]
+        out[s.numero] = {"attuale": o.valori["attuale"] if o else None, "sviluppo": o.valori["sviluppo"] if o else None,
+                         "analisi": a.valori["analisi"] if a else None,
+                         "incertezza": statistics.fmean(s.conoscenza.deviazione(g) for g in fuori),
+                         "incertezza_giovani": statistics.fmean(s.conoscenza.deviazione(g) for g in giovani)
+                         if giovani else None,
+                         "tecnico": s.tecnico.indice if s.tecnico else None,
+                         "competenza": s.direttore.competenza if s.direttore else None}
+    return out
+
+
 def statistiche_allenamento(squadre, esito, fattori, imparate):
     """LEG90: per misurare l'allenamento. Per ogni giocatore in rosa: club, età, margine di crescita, se titolare,
     sviluppo e insegnamento del tecnico, piano, moltiplicatori; più le posizioni imparate."""
@@ -1085,13 +1107,21 @@ def controlla(squadre, regole, ritirati_ids):
 PESO_OSSERVATORI = 6.0  # interesse in più per uno svincolato della posizione che manca, con competenza 100
 
 
+PESO_SPECIALITA = 2.0   # interesse in più per uno svincolato del reparto dell'osservatore, con competenza 100
+
+
 def priorita_osservatori(squadre, regole):
-    """LEG46: il direttore competente manda gli osservatori sulle posizioni che gli mancano."""
+    """LEG46: il direttore competente manda gli osservatori sulle posizioni che gli mancano e, un poco, nel reparto
+    che il suo capo osservatore conosce meglio (LEG100)."""
     coperture = {s.numero: s.copertura() for s in squadre}
 
     def priorita(s, g):
-        bisogno = bisogno_posizione(g, coperture[s.numero], regole) if s.direttore else 0.0
-        return cn.pubblico(g) + (s.direttore.quota * PESO_OSSERVATORI * bisogno if s.direttore else 0.0)
+        if s.direttore is None:
+            return cn.pubblico(g)
+        bisogno = bisogno_posizione(g, coperture[s.numero], regole)
+        o = getattr(s, "osservatore", None)
+        specialita = 1.0 if o is not None and o.specialita == g.ruolo else 0.0
+        return cn.pubblico(g) + s.direttore.quota * (PESO_OSSERVATORI * bisogno + PESO_SPECIALITA * specialita)
     return priorita
 
 
@@ -1104,8 +1134,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     if regole.direttori:
         for s in squadre:
             s.direttore = dr.nuovo(rnd, regole.livello_ia, orizzonte=s.peso_futuro)
-    if regole.conoscenza:
-        cn.prepara(giocatori, squadre, bacino, rnd)
+    if regole.conoscenza:   # gli osservatori lavorano dopo la scelta dello staff (LEG96)
+        cn.prepara(giocatori, squadre, bacino, rnd, osserva=False)
     # LEG05: i tecnici si scelgono prima del draft, in ordine inverso al primo giro dei giocatori
     tecnici = tecnici_iniziali(catalogo_tecnici, riserva, regole, rnd)
     ordine = list(squadre)
@@ -1117,8 +1147,11 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     caso_allenamento = random.Random(seme * 104729 + 29)
     mercato_staff = None
     if regole.staff_medico and regole.salute and regole.motore and dati is not None:
-        mercato_staff = staff.crea(len(squadre), caso_staff)
-        staff.iniziali(ordine[::-1], mercato_staff, caso_staff)
+        ruoli = staff.RUOLI if regole.osservatori else staff.MEDICI
+        mercato_staff = staff.crea(len(squadre), caso_staff, ruoli)
+        staff.iniziali(ordine[::-1], mercato_staff, caso_staff, ruoli)
+    if regole.conoscenza:
+        cn.osservatori_iniziali(squadre, bacino)
     liberi, prime_scelte = draft_iniziale(squadre, bacino, regole, rnd, ordine)
     if regole.mercato:
         mercato.contratti_iniziali(squadre, rnd)
@@ -1221,6 +1254,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             stagione["salute"] = statistiche_salute(squadre, esito, salute, per_id)
             if mercato_staff is not None:
                 stagione["staff"] = statistiche_staff(squadre, esito, salute)
+        if regole.conoscenza:
+            stagione["osservatori"] = statistiche_osservatori(squadre)
         if esito is not None:
             stagione["competizioni"] = statistiche_competizioni(squadre, esito)
         if esito is not None and stato_intesa is not None:
@@ -1815,6 +1850,8 @@ def main():
                         help="con il motore: senza la coppa della lega (DEC12)")
     parser.add_argument("--senza-staff", action="store_true",
                         help="con la salute: senza medico e preparatore atletico (LEG84-LEG86)")
+    parser.add_argument("--senza-osservatori", action="store_true",
+                        help="con lo staff: senza capo osservatore e analista (LEG96-LEG100)")
     parser.add_argument("--senza-scambi-computer", action="store_true",
                         help="senza scambi tra club del computer, finestra di metà stagione e scelte (LEG91-LEG94)")
     parser.add_argument("--senza-allenamento", action="store_true",
@@ -1864,7 +1901,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

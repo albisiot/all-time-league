@@ -87,7 +87,7 @@ let filtro = { pos: "", testo: "", ordine: "stima" };
 let rosaClub = null;        // club mostrato nella scheda Rosa (null = il mio)
 
 const NOMI_FASI = {
-  tecnico_iniziale: "Scelta del tecnico", staff_iniziale: "Scelta dello staff medico", draft_iniziale: "Draft iniziale", pre_stagione: "Inizio stagione",
+  tecnico_iniziale: "Scelta del tecnico", staff_iniziale: "Scelta dello staff", draft_iniziale: "Draft iniziale", pre_stagione: "Inizio stagione",
   stagione: "Campionato", meta_stagione: "Metà stagione", fine_stagione: "Fine stagione", tecnico: "Estate: tecnico",
   rinnovi: "Estate: contratti", draft: "Draft annuale", svincolati: "Mercato svincolati", completamento: "Completamento rosa",
   esonerato: "Esonerato", fine_carriera: "Fine della carriera",
@@ -268,9 +268,16 @@ function ufficioTecnicoIniziale() {
     <h3>Tecnici liberi (${stato.tecnici.length})</h3>${elencoTecnici(stato.tecnici)}`;
 }
 
-// ------------------------------------------------------------ staff medico (LEG84-LEG86)
+// ------------------------------------------------------------ staff (LEG84-LEG86, LEG96-LEG99)
+const RUOLI_STAFF = [["medico", "Medici liberi", "il medico", "Nessun medico"],
+  ["preparatore", "Preparatori atletici liberi", "il preparatore", "Nessun preparatore atletico"],
+  ["osservatore", "Capi osservatori liberi", "il capo osservatore", "Nessun capo osservatore"],
+  ["analista", "Analisti liberi", "l'analista", "Nessun analista"]];
+const staffMancante = (st) => RUOLI_STAFF.find(([r]) => r in st && !st[r]);
+
 function voceStaff(p, scegli) {
-  const valori = p.valori.map(([n, v]) => `${esc(n.toLowerCase())} ${v}`).join(" · ");
+  const valori = p.valori.map(([n, v]) => `${esc(n.toLowerCase())} ${v}`).join(" · ")
+    + (p.specialita ? ` · specialità ${esc(p.specialita)}` : "");
   const dentro = `<div class="corpo"><div class="nome">${esc(p.nome)}</div>
       <div class="dett">${esc(p.ruolo_nome)} · ${p.eta} anni · ${valori}</div></div>
     <div class="valore">${p.indice}<small>indice</small></div>`;
@@ -278,27 +285,39 @@ function voceStaff(p, scegli) {
     : `<div class="voce">${dentro}</div>`;
 }
 
-function cartaStaff(st, titolo = "Staff medico") {
+function cartaStaff(st, titolo = "Staff") {
   if (!st) return "";
-  const manca = (r) => `<div class="voce"><div class="corpo"><div class="nome">Nessun ${r === "medico" ? "medico" : "preparatore atletico"}</div>
+  const manca = (testo) => `<div class="voce"><div class="corpo"><div class="nome">${testo}</div>
       <div class="dett">Scegline uno tra i liberi</div></div></div>`;
-  return `<h3>${titolo}</h3><div class="lista">${st.medico ? voceStaff(st.medico) : manca("medico")}
-      ${st.preparatore ? voceStaff(st.preparatore) : manca("preparatore")}</div>
+  return `<h3>${titolo}</h3><div class="lista">${RUOLI_STAFF.filter(([r]) => r in st).map(([r, , , nessuno]) => (st[r] ? voceStaff(st[r]) : manca(nessuno))).join("")}</div>
     ${st.preparazione != null ? `<p class="tenue piccolo">Preparazione fisica della squadra <b>${st.preparazione}</b>: tecnico ${st.prep_tecnico}${st.preparatore ? `, preparatore ${st.preparatore.valori[0][1]}` : ""}; il migliore dei due conta per il 70%.</p>` : ""}`;
 }
 
 function elenchiStaff(liberi) {
-  return `<h3>Medici liberi (${liberi.medico.length})</h3><div class="lista">${liberi.medico.map((p) => voceStaff(p, true)).join("")}</div>
-    <h3>Preparatori atletici liberi (${liberi.preparatore.length})</h3><div class="lista">${liberi.preparatore.map((p) => voceStaff(p, true)).join("")}</div>`;
+  return RUOLI_STAFF.filter(([r]) => liberi[r]).map(([r, titolo]) => `<h3>${titolo} (${liberi[r].length})</h3>
+    <div class="lista">${liberi[r].map((p) => voceStaff(p, true)).join("")}</div>`).join("");
+}
+
+// Rapporto dell'analista (LEG99): giocatori degli altri club che rendono più di quanto li stimi
+function cartaRapporto() {
+  const r = stato.rapporto;
+  if (!r || !r.giocatori.length) return "";
+  return `<h3>Rapporto dell'analista · ${esc(r.quando)}, stagione ${r.stagione}</h3>
+    <p class="tenue piccolo">${esc(r.analista)} segnala chi ha un voto medio più alto di quanto ti aspetti dalla tua stima. Può essere un giocatore che sottovaluti
+      o solo una buona stagione: per saperlo, mandagli un osservatore.</p>
+    <div class="lista">${r.giocatori.map((g) => voceGiocatore(g, `${g.min}–${g.max}<small>voto ${num(g.voto)} · ${esc(g.club_nome)}</small>`)).join("")}</div>`;
 }
 
 function ufficioStaffIniziale() {
   const st = stato.staff;
-  return `<div class="carta evidenza"><h2>Lo staff medico</h2>
-      <p>Scegli un medico e un preparatore atletico, nello stesso ordine dei tecnici.</p>
+  return `<div class="carta evidenza"><h2>Lo staff</h2>
+      <p>Scegli medico, preparatore atletico, capo osservatore e analista, nello stesso ordine dei tecnici.</p>
       <p class="tenue piccolo">Il medico accorcia gli infortuni (riabilitazione), ne prevede meglio la durata e riduce le ricadute (diagnosi).
-      Il preparatore, insieme al tecnico, fa recuperare la condizione e previene gli infortuni senza contatto. Niente stipendi: puoi cambiarli ogni estate.</p>
-      <div class="bottoni"><button class="bottone" data-azione="conferma-staff" ${st.medico && st.preparatore ? "" : "disabled"}>Conferma lo staff</button>
+      Il preparatore, insieme al tecnico, fa recuperare la condizione e previene gli infortuni senza contatto.
+      Il capo osservatore decide quanto rende ogni incarico (valutazione attuale), quanto conosci il futuro dei giovani (valutazione dello sviluppo)
+      e rende di più nel reparto di specialità. L'analista fa conoscere meglio chi gioca nella lega e segnala chi rende più di quanto lo stimi.
+      Niente stipendi: puoi cambiarli ogni estate.</p>
+      <div class="bottoni"><button class="bottone" data-azione="conferma-staff" ${staffMancante(st) ? "disabled" : ""}>Conferma lo staff</button>
         <button class="bottone secondario" data-azione="staff-migliori">Scegli i migliori</button></div></div>
     ${cartaStaff(st, "La tua scelta")}${elenchiStaff(stato.staff_liberi)}`;
 }
@@ -415,7 +434,7 @@ function ufficioDraft() {
       <p>Scelta <b>${d.scelta}</b> di ${d.totale} · giro ${d.giro}${d.posti != null ? ` · ti mancano ${d.posti} giocatori` : ""}</p>
       ${contaRuoli(d.ruoli, d.minimi, d.obiettivo)}
       <p class="tenue piccolo">Ruoli che puoi scegliere ora: ${d.ammessi.map((r) => RUOLI_BREVI[r]).join(", ")}.
-      Osservatori: ${stato.incarichi} incarichi (ogni incarico restringe la stima di un giocatore).</p>
+      Osservatori: ${stato.incarichi} incarichi (ogni incarico restringe la stima di un giocatore)${stato.staff && stato.staff.osservatore ? `; il tuo capo osservatore rende di più in ${esc(stato.staff.osservatore.specialita)}` : ""}.</p>
       <div class="bottoni"><button class="bottone secondario" data-azione="scelta-auto">Scegli per me</button>
         <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button></div></div>
     ${filtriElenco(d.ammessi)}
@@ -500,7 +519,7 @@ function ufficioStagione() {
       <p class="tenue piccolo">Mandato: ${esc(stato.mandato)}</p>
       <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">Gioca la giornata</button>
         <button class="bottone secondario" data-azione="gioca-tutto">${stato.giornata < stato.giornate / 2 ? "Fino a metà stagione" : "Fino alla fine"}</button></div></div>
-    <div id="ultima-giornata"></div>${cartaAllenamento()}`;
+    <div id="ultima-giornata"></div>${cartaAllenamento()}${cartaRapporto()}`;
 }
 
 async function ultimaGiornata() {
@@ -526,6 +545,7 @@ function ufficioMeta() {
       <p>Puoi cambiare tecnico adesso, una sola volta in questa stagione. Il mandato resta lo stesso.
         ${stato.scambi ? "È aperta anche la finestra di scambi di metà stagione: si chiude quando riparte il campionato." : ""}</p>
       <div class="bottoni"><button class="bottone" data-azione="continua-meta">Continua con ${esc(stato.tecnico ? stato.tecnico.nome : "il traghettatore")}</button></div></div>
+    ${cartaRapporto()}
     ${stato.scambi ? `<h2>Scambi di metà stagione</h2>${bloccoScambi()}` : ""}
     <h3>Tecnici liberi</h3>${elencoTecnici(stato.tecnici)}`;
 }
@@ -544,7 +564,7 @@ function riepilogo(r) {
 }
 
 function ufficioFineStagione() {
-  return riepilogo(stato.riepilogo) + `<div class="bottoni"><button class="bottone" data-azione="continua">Avanti: l'estate</button></div>`;
+  return riepilogo(stato.riepilogo) + `<div class="bottoni"><button class="bottone" data-azione="continua">Avanti: l'estate</button></div>` + cartaRapporto();
 }
 
 function ufficioEsonerato() {
@@ -564,11 +584,12 @@ function ufficioFineCarriera() {
 
 function ufficioTecnico() {
   const t = stato.tecnico, st = stato.staff;
-  const pronto = t && st.medico && st.preparatore;
+  const manca = staffMancante(st);
+  const pronto = t && !manca;
   return `<div class="carta evidenza"><h2>Il tecnico e lo staff</h2>
       ${t ? voceTecnico(t) : "<p>Non hai un tecnico: scegline uno.</p>"}
-      <p class="tenue piccolo">A fine stagione puoi tenere tecnico e staff medico o sceglierli tra i liberi.</p>
-      <div class="bottoni"><button class="bottone" data-azione="tieni-tecnico" ${pronto ? "" : "disabled"}>${pronto ? "Conferma tecnico e staff" : "Manca " + (!t ? "il tecnico" : !st.medico ? "il medico" : "il preparatore")}</button></div></div>
+      <p class="tenue piccolo">A fine stagione puoi tenere tecnico e staff o sceglierli tra i liberi.</p>
+      <div class="bottoni"><button class="bottone" data-azione="tieni-tecnico" ${pronto ? "" : "disabled"}>${pronto ? "Conferma tecnico e staff" : "Manca " + (!t ? "il tecnico" : manca[2])}</button></div></div>
     ${cartaStaff(st)}${cartaAllenamento()}
     <h3>Tecnici liberi</h3>${elencoTecnici(stato.tecnici)}${elenchiStaff(stato.staff_liberi)}`;
 }
@@ -967,8 +988,8 @@ async function eseguiAzione(nome, el) {
     case "scegli-staff": return azione("scegli_staff", { id }, null);
     case "conferma-staff": return azione("conferma_staff", {}, "Le altre squadre scelgono lo staff…");
     case "staff-migliori": {
-      for (const r of ["medico", "preparatore"]) {
-        if (!stato.staff[r] && stato.staff_liberi[r].length) await azione("scegli_staff", { id: stato.staff_liberi[r][0].id }, null);
+      for (const [r] of RUOLI_STAFF) {
+        if (r in stato.staff && !stato.staff[r] && stato.staff_liberi[r] && stato.staff_liberi[r].length) await azione("scegli_staff", { id: stato.staff_liberi[r][0].id }, null);
       }
       return;
     }

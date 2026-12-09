@@ -1,8 +1,11 @@
-"""Staff medico dei club (LEG84-LEG86): un medico e un preparatore atletico per club.
+"""Staff dei club: medico e preparatore atletico (LEG84-LEG86), capo osservatore e analista (LEG96-LEG99).
 
 Medico: riabilitazione (durata degli infortuni) e diagnosi (stima della durata e rischio di ricaduta).
 Preparatore: carichi e prevenzione, combinato con la preparazione fisica del tecnico (il migliore conta il 70%).
-Gli effetti sono nel motore (motore_partita.preparazione, nuovo_infortunio); qui ci sono le persone e il mercato.
+Capo osservatore: valutazione attuale (punti di conoscenza per incarico), valutazione dello sviluppo (incertezza dei
+giovani) e un reparto di specialità. Analista: analisi dei dati (conoscenza dalle partite, rapporto nel gioco).
+Gli effetti medici sono nel motore (motore_partita.preparazione, nuovo_infortunio), quelli di osservatore e analista
+in conoscenza.py; qui ci sono le persone e il mercato.
 
 Medici e preparatori sono generati: niente stipendi né contratti, come per i tecnici (LEG22, LEG30). Il mercato
 ha circa una volta e mezza i club per ruolo; ogni estate si ritira chi ha raggiunto la sua età di ritiro e ne
@@ -13,10 +16,19 @@ Le scelte usano un generatore a parte (caso), così lo staff non sposta il resto
 """
 from dataclasses import dataclass, field
 
-RUOLI = ("medico", "preparatore")
-COMPETENZE = {"medico": ("riab", "diag"), "preparatore": ("prev",)}
-NOMI_COMPETENZE = {"riab": "Riabilitazione", "diag": "Diagnosi", "prev": "Carichi e prevenzione"}
-NOMI_RUOLI = {"medico": "Medico", "preparatore": "Preparatore atletico"}
+RUOLI = ("medico", "preparatore", "osservatore", "analista")
+MEDICI = ("medico", "preparatore")
+CONOSCENZA = ("osservatore", "analista")
+COMPETENZE = {"medico": ("riab", "diag"), "preparatore": ("prev",), "osservatore": ("attuale", "sviluppo"),
+              "analista": ("analisi",)}
+NOMI_COMPETENZE = {"riab": "Riabilitazione", "diag": "Diagnosi", "prev": "Carichi e prevenzione",
+                   "attuale": "Valutazione attuale", "sviluppo": "Valutazione dello sviluppo",
+                   "analisi": "Analisi dei dati"}
+NOMI_RUOLI = {"medico": "Medico", "preparatore": "Preparatore atletico", "osservatore": "Capo osservatore",
+              "analista": "Analista"}
+REPARTI = ("Portiere", "Difensore", "Centrocampista", "Attaccante")   # specialità dell'osservatore (LEG96)
+NOMI_REPARTI = {"Portiere": "portieri", "Difensore": "difesa", "Centrocampista": "centrocampo",
+                "Attaccante": "attacco"}
 PER_CLUB = 1.5             # persone nel mercato per club e per ruolo (occupate più libere)
 VALORE = (55.0, 13.0, 8.0)  # media, scarto tra persone, scarto tra le competenze della stessa persona
 LIMITI = (15, 95)
@@ -55,6 +67,7 @@ class Persona:
     ritiro: int            # età in cui lascia
     stato: str = "libero"  # libero, squadra, ritirato
     squadra: int = None
+    specialita: str = None  # osservatore: reparto che conosce meglio (LEG96)
 
     @property
     def indice(self):
@@ -84,14 +97,17 @@ def nuova(mercato, ruolo, eta, caso):
               for k in COMPETENZE[ruolo]}
     p = Persona(id=f"ST{mercato.contatore:04d}", nome=f"{caso.choice(NOMI)} {caso.choice(COGNOMI)}", ruolo=ruolo,
                 eta=eta, valori=valori, ritiro=caso.randint(*RITIRO))
+    if ruolo == "osservatore":
+        p.specialita = caso.choice(REPARTI)
     mercato.persone.append(p)
     return p
 
 
-def crea(n_club, caso):
-    """Mercato iniziale: PER_CLUB persone per club e per ruolo, con età uniformi (i ritiri si distribuiscono)."""
-    m = Mercato()
-    for ruolo in RUOLI:
+def crea(n_club, caso, ruoli=RUOLI, m=None):
+    """Mercato iniziale: PER_CLUB persone per club e per ruolo, con età uniformi (i ritiri si distribuiscono).
+    m: mercato esistente a cui aggiungere i ruoli (salvataggi di prima di osservatore e analista)."""
+    m = m or Mercato()
+    for ruolo in ruoli:
         for _ in range(round(PER_CLUB * n_club)):
             nuova(m, ruolo, caso.randint(*ETA_INIZIALE), caso)
     return m
@@ -129,14 +145,21 @@ def scegli(s, mercato, caso, ruoli=RUOLI):
             prendi(s, max(liberi, key=lambda p: stimato(s, p, caso)))
 
 
-def iniziali(squadre_in_ordine, mercato, caso):
+def iniziali(squadre_in_ordine, mercato, caso, ruoli=RUOLI):
     for s in squadre_in_ordine:
-        scegli(s, mercato, caso)
+        scegli(s, mercato, caso, ruoli)
 
 
-def fine_stagione(squadre, classifica, mercato, caso, utente=None):
+def ruoli_presenti(mercato):
+    """I ruoli che esistono in questo mercato (in ordine)."""
+    presenti = {p.ruolo for p in mercato.persone}
+    return tuple(r for r in RUOLI if r in presenti)
+
+
+def fine_stagione(squadre, classifica, mercato, caso, utente=None, ruoli=None):
     """LEG86: età, ritiri, nuovi ingressi, cambi dei club del computer. Restituisce gli eventi per le notizie:
     [(tipo, numero del club, ruolo, uscito, entrato)] con tipo "ritiro" o "cambio"."""
+    ruoli = ruoli or ruoli_presenti(mercato)
     eventi = []
     for p in mercato.persone:
         if p.stato == "ritirato":
@@ -149,14 +172,14 @@ def fine_stagione(squadre, classifica, mercato, caso, utente=None):
                 eventi.append(("ritiro", s.numero, p.ruolo, p, None))
             p.stato, p.squadra = "ritirato", None
     mercato.persone = [p for p in mercato.persone if p.stato != "ritirato" or p.squadra is not None]
-    for ruolo in RUOLI:
+    for ruolo in ruoli:
         attivi = sum(1 for p in mercato.persone if p.ruolo == ruolo and p.stato != "ritirato")
         for _ in range(max(0, round(PER_CLUB * len(squadre)) - attivi)):
             nuova(mercato, ruolo, round(caso.triangular(*ETA_INGRESSO)), caso)
     for s in classifica[::-1]:   # chi è andato peggio sceglie prima, come per i tecnici
         if s.numero == utente:
             continue
-        for ruolo in RUOLI:
+        for ruolo in ruoli:
             vecchio = attuale(s, ruolo)
             liberi = mercato.liberi(ruolo)
             if not liberi:

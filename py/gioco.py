@@ -116,17 +116,18 @@ class ConoscenzaUtente(cn.Conoscenza):
     """Conoscenza del club dell'utente: stesso modello dei club del computer (LEG42), ma lo scarto personale su ogni
     giocatore è fisso per partita e giocatore, così guardare una scheda non cambia il corso della partita."""
 
-    def __init__(self, seme, livelli=None, scarti=None):
+    def __init__(self, seme, livelli=None, scarti=None, giovani=None):
         super().__init__()
         self.seme = seme
         self.livelli = dict(livelli or {})
         self.scarti = dict(scarti or {})
+        self.giovani.update(giovani or {})
 
     def errore(self, g, rnd):
         z = self.scarti.get(g.id)
         if z is None:
             z = self.scarti[g.id] = _caso(self.seme, "scarto", g.id).gauss(0, 1)
-        return z * cn.deviazione(self.livello(g), g)
+        return z * self.deviazione(g)
 
 
 class DirettoreUtente(dr.Direttore):
@@ -176,7 +177,8 @@ class Lega:
             self.club[self.utente]["nome"] = nome_club.strip()[:40]
         if colori:
             self.club[self.utente]["colori"] = list(colori)[:2]
-        cn.prepara(self.giocatori, self.ai(), bacino, rnd)  # stime pubbliche e osservatori dei club del computer
+        cn.prepara(self.giocatori, self.ai(), bacino, rnd, osserva=False)  # stime pubbliche (osservatori: dopo lo staff)
+        self.iniziali_osservati = False
         self.incarichi = cn.INCARICHI                      # osservatori dell'utente (LEG41)
         self.tecnici = sd.tecnici_iniziali(CATALOGO_TECNICI, self.riserva, self.regole, rnd)
         self.caso_staff = _caso(self.seme, "staff")              # staff medico (LEG84-LEG86), generatore a parte
@@ -188,6 +190,7 @@ class Lega:
         self.stagione = 1
         self.fase = "tecnico_iniziale"
         self.storia, self.notizie, self.carriere = [], [], {}
+        self.rapporto = None                                     # rapporto dell'analista (LEG99)
         self.contatori = Counter()
         self.ritirati_ids = set()
         self.salute = {}
@@ -253,6 +256,16 @@ class Lega:
                 c.intesa = self.stato_intesa
                 self.stato_intesa.allinea(c.squadre)
         self.stato_intesa.nazioni = NAZIONI
+        self.__dict__.setdefault("iniziali_osservati", True)
+        self.__dict__.setdefault("rapporto", None)
+        if "mercato_staff" in stato and "osservatore" not in staff.ruoli_presenti(self.mercato_staff):
+            # salvataggi di prima della LEG96: osservatore e analista arrivano adesso, scelti in automatico
+            staff.crea(len(self.squadre), self.caso_staff, staff.CONOSCENZA, m=self.mercato_staff)
+            ordine = list(self.ultima_classifica)[::-1] if self.ultima_classifica else self.ordine[::-1]
+            staff.iniziali(ordine, self.mercato_staff, self.caso_staff, staff.CONOSCENZA)
+            u = self.u
+            self.notizia(f"Arrivano il capo osservatore e l'analista: {u.osservatore.nome} e {u.analista.nome}. "
+                         f"In estate puoi cambiarli.", "utente")
         if "mercato_staff" not in stato:   # salvataggi di prima della LEG84: lo staff arriva adesso, scelto in automatico
             self.caso_staff = _caso(self.seme, "staff")
             self.mercato_staff = staff.crea(len(self.squadre), self.caso_staff)
@@ -261,8 +274,9 @@ class Lega:
             for sq, s in zip(self.per_motore or [], self.squadre):
                 sq["staff"] = staff.profilo(s)
             u = self.u
-            self.notizia(f"Arriva lo staff medico: il tuo medico è {u.medico.nome}, il preparatore atletico "
-                         f"{u.preparatore.nome}. In estate puoi cambiarli.", "utente")
+            self.notizia(f"Arriva lo staff: il tuo medico è {u.medico.nome}, il preparatore atletico "
+                         f"{u.preparatore.nome}, il capo osservatore {u.osservatore.nome}, l'analista {u.analista.nome}. "
+                         f"In estate puoi cambiarli.", "utente")
         if self.campionato is not None:
             self.campionato.dati = DATI
             if not self.squalifiche:
@@ -289,12 +303,13 @@ class Lega:
     def stima(self, g):
         c = self.u.conoscenza
         livello = c.livello(g)
-        return g.valore + c.errore(g, None), cn.deviazione(livello, g), livello
+        return g.valore + c.errore(g, None), c.deviazione(g), livello
 
     def futuro(self, g, stima):
         """Tre scenari tra tre stagioni (LEG39): crescita e declino lenti, attesi, favorevoli."""
         esito = {}
-        for nome, piu, meno in (("prudente", 0.7, 1.3), ("probabile", 1.0, 1.0), ("ottimista", 1.3, 0.7)):
+        k = 0.3 * self.u.conoscenza.giovani.get(g.id, 1.0)   # LEG96: l'osservatore restringe gli scenari
+        for nome, piu, meno in (("prudente", 1 - k, 1 + k), ("probabile", 1.0, 1.0), ("ottimista", 1 + k, 1 - k)):
             v, deficit = stima, g.margine
             for k in range(1, 4):
                 eta = g.eta + k
@@ -406,7 +421,8 @@ class Lega:
         while self.turni_staff:
             staff.scegli(self.squadre[self.turni_staff.pop(0)], self.mercato_staff, self.caso_staff)
         u = self.u
-        self.notizia(f"Staff medico: {u.medico.nome} (medico) e {u.preparatore.nome} (preparatore atletico).", "utente")
+        self.notizia(f"Staff: {u.medico.nome} (medico), {u.preparatore.nome} (preparatore atletico), "
+                     f"{u.osservatore.nome} (capo osservatore) e {u.analista.nome} (analista).", "utente")
         self._inizia_draft_iniziale()
 
     def vista_staff(self, p):
@@ -414,6 +430,7 @@ class Lega:
             return None
         return {"id": p.id, "nome": p.nome, "ruolo": p.ruolo, "ruolo_nome": staff.NOMI_RUOLI[p.ruolo], "eta": p.eta,
                 "valori": [[staff.NOMI_COMPETENZE[k], v] for k, v in p.valori.items()],
+                "specialita": staff.NOMI_REPARTI.get(getattr(p, "specialita", None)),
                 "indice": round(p.indice), "club": self.nome(p.squadra) if p.squadra is not None else None}
 
     def staff_club(self, numero):
@@ -424,6 +441,58 @@ class Lega:
             d["prep_tecnico"] = round(a.comp["prep_fisica"])
             d["preparazione"] = round(mp.preparazione(a, staff.profilo(s)))
         return d
+
+    # ------------------------------------------------------------ rapporto dell'analista (LEG99)
+    RAPPORTO = 5              # giocatori segnalati
+    RAPPORTO_MINUTI = 0.4     # quota dei minuti possibili per entrare nel rapporto
+    RAPPORTO_RUMORE = 1.0     # rumore sullo scarto (in deviazioni dello scarto) con analisi zero
+
+    def _rapporto_analista(self, statistiche, giornate, quando):
+        """Giocatori degli altri club che rendono più di quanto il club li stima: per reparto, voto medio contro stima
+        del club; lo scarto viene letto dall'analista con un errore che cala con la sua analisi dei dati."""
+        a = getattr(self.u, "analista", None)
+        if a is None or not statistiche or not giornate:
+            return
+        minimo = self.RAPPORTO_MINUTI * giornate * 90
+        per_reparto = {}
+        for gid, p in statistiche.items():
+            g = self.per_id.get(gid)
+            if g is None or g.squadra in (None, self.utente) or g.ritirato or p["minuti"] < minimo or not p["voti"]:
+                continue
+            per_reparto.setdefault(g.ruolo, []).append((g, statistics.fmean(p["voti"]), p["presenze"]))
+        segnalati = []
+        for ruolo, righe in per_reparto.items():
+            if len(righe) < 5:
+                continue
+            stime = [self.stima(g)[0] for g, _, _ in righe]
+            voti = [v for _, v, _ in righe]
+            pendenza, intercetta = statistics.linear_regression(stime, voti)
+            scarti = [v - (intercetta + pendenza * s) for s, v in zip(stime, voti)]
+            dev = statistics.pstdev(scarti) or 1.0
+            for (g, voto, pres), sc in zip(righe, scarti):
+                letto = sc / dev + _caso(self.seme, "analista", self.stagione, quando, g.id).gauss(
+                    0, self.RAPPORTO_RUMORE * (1 - a.valori["analisi"] / 100))
+                segnalati.append((letto, g, voto, pres))
+        segnalati.sort(key=lambda x: -x[0])
+        scelti = [x for x in segnalati if x[0] > 0][:self.RAPPORTO]
+        self.rapporto = {"stagione": self.stagione, "quando": quando, "analista": a.nome,
+                         "giocatori": [[g.id, round(voto, 2), pres] for _, g, voto, pres in scelti]}
+        if scelti:
+            self.notizia(f"Rapporto dell'analista ({quando}): {', '.join(g.nome for _, g, _, _ in scelti)} rendono più "
+                         f"di quanto li stimi.", "utente")
+
+    def vista_rapporto(self):
+        r = self.rapporto
+        if not r:
+            return None
+        giocatori = []
+        for gid, voto, pres in r["giocatori"]:
+            g = self.per_id[gid]
+            if g.ritirato or g.squadra == self.utente:
+                continue
+            giocatori.append({**self.breve(g), "voto": voto, "pres": pres,
+                              "club_nome": self.nome(g.squadra) if g.squadra is not None else "svincolato"})
+        return {"stagione": r["stagione"], "quando": r["quando"], "analista": r["analista"], "giocatori": giocatori}
 
     # ------------------------------------------------------------ allenamento (LEG87-LEG90)
     FASI_SENZA_ALLENAMENTO = ("tecnico_iniziale", "staff_iniziale", "draft_iniziale", "esonerato", "fine_carriera")
@@ -480,10 +549,13 @@ class Lega:
 
     def staff_liberi(self):
         return {r: [self.vista_staff(p) for p in sorted(self.mercato_staff.liberi(r), key=lambda p: -p.indice)]
-                for r in staff.RUOLI}
+                for r in staff.ruoli_presenti(self.mercato_staff)}
 
     # ------------------------------------------------------------ draft (LEG07, LEG09)
     def _inizia_draft_iniziale(self):
+        if not self.iniziali_osservati:   # LEG96: gli osservatori del computer lavorano con lo staff scelto
+            cn.osservatori_iniziali(self.ai(), self.bacino_iniziale)
+            self.iniziali_osservati = True
         turni = []
         for giro in range(self.regole.rosa):
             turni += [s.numero for s in (self.ordine if giro % 2 == 0 else self.ordine[::-1])]
@@ -573,7 +645,7 @@ class Lega:
         c = self.u.conoscenza
         if c.livello(g) >= 100:
             raise ValueError("Lo conosci già del tutto")
-        c.osserva(g, cn.OSSERVATI)
+        cn.incarico(self.u, g)   # LEG96: quanto rende dipende dal capo osservatore
         self.incarichi -= 1
 
     # ------------------------------------------------------------ stagione (LEG32-LEG34, DEC09)
@@ -655,6 +727,7 @@ class Lega:
             if c.a_meta and not self.meta_fatta:
                 self.fase = "meta_stagione"
                 self.notizia("Fine del girone d'andata: si apre la finestra di scambi di metà stagione.", "lega")
+                self._rapporto_analista(c.giocatori, c.numero_giornata, "fine andata")
                 self._apri_finestra(meta=True)
                 return
             c.gioca_giornata()
@@ -743,6 +816,7 @@ class Lega:
                              "tecnico": u.tecnico.nome if u.tecnico else "traghettatore",
                              "mandato": self.descrivi_mandato(), "coppa": self._coppa_utente(esito)},
                   "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
+        self._rapporto_analista(esito["giocatori"], esito["giornate"], "fine stagione")   # prima della conoscenza nuova
         cn.fine_stagione(self.squadre, [self.per_id[i] for i in titolari if i in self.per_id], self.per_id)
         fattori, imparate = allenamento.fine_stagione(self.squadre, esito, self.per_id)   # LEG87-LEG88
         for numero, g, pos in imparate:
@@ -821,7 +895,7 @@ class Lega:
         self.utente = numero
         u = self.u
         u.direttore, u.peso_futuro = direttore_utente(), 0.5
-        u.conoscenza = ConoscenzaUtente(self.seme, u.conoscenza.livelli, u.conoscenza.scarti)
+        u.conoscenza = ConoscenzaUtente(self.seme, u.conoscenza.livelli, u.conoscenza.scarti, u.conoscenza.giovani)
         self.notizia(f"Riparti da {self.nome(numero)}.", "utente")
         self.fase = "fine_stagione"
 
@@ -910,7 +984,7 @@ class Lega:
         ai = self.ai()
         cn.osservatori(ai, classe, self.liberi, sd.priorita_osservatori(ai, self.regole))
         for g in classe:
-            self.u.conoscenza.osserva(g, cn.CLASSE)
+            cn.incarico(self.u, g, cn.CLASSE)
         self.candidati = sd.Candidati(classe, sd.chiave_candidati(self.regole))
         proprietario = scambi.proprietari(self.squadre)   # LEG94: chi possiede la scelta la usa
         turni, origini = [], []
@@ -1624,7 +1698,7 @@ class Lega:
              "tetto": self._cifra_tetto(self.tetto), "tipo_tetto": self.tipo_tetto,
              "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
              "tecnico": self.vista_tecnico(u.tecnico), "rosa": len(u.rosa), "livello": self.livello,
-             "staff": self.staff_club(self.utente),
+             "staff": self.staff_club(self.utente), "rapporto": self.vista_rapporto(),
              "allenamento": self.allenamento_vista() if fase not in self.FASI_SENZA_ALLENAMENTO else None,
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre]}
