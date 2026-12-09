@@ -159,6 +159,7 @@ class Regole:
     staff_medico: bool = True  # con la salute: medico e preparatore atletico dei club (LEG84-LEG86)
     osservatori: bool = True   # con lo staff: capo osservatore e analista dei club (LEG96-LEG100)
     adattamento: bool = True   # con l'intesa: tendenze che si adattano, undici e mercato con l'intesa (LEG101-LEG103)
+    dettagli_salute: bool = True   # con la salute: tipo e sede, ricadute, intensità, ritmo partita (LEG105-LEG108)
     allenamento: bool = True   # con il motore: il tecnico nella crescita e piani individuali (LEG87-LEG90)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
@@ -1233,6 +1234,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     squalifiche = {}            # DEC12: le squalifiche non scontate passano alla stagione dopo (LEG65)
     stato_intesa = (intesa_.StatoIntesa({g["id"]: g.get("nazione_principale") for g in catalogo})
                     if (regole.intesa and regole.motore and dati is not None) else None)   # LEG68-LEG72
+    import motore_partita as _mp
+    _mp.DETTAGLI_SALUTE = regole.dettagli_salute   # LEG105-LEG108 (prove senza)
     if stato_intesa is not None and not regole.adattamento:   # prove senza LEG101-LEG102
         stato_intesa.adatta = stato_intesa.scelta = False
     intesa_inserimento = stato_intesa if regole.adattamento else None   # LEG103
@@ -1294,6 +1297,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             stagione["gol_partita"] = sum(p["gol"] for p in esito["giocatori"].values()) / partite
             stagione["titolari_motore"] = len(titolari) / len(squadre)
             stagione["emergenze"] = esito.get("emergenze", 0)
+            stagione["intensita"] = esito.get("intensita")   # LEG107: scelta di ogni club nel ritorno
         else:
             titolari, rendimenti = set().union(*(s.titolari for s in squadre)), None
         if regole.conoscenza:
@@ -1881,6 +1885,8 @@ def main():
                         help="con la salute: senza medico e preparatore atletico (LEG84-LEG86)")
     parser.add_argument("--senza-osservatori", action="store_true",
                         help="con lo staff: senza capo osservatore e analista (LEG96-LEG100)")
+    parser.add_argument("--senza-dettagli-salute", action="store_true",
+                        help="con la salute: senza tipo e sede, ricadute per tipo, intensità e ritmo (LEG105-LEG108)")
     parser.add_argument("--senza-adattamento", action="store_true",
                         help="con l'intesa: tendenze fisse, undici e mercato senza intesa (LEG101-LEG103)")
     parser.add_argument("--senza-scambi-computer", action="store_true",
@@ -1932,7 +1938,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

@@ -173,33 +173,36 @@ class StatoIntesa:
                         k = chiave(a, b)
                         self.insieme[k] = self.insieme.get(k, 0.0) + m * (1.0 if vicini(pa, pb) else LONTANI)
 
-    def settimana(self, squadre, richieste=None):
+    def settimana(self, squadre, richieste=None, pratica=None):
         """Fine settimana: crescita di intesa e familiarità con la pratica condivisa (LEG69, LEG71); con
-        richieste(posto, compito, allenatore) -> {dimensione: richiesta} anche l'adattamento delle tendenze (LEG101)."""
+        richieste(posto, compito, allenatore) -> {dimensione: richiesta} anche l'adattamento delle tendenze (LEG101).
+        pratica: per club, quanto vale la settimana in rosa secondo l'intensità degli allenamenti (LEG107)."""
+        rosa = [PRATICA_ROSA * f for f in pratica] if pratica else [PRATICA_ROSA] * len(squadre)
         if richieste is not None and ADATTA and getattr(self, "adatta", True):
-            self.adatta(squadre, richieste)
+            self.adatta(squadre, richieste, rosa)
         comunica = [0.7 + 0.6 * sq["allenatore"].comp.get("comunicazione", 50) / 100 for sq in squadre]
         insegna = [0.7 + 0.6 * sq["allenatore"].comp.get("ins_tattico", 50) / 100 for sq in squadre]
         coop, club, insieme = self.cooperazione, self.club, self.insieme
         for k, v in self.coppie.items():
-            pratica = PRATICA_ROSA + PRATICA_CAMPO * min(1.0, insieme.get(k, 0.0) / 90)
+            pratica = rosa[club[k[0]]] + PRATICA_CAMPO * min(1.0, insieme.get(k, 0.0) / 90)
             fattore = comunica[club[k[0]]] * (0.85 + 0.3 * (coop.get(k[0], 50) + coop.get(k[1], 50)) / 200)
             self.coppie[k] = min(100.0, v + (100 - v) * TASSO * pratica * fattore)
         for gid, f in self.familiarita.items():
             i = club.get(gid)
             if i is None:
                 continue
-            pratica = PRATICA_ROSA + PRATICA_CAMPO * min(1.0, self.minuti.get(gid, 0) / 90)
+            pratica = rosa[i] + PRATICA_CAMPO * min(1.0, self.minuti.get(gid, 0) / 90)
             self.familiarita[gid] = min(100.0, f + (100 - f) * TASSO_FAMILIARITA * pratica * insegna[i])
         self.minuti, self.insieme = {}, {}
 
-    def adatta(self, squadre, richieste):
+    def adatta(self, squadre, richieste, rosa=None):
         """LEG101: le tendenze si spostano verso quello che il tecnico chiede nel posto e nel compito dell'ultima
         partita (chi non ha ancora giocato: posizione principale, richieste del tecnico). Pratica come per la
         familiarità; fattori: insegnamento tattico del tecnico (ALL017) ed età. I portieri non cambiano."""
         import motore_partita as mp
         e0, e1, f0, f1 = ETA_TENDENZE
-        for sq in squadre:
+        rosa = rosa or [PRATICA_ROSA] * len(squadre)
+        for i, sq in enumerate(squadre):
             a = sq["allenatore"]
             insegna = 0.7 + 0.6 * a.comp.get("ins_tattico", 50) / 100
             eta = sq.get("eta", {})
@@ -213,7 +216,7 @@ class StatoIntesa:
                 req = cache[ruolo]
                 e = eta.get(s.id, 27)
                 f_eta = f0 if e <= e0 else f1 if e >= e1 else f0 + (f1 - f0) * (e - e0) / (e1 - e0)
-                pratica = PRATICA_ROSA + PRATICA_CAMPO * min(1.0, self.minuti.get(s.id, 0) / 90)
+                pratica = rosa[i] + PRATICA_CAMPO * min(1.0, self.minuti.get(s.id, 0) / 90)
                 k = TASSO_TENDENZE * pratica * insegna * f_eta
                 sp = self.spostamenti.setdefault(s.id, {})
                 for d, tat in mp.DIM_TAT.items():

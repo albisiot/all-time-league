@@ -196,6 +196,8 @@ class Lega:
         self.contatori = Counter()
         self.ritirati_ids = set()
         self.salute = {}
+        self.storia_infortuni = {}   # id -> [[stagione, descrizione, gravità, giornate (min, max), ricaduta]] (LEG109)
+        self.u.intensita = "normale"   # LEG107: intensità degli allenamenti scelta dall'utente
         self.stato_intesa = intesa_.StatoIntesa(NAZIONI)   # intesa tra compagni e familiarità (LEG68-LEG72)
         self.squalifiche = {}       # DEC12: non scontate, passano alla stagione dopo (LEG65)
         self.ordine_coppa = []      # classifica della stagione prima per la coppa; vuota: sorteggio (LEG59)
@@ -259,6 +261,11 @@ class Lega:
                 self.stato_intesa.allinea(c.squadre)
         self.stato_intesa.nazioni = NAZIONI
         self.__dict__.setdefault("iniziali_osservati", True)
+        self.__dict__.setdefault("storia_infortuni", {})   # salvataggi di prima della LEG105
+        if getattr(self.u, "intensita", None) is None:     # salvataggi di prima della LEG107
+            self.u.intensita = "normale"
+            if self.per_motore:
+                self.per_motore[self.utente].update(intensita="normale", intensita_auto=False)
         self.__dict__.setdefault("rapporto", None)
         if "mercato_staff" in stato and "osservatore" not in staff.ruoli_presenti(self.mercato_staff):
             # salvataggi di prima della LEG96: osservatore e analista arrivano adesso, scelti in automatico
@@ -518,12 +525,26 @@ class Lega:
             candidati.append({"id": g.id, "nome": g.nome, "pos": g.posizione, "eta": g.eta, "tipi": tipi,
                               "posizioni": [[p, round(g.scarti.get(p, -99)), round(g.scarti.get(p, -99)) + 4]
                                             for p in nuove]})
-        d = {"posti": allenamento.POSTI, "piani": piani, "candidati": candidati}
+        d = {"posti": allenamento.POSTI, "piani": piani, "candidati": candidati,
+             "intensita": getattr(u, "intensita", "normale") or "normale",   # LEG107
+             "intensita_si_cambia": self.fase in self.FASI_INTENSITA}
         if a is not None:
             d["tecnico"] = {"sviluppo": a.comp["sviluppo"], "ins_tecnico": a.comp["ins_tecnico"],
                             "fattore": round(allenamento.insegnamento(a), 2),
                             "preparazione": round(mp.preparazione(a, staff.profilo(u)))}
         return d
+
+    FASI_INTENSITA = ("pre_stagione", "meta_stagione")   # LEG107: si sceglie in pre-stagione e a metà
+
+    def scegli_intensita(self, intensita):
+        if self.fase not in self.FASI_INTENSITA:
+            raise ValueError("L'intensità si sceglie in pre-stagione e a metà stagione")
+        if intensita not in mp.INTENSITA:
+            raise ValueError("Intensità sconosciuta")
+        self.u.intensita = intensita
+        if self.per_motore is not None:
+            self.per_motore[self.utente].update(intensita=intensita, intensita_auto=False)
+        self.notizia(f"Allenamenti: intensità {intensita} fino alla prossima scelta.", "utente")
 
     def _aggiorna_piani(self):
         if self.per_motore is not None and (self.campionato is None or not self.campionato.finito):
@@ -748,12 +769,20 @@ class Lega:
         for m in c.ultima:
             if self.utente in (m["casa"], m["ospite"]):
                 self.risultati[n + 1] = f"{m['gol'][0]}–{m['gol'][1]}"
-        for gid, squadra, gravita, _, causa, giornata in c.infortuni:
-            if giornata == n and squadra == self.utente:
-                stato = self.salute[gid]
-                a, b = stato.stima
+        for gid, squadra, gravita, _, causa, giornata, *resto in c.infortuni:
+            if giornata != n:
+                continue
+            stato = self.salute[gid]
+            a, b = stato.stima
+            descrizione, ricaduta = (resto + ["", False])[:2] if resto else ("", False)
+            storia = self.storia_infortuni.setdefault(gid, [])   # LEG109: storia degli infortuni
+            storia.append([self.stagione, descrizione or gravita, gravita, a, b, bool(ricaduta)])
+            del storia[:-12]
+            if squadra == self.utente:
                 durata = f"{a} giornat{'a' if a == 1 else 'e'}" if a == b else f"{a}–{b} giornate"
-                self.notizia(f"Infortunio ({gravita}, {'in allenamento' if causa == 'allenamento' else 'in partita'}): "
+                tipo = f"{descrizione}, " if descrizione else ""
+                self.notizia(f"Infortunio ({tipo}{gravita}, {'in allenamento' if causa == 'allenamento' else 'in partita'}"
+                             f"{', ricaduta nello stesso muscolo' if ricaduta else ''}): "
                              f"{self.per_id[gid].nome}, fuori {durata}.", "utente")
         turno = c.ultima_coppa
         if turno:  # coppa in settimana (LEG59-LEG60)
@@ -912,8 +941,10 @@ class Lega:
             return
         if numero not in self.club_offerti:
             raise ValueError("Questo club non ti ha offerto il posto")
+        self.u.intensita = None   # LEG107: il vecchio club torna a scegliere con il suo tecnico
         self.utente = numero
         u = self.u
+        u.intensita = "normale"
         u.direttore, u.peso_futuro = direttore_utente(), 0.5
         u.conoscenza = ConoscenzaUtente(self.seme, u.conoscenza.livelli, u.conoscenza.scarti, u.conoscenza.giovani)
         self.notizia(f"Riparti da {self.nome(numero)}.", "utente")
@@ -1321,8 +1352,9 @@ class Lega:
         stato = self.salute.get(g.id)
         if stato is not None:
             d["cond"] = round(stato.condizione)
+            d["ritmo"] = round(getattr(stato, "ritmo", 85.0))   # LEG108
             if stato.fuori > 0:
-                d["inf"] = [stato.gravita, *stato.stima]
+                d["inf"] = [getattr(stato, "descrizione", "") or stato.gravita, *stato.stima]
         if statistiche is not None:
             p = statistiche.get(g.id)
             if p:
@@ -1350,7 +1382,8 @@ class Lega:
                   "nome_pos": NOMI_POSIZIONI.get(g.posizione, g.posizione), "dev": round(dev, 1),
                   "futuro": self.futuro(g, stima), "ritirato": g.ritirato,
                   "stagioni_lega": g.stagioni_in_rosa, "stagioni_titolare": g.stagioni_titolare,
-                  "carriera": [[s, self.nome(c), *resto] for s, c, *resto in self.carriere.get(g.id, [])]})
+                  "carriera": [[s, self.nome(c), *resto] for s, c, *resto in self.carriere.get(g.id, [])],
+                  "storia_inf": self.storia_infortuni.get(g.id, [])})   # LEG109
         scheda = DATI.schede.get(g.id)
         if scheda is not None:
             delta = stima - scheda.livello
@@ -1887,6 +1920,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "inizia_stagione": lambda: L.inizia_stagione(),
             "assegna_piano": lambda: L.assegna_piano(a["id"], a["tipo"], a.get("pos")),
             "togli_piano": lambda: L.togli_piano(a["id"]),
+            "scegli_intensita": lambda: L.scegli_intensita(a["intensita"]),
             "piani_automatici": lambda: L.piani_automatici(),
         }
         if comando == "proponi_scambio":

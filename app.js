@@ -335,12 +335,28 @@ function vocePiano(p) {
     <button class="bottone secondario piccolo" data-azione="togli-piano" data-id="${esc(p.id)}">Togli</button></div>`;
 }
 
+// Intensità degli allenamenti (LEG107): stessi valori di motore_partita.INTENSITA
+const INTENSITA = [
+  ["leggera", "Leggera", "Si impara meno insieme e dai piani (−10%), più recupero (condizione circa 2 punti più alta prima delle partite), infortuni in allenamento 0,85 volte"],
+  ["normale", "Normale", "L'equilibrio di partenza"],
+  ["intensa", "Intensa", "Intesa, familiarità e adattamento crescono più in fretta, piani +10%, meno recupero (condizione circa 2 punti più bassa), infortuni in allenamento 1,2 volte"]];
+
+function sceltaIntensita(a) {
+  const ora = a.intensita || "normale";
+  const desc = INTENSITA.find(([k]) => k === ora);
+  return `<h3>Intensità</h3>
+    <div class="filtri">${INTENSITA.map(([k, n]) => `<button class="chip ${k === ora ? "attiva" : ""}" data-azione="intensita"
+      data-intensita="${k}" ${a.intensita_si_cambia ? "" : "disabled"}>${n}</button>`).join("")}</div>
+    <p class="tenue piccolo">${esc(desc ? desc[2] : "")}. ${a.intensita_si_cambia ? "Si sceglie ora, in pre-stagione e a metà stagione."
+      : "Si cambia in pre-stagione e a metà stagione."} Nelle settimane con la coppa lo staff alleggerisce da solo.</p>`;
+}
+
 function cartaAllenamento() {
   const a = stato.allenamento;
   if (!a) return "";
   const t = a.tecnico;
   const pieno = a.piani.length >= a.posti;
-  return `<div class="carta"><h2>Allenamento</h2>
+  return `<div class="carta"><h2>Allenamento</h2>${sceltaIntensita(a)}<h3>Piani individuali</h3>
       <p class="tenue piccolo">Fino a ${a.posti} giocatori con un piano individuale: crescita (${DESCRIZIONE_PIANI.crescita}),
       mantenimento (${DESCRIZIONE_PIANI.mantenimento}) o nuova posizione (${DESCRIZIONE_PIANI.posizione}).
       Contano le settimane nel club senza infortuni.</p>
@@ -545,7 +561,7 @@ function ufficioMeta() {
       <p>Puoi cambiare tecnico adesso, una sola volta in questa stagione. Il mandato resta lo stesso.
         ${stato.scambi ? "È aperta anche la finestra di scambi di metà stagione: si chiude quando riparte il campionato." : ""}</p>
       <div class="bottoni"><button class="bottone" data-azione="continua-meta">Continua con ${esc(stato.tecnico ? stato.tecnico.nome : "il traghettatore")}</button></div></div>
-    ${cartaRapporto()}
+    ${cartaRapporto()}${cartaAllenamento()}
     ${stato.scambi ? `<h2>Scambi di metà stagione</h2>${bloccoScambi()}` : ""}
     <h3>Tecnici liberi</h3>${elencoTecnici(stato.tecnici)}`;
 }
@@ -947,13 +963,15 @@ async function mostraGiocatore(id) {
     ${azioni.length ? `<div class="bottoni">${azioni.join("")}</div>` : ""}${offerta}
     ${g.intesa ? schedaIntesa(g.intesa, g.adattamento) : ""}
     ${g.compagni ? schedaCompagni(g.compagni, mio) : ""}
-    ${g.club != null ? `<p class="piccolo">${esc(stato.club_tutti[g.club].nome)} · contratto ${num(g.stip)} crediti per ${g.anni} stagion${g.anni === 1 ? "e" : "i"}${g.esord ? " · esordiente" + (g.opz ? " con opzione" : "") : ""}${g.cond != null ? ` · condizione ${g.cond}` : ""}</p>` : ""}
+    ${g.club != null ? `<p class="piccolo">${esc(stato.club_tutti[g.club].nome)} · contratto ${num(g.stip)} crediti per ${g.anni} stagion${g.anni === 1 ? "e" : "i"}${g.esord ? " · esordiente" + (g.opz ? " con opzione" : "") : ""}${g.cond != null ? ` · condizione ${g.cond}` : ""}${g.ritmo != null ? ` · ritmo partita ${g.ritmo}` : ""}</p>` : ""}
     ${g.pres != null ? `<div class="cifre"><div class="cifra"><b>${g.pres}</b><span>presenze</span></div><div class="cifra"><b>${g.gol}</b><span>gol</span></div><div class="cifra"><b>${g.ass}</b><span>assist</span></div><div class="cifra"><b>${g.voto ? num(g.voto, 2) : "–"}</b><span>voto medio</span></div></div>` : ""}
     ${g.aree ? `<h3>Aree (stima)</h3>${barre(g.aree)}` : ""}
     ${g.capacita ? `<h3>Capacità (stima)</h3>${barre(g.capacita)}` : g.aree ? `<p class="tenue piccolo">Le singole capacità si vedono con una conoscenza di almeno 60.</p>` : ""}
     ${g.tendenze ? `<h3>Tendenze</h3>${g.tendenze.length ? g.tendenze.map(([n, t, forte]) => `<div class="piccolo">${esc(n)}: <b>${esc(t)}</b>${forte ? ' <span class="etichetta">marcata</span>' : ""}</div>`).join("") : '<span class="tenue piccolo">Nessuna tendenza marcata</span>'}` : `<p class="tenue piccolo">Le tendenze si scoprono con una conoscenza di almeno 40.</p>`}
     ${g.carriera.length ? `<h3>Carriera nella lega</h3><table><tr><th>Stag.</th><th class="club">Club</th><th>Pres</th><th>Gol</th><th>Ass</th><th>Voto</th></tr>
-      ${g.carriera.map(([s, c, p, , gol, a, v]) => `<tr><td>${s}</td><td class="club">${esc(c)}</td><td>${p}</td><td>${gol}</td><td>${a}</td><td>${v ? num(v, 2) : "–"}</td></tr>`).join("")}</table>` : ""}`);
+      ${g.carriera.map(([s, c, p, , gol, a, v]) => `<tr><td>${s}</td><td class="club">${esc(c)}</td><td>${p}</td><td>${gol}</td><td>${a}</td><td>${v ? num(v, 2) : "–"}</td></tr>`).join("")}</table>` : ""}
+    ${g.storia_inf && g.storia_inf.length ? `<h3>Infortuni</h3>${g.storia_inf.slice().reverse().map(([s, d, , a, b, ric]) =>
+      `<div class="piccolo">Stagione ${s}: ${esc(d)}, ${a === b ? giornate(a) : a + "–" + b + " giornate"}${ric ? ' <span class="etichetta rossa">ricaduta</span>' : ""}</div>`).join("")}` : ""}`);
 }
 
 function mostraTecnico(id) {
@@ -999,6 +1017,7 @@ async function eseguiAzione(nome, el) {
     case "assegna-piano": chiudiFoglio(); return azione("assegna_piano", { id, tipo: el.dataset.tipo, pos: el.dataset.pos || null }, null);
     case "togli-piano": chiudiFoglio(); return azione("togli_piano", { id }, null);
     case "piani-automatici": return azione("piani_automatici", {}, null);
+    case "intensita": return azione("scegli_intensita", { intensita: el.dataset.intensita }, null);
     case "scegli": return azione("scegli_giocatore", { id }, "Le altre squadre scelgono…");
     case "scelta-auto": return azione("scelta_automatica", {}, "Le altre squadre scelgono…");
     case "completa-draft": return azione("completa_draft", {}, "Completo il draft…");

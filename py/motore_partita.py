@@ -409,18 +409,23 @@ class Interprete:
     """Un calciatore in campo in questa partita."""
     __slots__ = ("s", "pos", "lato", "compito", "base", "fatica90", "pen", "entrato", "uscito", "gol", "assist",
                  "tiri", "in_porta", "parate", "occasioni", "dv", "dp", "falli", "gialli", "rosso", "subiti",
-                 "adesione", "valore_posto", "vf", "pen0", "rischio", "controllo", "infortunio", "coord", "oltre")
+                 "adesione", "valore_posto", "vf", "pen0", "rischio", "controllo", "infortunio", "coord", "oltre",
+                 "recidiva")
 
     def __init__(self, scheda, delta, pos, lato, compito, adesione, fatica90, minuto, salute=(0.0, 0.0)):
+        """salute: (energia che manca all'inizio, rischio di infortunio[, punti persi per il ritmo partita (LEG108),
+        rischio in più degli infortuni senza contatto dopo una lesione muscolare (LEG106)])."""
         self.s, self.pos, self.lato, self.compito = scheda, pos, lato, compito
-        spost = delta + adesione + scheda.penalita(pos)
+        ritmo = salute[2] if len(salute) > 2 else 0.0
+        self.recidiva = salute[3] if len(salute) > 3 else 1.0
+        spost = delta + adesione + scheda.penalita(pos) - ritmo
         self.base = {k: v + spost for k, v in scheda.cap.items()}
         self.adesione, self.fatica90, self.entrato, self.uscito = adesione, fatica90, minuto, None
-        self.valore_posto = scheda.valore_in(pos) + delta + adesione
+        self.valore_posto = scheda.valore_in(pos) + delta + adesione - ritmo
         self.gol = self.assist = self.tiri = self.in_porta = self.parate = self.occasioni = 0
         self.dv = self.dp = self.falli = self.gialli = self.subiti = 0
         self.rosso = False
-        self.pen0, self.rischio = salute   # energia che manca già all'inizio (condizione) e rischio di infortunio
+        self.pen0, self.rischio = salute[:2]   # energia che manca già all'inizio (condizione) e rischio di infortunio
         self.pen = self.pen0
         self.controllo, self.infortunio = minuto, None
         self.coord = 0.0   # intesa con i compagni vicini nelle fasi di squadra (LEG70)
@@ -988,7 +993,7 @@ class Partita:
                 continue
             g.controllo = m
             energia = 1 + g.penalita_fatica(m) / 3
-            p = INFORTUNIO_SFORZO * g.rischio * S.senza_contatto * energia * durata / 90
+            p = INFORTUNIO_SFORZO * g.rischio * g.recidiva * S.senza_contatto * energia * durata / 90
             if self.rnd() < p:
                 self.infortunio(S, g, "sforzo")
 
@@ -1457,7 +1462,7 @@ INFORTUNIO_SETTIMANA = 0.0119  # in allenamento, per settimana, con rischio 1
 RISCHIO_ETA = (29, 0.06)      # dopo quest'età il rischio cresce di tanto per anno
 RISCHIO_CONDIZIONE = 40.0     # il rischio raddoppia 40 punti sotto 100
 RICADUTA = (8, 1.5)           # giornate dopo il rientro con il rischio moltiplicato
-RIENTRO = 75.0                # condizione al rientro da un infortunio grave o gravissimo
+RIENTRO = 75.0                # prima della LEG108: condizione al rientro da un infortunio grave o gravissimo (non più usata)
 GRAVITA = (                   # nome, quota, giornate minime e massime, ampiezza della stima vista dal club
     ("lieve", 0.45, 1, 1, 0), ("media", 0.35, 2, 4, 1), ("grave", 0.16, 5, 12, 3), ("gravissima", 0.04, 20, 40, 8))
 SEGNO = (1.0, 2.0, 30)        # gravissimi: da 1 a 2 punti permanenti, uno in più dopo i 30 anni
@@ -1474,6 +1479,54 @@ DIAGNOSI_RICADUTA = 1.2       # rischio di ricaduta: da 1,26 (diagnosi 100) a 1,
 RIPOSO = (90.0, 0.15)         # sotto questa condizione: punti di svantaggio nella scelta per punto (rotazione 50)
 SCELTA_INTESA = 0.5           # LEG102: peso nella scelta dell'undici dell'effetto dell'intesa con i titolari di prima
 PAUSA_ESTIVA = 10             # settimane tra una stagione e l'altra
+# Tipo e sede dell'infortunio (LEG105): per causa (contatto; sforzo = senza contatto, in partita o in allenamento) e
+# gravità, i tipi possibili: (tipo, descrizioni per sede, peso, posizione della durata nell'intervallo della classe).
+MUSCOLI = ("bicipite femorale", "quadricipite", "polpaccio", "adduttore")
+_AL = {"bicipite femorale": "al bicipite femorale", "quadricipite": "al quadricipite", "polpaccio": "al polpaccio",
+       "adduttore": "all'adduttore"}
+TIPI = {
+    ("contatto", "lieve"): [("contusione", ("contusione alla coscia", "contusione al piede", "contusione alla caviglia",
+                                             "contusione al costato"), 1.0, 0.5)],
+    ("contatto", "media"): [("contusione", ("contusione alla coscia", "contusione al ginocchio", "contusione al piede"),
+                             0.5, 0.3),
+                            ("distorsione", ("distorsione alla caviglia",), 0.4, 0.6),
+                            ("distorsione", ("distorsione al ginocchio",), 0.1, 0.8)],
+    ("contatto", "grave"): [("distorsione", ("distorsione al ginocchio",), 0.4, 0.5),
+                            ("distorsione", ("distorsione alla caviglia",), 0.3, 0.4),
+                            ("frattura", ("frattura al piede", "frattura di una costola", "frattura alla mano"), 0.3, 0.6)],
+    ("contatto", "gravissima"): [("rottura", ("rottura del crociato",), 0.6, 0.5),
+                                 ("frattura", ("frattura alla tibia", "frattura al perone"), 0.3, 0.5),
+                                 ("lesione", ("lesione del menisco",), 0.1, 0.3)],
+    ("sforzo", "lieve"): [("affaticamento", tuple(f"affaticamento muscolare {_AL[m]}" for m in MUSCOLI), 1.0, 0.5)],
+    ("sforzo", "media"): [("muscolare", tuple(f"lesione muscolare {_AL[m]}" for m in MUSCOLI), 0.7, 0.5),
+                          ("tendinite", ("tendinite achillea", "tendinite rotulea"), 0.15, 0.5),
+                          ("lombalgia", ("lombalgia",), 0.15, 0.3)],
+    ("sforzo", "grave"): [("muscolare", tuple(f"lesione muscolare {_AL[m]}" for m in MUSCOLI), 0.6, 0.5),
+                          ("pubalgia", ("pubalgia",), 0.25, 0.6),
+                          ("tendinite", ("tendinite achillea", "tendinite rotulea"), 0.15, 0.4)],
+    ("sforzo", "gravissima"): [("rottura", ("rottura del crociato",), 0.5, 0.5),
+                               ("rottura", ("rottura del tendine d'Achille",), 0.3, 0.6),
+                               ("frattura", ("frattura da stress al piede", "frattura da stress alla tibia"), 0.2, 0.4)],
+}
+RECIDIVA = 0.3                # LEG106: rischio in più degli infortuni senza contatto dopo una lesione muscolare
+STESSO_MUSCOLO = 0.6          # probabilità che una nuova lesione muscolare sia nello stesso muscolo
+CONTUSIONE_RICADUTA = 0.5     # dopo una contusione il rischio in più della ricaduta si dimezza
+# Intensità degli allenamenti (LEG107): pratica della settimana in rosa (intesa, familiarità, tendenze), piani
+# individuali, recupero della condizione, infortuni in allenamento.
+# Recupero: con RECUPERO 0,6 la condizione prima della partita sta circa 2 punti sopra (leggera) o sotto (intensa).
+INTENSITA = {"leggera": {"pratica": 0.5, "piani": 0.9, "recupero": 1.10, "allenamento": 0.85},
+             "normale": {"pratica": 1.0, "piani": 1.0, "recupero": 1.0, "allenamento": 1.0},
+             "intensa": {"pratica": 1.5, "piani": 1.1, "recupero": 0.92, "allenamento": 1.2}}
+# Ritmo partita (LEG108): sale giocando, scende senza giocare; sotto RITMO_SOGLIA toglie fino a RITMO_EFFETTO punti.
+RITMO_SALITA = 0.35           # quota di ciò che manca a 100 guadagnata con 90 minuti in una settimana
+RITMO_CALO = 6.0              # punti persi in una settimana senza giocare
+RITMO_SOGLIA = 80.0
+RITMO_EFFETTO = 1.5
+RITMO_ESTATE = 70.0
+RITMO_MINIMO = 20.0           # senza giocare non scende sotto: l'allenamento tiene un po' di prontezza
+DETTAGLI_SALUTE = True        # False: prove senza LEG105-LEG108 (durate uniformi, niente ricadute per tipo,
+                              # intensità normale per tutti, niente ritmo, rientro con la condizione a RIENTRO)
+FORZA_INTENSITA = None        # prove: funzione(Squadra) -> intensità imposta al club
 
 
 @dataclass
@@ -1486,6 +1539,53 @@ class Salute:
     stima: tuple = ()         # intervallo di giornate visto dal club (LEG54)
     segno: float = 0.0        # punti permanenti persi (gravissimi), da togliere a fine stagione
     fattore_ricaduta: float = RICADUTA[1]   # rischio nelle giornate dopo il rientro, secondo la diagnosi (LEG85)
+    tipo: str = ""            # tipo dell'ultimo infortunio (LEG105)
+    descrizione: str = ""     # tipo e sede a parole, per esempio "lesione muscolare al polpaccio"
+    muscolo: str = ""         # muscolo dell'ultima lesione muscolare della stagione (LEG106)
+    recidiva: float = 1.0     # rischio degli infortuni senza contatto dopo una lesione muscolare (LEG106)
+    ricaduta_muscolare: bool = False   # l'ultimo infortunio è una lesione nello stesso muscolo
+    ritmo: float = RITMO_ESTATE        # ritmo partita (LEG108)
+
+    def __setstate__(self, stato):   # salvataggi di prima della LEG105
+        self.__dict__.update({"tipo": "", "descrizione": "", "muscolo": "", "recidiva": 1.0,
+                              "ricaduta_muscolare": False, "ritmo": 85.0, **stato})
+
+
+def malus_ritmo(stato):
+    """Punti persi in partita per il ritmo partita (LEG108)."""
+    if not DETTAGLI_SALUTE:
+        return 0.0
+    return RITMO_EFFETTO * max(0.0, RITMO_SOGLIA - stato.ritmo) / RITMO_SOGLIA
+
+
+def intensita(sq, coppa=False):
+    """Effetti dell'intensità degli allenamenti del club (LEG107); nelle settimane con due partite lo staff
+    alleggerisce da solo."""
+    k = sq.get("intensita", "normale") if DETTAGLI_SALUTE else "normale"
+    if coppa and k == "intensa":
+        k = "normale"
+    return INTENSITA.get(k, INTENSITA["normale"])
+
+
+def intensita_automatica(sq, salute=None, intesa=None):
+    """LEG107: l'intensità che sceglie il tecnico di un club del computer: profilo del tecnico (pressing e
+    preparazione fisica), squadra da costruire (intesa bassa) o rosa anziana e stanca."""
+    a = sq["allenatore"]
+    rosa = sorted(sq["rosa"], key=lambda x: -(x[0].livello + x[1]))[:11]
+    ids = [s.id for s, _ in rosa]
+    eta = sq.get("eta", {})
+    # profilo centrato sulle medie dei tecnici del catalogo (pressing 62 ± 16, preparazione fisica 71 ± 9)
+    punti = 0.5 * (a.fil["pressing"] - 62) / 16 + 0.5 * (a.comp["prep_fisica"] - 71) / 9
+    punti -= (statistics.fmean(eta.get(i, 27) for i in ids) - 28.5) / 2.5   # 28,5: età media degli undici
+    if intesa is not None and len(ids) > 1:
+        coppie = [intesa.coppia(x, y) for k, x in enumerate(ids) for y in ids[k + 1:]]
+        punti += max(-0.5, min(0.5, (60 - statistics.fmean(coppie)) / 30))
+    if salute is not None:
+        punti -= max(0.0, 95 - statistics.fmean(salute[i].condizione for i in ids if i in salute)) / 4
+    return "intensa" if punti > INTENSITA_SOGLIA else "leggera" if punti < -INTENSITA_SOGLIA else "normale"
+
+
+INTENSITA_SOGLIA = 0.6
 
 
 def suscettibilita(id_):
@@ -1517,37 +1617,58 @@ def preparazione(allenatore, staff=None):
     return PESO_MIGLIORE * alto + (1 - PESO_MIGLIORE) * basso
 
 
-def recupera(stato, scheda, allenatore, eta, meta=False, prep=None):
+def recupera(stato, scheda, allenatore, eta, meta=False, prep=None, carico=1.0):
     """Una settimana: risale una quota di ciò che manca a 100 (CAL036, ALL018, età). meta: mezza settimana, nelle
     settimane con la coppa (LEG60): due metà valgono una settimana. prep: preparazione combinata con lo staff
-    (preparazione); None = quella del tecnico."""
+    (preparazione); None = quella del tecnico. carico: secondo l'intensità degli allenamenti (LEG107)."""
     prep = allenatore.comp["prep_fisica"] if prep is None else prep
     r = min(1.0, RECUPERO * (0.7 + 0.6 * scheda.cap.get("CAL036", 50) / 100)
-            * (0.85 + 0.3 * prep / 100) * max(0.5, 1 - 0.04 * max(0, eta - 30)))
+            * (0.85 + 0.3 * prep / 100) * max(0.5, 1 - 0.04 * max(0, eta - 30)) * carico)
     if meta:
         r = 1 - math.sqrt(1 - r)
     stato.condizione += r * (100 - stato.condizione)
 
 
-def nuovo_infortunio(stato, eta, rnd, staff=None):
+def nuovo_infortunio(stato, eta, rnd, staff=None, causa="sforzo"):
     """Gravità, durata e stima del club (LEG54); segno permanente per i gravissimi (LEG56).
     staff: quello del club (LEG85): la riabilitazione accorcia o allunga medi, gravi e gravissimi, la diagnosi
-    restringe la stima e abbassa il rischio di ricaduta. None = come un medico da 50."""
+    restringe la stima e abbassa il rischio di ricaduta. None = come un medico da 50.
+    causa: "contatto", oppure senza contatto ("sforzo", "allenamento"): sceglie tipo e sede (LEG105), che decidono
+    dove cade la durata nell'intervallo della classe, e le ricadute (LEG106)."""
     x, cumulata = rnd.random(), 0.0
     for nome, quota, minimo, massimo, ampiezza in GRAVITA:
         cumulata += quota
         if x < cumulata:
             break
-    durata = rnd.randint(minimo, massimo)
+    tipi = TIPI[("contatto" if causa == "contatto" else "sforzo", nome)]
+    x, cumulata = rnd.random() * sum(t[2] for t in tipi), 0.0
+    for tipo, descrizioni, peso, posizione in tipi:
+        cumulata += peso
+        if x < cumulata:
+            break
+    stato.ricaduta_muscolare = False
+    if tipo == "muscolare" and stato.muscolo and rnd.random() < STESSO_MUSCOLO:   # LEG106: stesso muscolo
+        descrizione = f"lesione muscolare {_AL[stato.muscolo]}"
+        stato.ricaduta_muscolare = True
+    else:
+        descrizione = rnd.choice(descrizioni)
+    stato.tipo, stato.descrizione = tipo, descrizione
+    # posizione = mediana della durata nell'intervallo; 0,5 = uniforme come prima della LEG105
+    k = math.log(posizione) / math.log(0.5) if DETTAGLI_SALUTE else 1.0
+    durata = min(massimo, minimo + int(rnd.random() ** k * (massimo - minimo + 1)))
     riab = (staff or {}).get("riab")
     diag = (staff or {}).get("diag")
     if riab is not None and nome != "lieve":
         durata = max(1, round(durata * (1 + RIABILITAZIONE * (CENTRO_STAFF - riab) / 100)))
+    f_diag = 1 + DIAGNOSI_RICADUTA * (CENTRO_STAFF - diag) / 100 if diag is not None else 1.0
     if diag is not None:
         ampiezza = round(ampiezza * (1 + DIAGNOSI_STIMA * (CENTRO_STAFF - diag) / 100))
-        stato.fattore_ricaduta = 1 + (RICADUTA[1] - 1) * (1 + DIAGNOSI_RICADUTA * (CENTRO_STAFF - diag) / 100)
-    else:
-        stato.fattore_ricaduta = RICADUTA[1]
+    stato.fattore_ricaduta = 1 + (RICADUTA[1] - 1) * f_diag * (CONTUSIONE_RICADUTA if tipo == "contusione" else 1.0)
+    if not DETTAGLI_SALUTE:   # prove senza LEG105-LEG108: ricadute come prima
+        stato.fattore_ricaduta = 1 + (RICADUTA[1] - 1) * f_diag
+    elif tipo == "muscolare":   # LEG106: rischio più alto fino a fine stagione, meno con una buona diagnosi
+        stato.muscolo = next(m for m in MUSCOLI if _AL[m] in descrizione)
+        stato.recidiva = 1 + RECIDIVA * f_diag
     basso = max(1, durata - rnd.randint(0, ampiezza))
     stato.fuori, stato.gravita, stato.stima = max(stato.fuori, durata), nome, (basso, basso + ampiezza)
     if nome == "gravissima":
@@ -1560,6 +1681,7 @@ def pausa_estiva(salute):
     for stato in salute.values():
         stato.fuori = max(0, stato.fuori - PAUSA_ESTIVA)
         stato.condizione, stato.ricaduta = 100.0, 0
+        stato.ritmo, stato.recidiva, stato.muscolo = RITMO_ESTATE, 1.0, ""   # LEG106, LEG108
 
 
 # ------------------------------------------------------------------ campionato
@@ -1683,6 +1805,7 @@ class Campionato:
         self.partite = []
         self.cache = {}
         self.titolari_prima = {}         # i -> [(id, posto)] dei titolari dell'ultima partita (LEG102)
+        self.minuti_settimana = {}       # id -> minuti giocati nella settimana, per il ritmo partita (LEG108)
         self.giornate = list(calendario(n, rnd))
         self.numero_giornata = 0         # giornate già giocate
         self.ultima = []                 # partite dell'ultima giornata: {casa, ospite, gol, marcatori}
@@ -1713,6 +1836,7 @@ class Campionato:
         stato.setdefault("coppa", None)
         stato.setdefault("ultima_coppa", None)
         stato.setdefault("titolari_prima", {})   # LEG102
+        stato.setdefault("minuti_settimana", {})   # LEG108
         stato.setdefault("segui", set())
         stato.setdefault("dettagli", {})
         stato.setdefault("dettagli_settimana", {})
@@ -1766,6 +1890,8 @@ class Campionato:
         if not nuove:
             return
         for i, sq in nuove.items():
+            if sq.get("intensita_auto"):   # LEG107: l'intensità già scelta dal tecnico resta
+                sq = {k: v for k, v in sq.items() if k != "intensita"}
             self.squadre[i].update(sq)
             for chiave in [k for k in self.cache if k[0] == i]:
                 del self.cache[chiave]
@@ -1784,11 +1910,14 @@ class Campionato:
         riposo, in_gara = None, {}
         if salute is not None:
             rot = 0.5 + sq["allenatore"].rotazione / 100
-            riposo = {g.id: round((soglia_riposo - salute[g.id].condizione) * RIPOSO[1] * rot)
+            # svantaggio nella scelta: condizione bassa (rotazione, LEG55) e ritmo partita basso (LEG108)
+            riposo = {g.id: max(0, round((soglia_riposo - salute[g.id].condizione) * RIPOSO[1] * rot))
+                      + round(2 * malus_ritmo(salute[g.id])) / 2
                       for g, _ in sq["rosa"] if g.id not in assenti}
-            riposo = {k: v for k, v in riposo.items() if v >= 1} or None
+            riposo = {k: v for k, v in riposo.items() if v > 0} or None
             eta = sq.get("eta", {})
-            in_gara = {g.id: (PARTENZA * (100 - salute[g.id].condizione), rischio(salute[g.id], g.id, eta.get(g.id, 27)))
+            in_gara = {g.id: (PARTENZA * (100 - salute[g.id].condizione), rischio(salute[g.id], g.id, eta.get(g.id, 27)),
+                              malus_ritmo(salute[g.id]), salute[g.id].recidiva)
                        for g, _ in sq["rosa"]}
         chiave = (i, assenti, frozenset(riposo.items()) if riposo else None)
         if chiave not in self.cache:
@@ -1843,11 +1972,13 @@ class Campionato:
                 sq = self.squadre[squadra_del_giocatore[gid]]
                 pressing = sq["allenatore"].fil["pressing"]
                 salute[gid].condizione -= CONDIZIONE_PARTITA * st["minuti"] / 90 * (0.85 + 0.3 * pressing / 100)
+                self.minuti_settimana[gid] = self.minuti_settimana.get(gid, 0) + st["minuti"]   # LEG108
                 if st["infortunio"]:
                     eta = sq.get("eta", {}).get(gid, 27)
                     self.infortuni.append((gid, squadra_del_giocatore[gid],
-                                           *nuovo_infortunio(salute[gid], eta, rnd, sq.get("staff")),
-                                           st["infortunio"], numero_giornata))
+                                           *nuovo_infortunio(salute[gid], eta, rnd, sq.get("staff"), st["infortunio"]),
+                                           st["infortunio"], numero_giornata, salute[gid].descrizione,
+                                           salute[gid].ricaduta_muscolare))
             n = sanziona(gid, st, gialli, squalificati, soglia, rnd)
             if n:
                 self.sanzioni["squalifiche"] += 1
@@ -1863,6 +1994,10 @@ class Campionato:
         numero_giornata, giornata = self.numero_giornata, self.giornate[self.numero_giornata]
         formazioni, in_gara, infortunati = {}, {}, set()
         intesa = self.intesa
+        if numero_giornata in (0, len(self.giornate) // 2):   # LEG107: i club del computer scelgono l'intensità
+            for sq in squadre:
+                if sq.get("intensita_auto"):
+                    sq["intensita"] = intensita_automatica(sq, salute, intesa)
         if intesa is not None:
             intesa.allinea_tecnici(squadre)   # un tecnico nuovo: la familiarità riparte (LEG71)
             self.cache.clear()                # tendenze e intesa cambiano ogni settimana (LEG101, LEG102)
@@ -1928,38 +2063,48 @@ class Campionato:
         if settimana_di_coppa:  # LEG60: turno in settimana, il recupero si divide in due metà
             if salute is not None:
                 for sq in squadre:
+                    carico = intensita(sq, coppa=True)["recupero"]
                     for s, _ in sq["rosa"]:
                         recupera(salute[s.id], s, sq["allenatore"], sq.get("eta", {}).get(s.id, 27), meta=True,
-                                 prep=preparazione(sq["allenatore"], sq.get("staff")))
+                                 prep=preparazione(sq["allenatore"], sq.get("staff")), carico=carico)
             self.turno_coppa(numero_giornata)
         if salute is not None:  # la settimana: recupero, rientri, ricadute, allenamento
+            minuti = self.minuti_settimana
             for i, sq in enumerate(squadre):
                 allenatore, eta = sq["allenatore"], sq.get("eta", {})
                 prep = preparazione(allenatore, sq.get("staff"))
                 fattore_contatto = senza_contatto(prep, sq.get("staff"))
+                carico = intensita(sq, coppa=settimana_di_coppa)   # LEG107
                 for s, _ in sq["rosa"]:
                     stato = salute[s.id]
                     e_ = eta.get(s.id, 27)
-                    recupera(stato, s, allenatore, e_, meta=settimana_di_coppa, prep=prep)
+                    recupera(stato, s, allenatore, e_, meta=settimana_di_coppa, prep=prep, carico=carico["recupero"])
+                    m = min(1.0, minuti.get(s.id, 0) / 90)   # LEG108: ritmo partita
+                    stato.ritmo = min(100.0, stato.ritmo + (100 - stato.ritmo) * RITMO_SALITA * m
+                                      - min(RITMO_CALO * (1 - m), max(0.0, stato.ritmo - RITMO_MINIMO)))
                     if stato.ricaduta > 0:
                         stato.ricaduta -= 1
                     if s.id in infortunati:
                         stato.fuori -= 1
-                        if stato.fuori <= 0:
+                        if stato.fuori <= 0:   # il rientro si sente con il ritmo perso (LEG108), non più con RIENTRO
                             stato.fuori = 0
                             stato.ricaduta = RICADUTA[0]
-                            if stato.gravita in ("grave", "gravissima"):
+                            if not DETTAGLI_SALUTE and stato.gravita in ("grave", "gravissima"):
                                 stato.condizione = min(stato.condizione, RIENTRO)
-                    elif stato.fuori == 0 and rnd.random() < INFORTUNIO_SETTIMANA * rischio(stato, s.id, e_) * fattore_contatto:
-                        self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd, sq.get("staff")), "allenamento",
-                                               numero_giornata))
+                    elif stato.fuori == 0 and rnd.random() < (INFORTUNIO_SETTIMANA * rischio(stato, s.id, e_) * fattore_contatto
+                                                             * carico["allenamento"] * stato.recidiva):
+                        self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd, sq.get("staff"), "allenamento"),
+                                               "allenamento", numero_giornata, stato.descrizione,
+                                               stato.ricaduta_muscolare))
+            self.minuti_settimana = {}
         if intesa is not None:   # la settimana: intesa e familiarità crescono con la pratica condivisa (LEG69)
-            intesa.settimana(squadre, lambda p, c, a: richieste_tendenze(p, c, a, dati))
+            intesa.settimana(squadre, lambda p, c, a: richieste_tendenze(p, c, a, dati),
+                             [intensita(sq, coppa=settimana_di_coppa)["pratica"] for sq in squadre])   # LEG107
         for sq in squadre:   # la settimana: piani individuali di allenamento (LEG88)
             piani = sq.get("piani")
             if not piani:
                 continue
-            peso = allenamento.insegnamento(sq["allenatore"])
+            peso = allenamento.insegnamento(sq["allenatore"]) * intensita(sq, coppa=settimana_di_coppa)["piani"]
             in_rosa = {s.id for s, _ in sq["rosa"]}
             for gid, k in piani.items():
                 if gid in in_rosa and (salute is None or salute[gid].fuori == 0):
@@ -2020,6 +2165,7 @@ class Campionato:
                 "vinte": self.vinte, "pari": self.pari, "perse": self.perse,
                 "giocatori": self.giocatori, "partite": self.partite, "giornate": 2 * (self.n - 1),
                 "infortuni": self.infortuni, "indisponibili": self.indisponibili / (self.n * len(self.giornate)), "emergenze": getattr(self, "emergenze", 0),
+                "intensita": [sq.get("intensita", "normale") for sq in self.squadre],
                 "coppa": coppa, "sanzioni": dict(self.sanzioni), "allenamento": dict(self.allenamento),
                 "allenatori": [sq["allenatore"] for sq in self.squadre],
                 "staff": [sq.get("staff") for sq in self.squadre]}
@@ -2108,7 +2254,10 @@ def rosa_per_motore(s, dati):
     """Rosa con lo scarto tra valore attuale e valore al picco del catalogo, giovani, età e piani."""
     return {"rosa": [(scheda_di(g, dati), g.valore - dati.schede[g.id].livello) for g in s.rosa],
             "giovani": frozenset(g.id for g in s.rosa if g.eta <= ETA_GIOVANI), "eta": {g.id: g.eta for g in s.rosa},
-            "piani": allenamento.per_motore(s)}
+            "piani": allenamento.per_motore(s),
+            # LEG107: l'intensità scelta dall'utente; None = la sceglie il tecnico (club del computer)
+            "intensita": (FORZA_INTENSITA(s) if FORZA_INTENSITA else getattr(s, "intensita", None)) or "normale",
+            "intensita_auto": not FORZA_INTENSITA and getattr(s, "intensita", None) is None}
 
 
 def squadra_per_motore(s, dati, rnd):
