@@ -244,7 +244,7 @@ function vistaUfficio(v) {
   v.innerHTML = (viste[f] || (() => `<p>Fase ${esc(f)}</p>`))();
   if (["draft_iniziale", "draft", "svincolati", "completamento"].includes(f)) caricaElenco();
   if (f === "stagione") ultimaGiornata().catch((e) => avviso(e.message));
-  if (f === "scambi") caricaScambio().catch((e) => avviso(e.message));
+  if (f === "scambi" || (f === "meta_stagione" && stato.scambi)) caricaScambio().catch((e) => avviso(e.message));
 }
 
 function voceTecnico(t, extra = "") {
@@ -523,9 +523,11 @@ function ufficioMeta() {
   return `<div class="carta evidenza"><h2>Fine del girone d'andata</h2>
       <div class="cifre"><div class="cifra"><b>${stato.posizione}°</b><span>posizione</span></div>
         <div class="cifra"><b>${stato.obiettivo[0]}–${stato.obiettivo[1]}</b><span>obiettivo</span></div></div>
-      <p>Puoi cambiare tecnico adesso, una sola volta in questa stagione. Il mandato resta lo stesso.</p>
+      <p>Puoi cambiare tecnico adesso, una sola volta in questa stagione. Il mandato resta lo stesso.
+        ${stato.scambi ? "È aperta anche la finestra di scambi di metà stagione: si chiude quando riparte il campionato." : ""}</p>
       <div class="bottoni"><button class="bottone" data-azione="continua-meta">Continua con ${esc(stato.tecnico ? stato.tecnico.nome : "il traghettatore")}</button></div></div>
-    <h3>Oppure scegli un tecnico libero</h3>${elencoTecnici(stato.tecnici)}`;
+    ${stato.scambi ? `<h2>Scambi di metà stagione</h2>${bloccoScambi()}` : ""}
+    <h3>Tecnici liberi</h3>${elencoTecnici(stato.tecnici)}`;
 }
 
 function riepilogo(r) {
@@ -586,28 +588,63 @@ function ufficioRinnovi() {
     <p class="tenue piccolo">Puoi anche tagliare un giocatore dalla scheda Rosa: metà dello stipendio resta nel monte per la stagione.</p>`;
 }
 
-// ------------------------------------------------------------ scambi (LEG78-LEG82)
+// ------------------------------------------------------------ scambi (LEG78-LEG82, LEG91-LEG95)
 let scambio = { club: null, dai: [], ricevi: [] };
+let idScelte = new Set();   // id delle scelte del draft nel compositore
 function ufficioScambi() {
+  return `<div class="carta evidenza"><h2>Finestra degli scambi</h2>
+      <p class="tenue piccolo">Non si scambia chi ha firmato quest'estate: si potrà a metà stagione.</p></div>
+    ${bloccoScambi()}
+    <div class="bottoni"><button class="bottone" data-azione="chiudi-scambi">Chiudi la finestra e vai agli svincolati</button></div>`;
+}
+
+function bloccoScambi() {
   const sc = stato.scambi;
   const altri = stato.club_tutti.filter((k) => k.n !== stato.utente);
-  return `<div class="carta evidenza"><h2>Finestra degli scambi</h2>
-      <p class="tenue piccolo">Scambia giocatori sotto contratto con un altro club, da 1 a ${sc.massimo} per parte: il contratto passa com'è.
-      Dopo lo scambio ogni club deve stare nel tetto ingaggi (o almeno non salire). Non si scambia chi ha firmato quest'estate.
-      Il club risponde secondo le sue stime: accetta se ci guadagna e se non rafforza te più di sé. Al massimo 3 proposte per club,
-      e dopo un rifiuto chiede di più.</p>
+  return `${sc.contro.length ? `<h3>Controproposte</h3>${sc.contro.map((p) => cartaProposta(p,
+      `<button class="bottone" data-azione="accetta-contro" data-n="${p.club}">Accetta</button>
+       <button class="bottone secondario" data-azione="rifiuta-contro" data-n="${p.club}">Lascia stare</button>`,
+      `${esc(p.nome)} rifiuta la tua proposta ma farebbe così`)).join("")}` : ""}
+    ${sc.ricevute.length ? `<h3>Proposte ricevute</h3>${sc.ricevute.map((p) => cartaProposta(p,
+      `<button class="bottone" data-azione="accetta-proposta" data-indice="${p.indice}">Accetta</button>
+       <button class="bottone secondario" data-azione="rifiuta-proposta" data-indice="${p.indice}">Rifiuta</button>`,
+      `Proposta di ${esc(p.nome)}`)).join("")}` : ""}
+    <div class="carta"><h3 style="margin-top:0">Proponi uno scambio</h3>
+      <p class="tenue piccolo">Giocatori sotto contratto, da 1 a ${sc.massimo} per parte, e fino a ${sc.massimo_scelte} scelte del prossimo draft;
+      ogni parte dà almeno qualcosa. Il contratto passa com'è e dopo lo scambio ogni club deve stare nel tetto ingaggi (o almeno non salire).
+      Il club risponde secondo le sue stime: accetta se ci guadagna e se non rafforza te più di sé. Al massimo ${sc.proposte} proposte per club;
+      dopo un rifiuto chiede di più, e se può ti fa una controproposta. Una scelta vale come il giocatore che porterà, e conta di più per chi guarda lontano.</p>
       <div class="riga-form"><label>Club</label><select id="sc-club"><option value="">Scegli un club</option>
         ${altri.map((k) => `<option value="${k.n}" ${scambio.club === k.n ? "selected" : ""} ${sc.rimaste[k.n] > 0 ? "" : "disabled"}>${esc(k.nome)} · ${sc.rimaste[k.n]} proposte</option>`).join("")}</select></div></div>
     <div id="scambio"></div>
     ${sc.esiti.length ? `<h3>Le tue proposte</h3><div class="carta">${sc.esiti.map((e) => `<div class="piccolo"><b>${esc(e.club)}</b>: ${esc(e.testo)} —
       <span class="${e.accettato ? "t-verde" : "t-rossa"}">${e.accettato ? "accettato" : "rifiutato"}</span>. <span class="tenue">${esc(e.motivo)}</span></div>`).join("")}</div>` : ""}
-    <div class="bottoni"><button class="bottone" data-azione="chiudi-scambi">Chiudi la finestra e vai agli svincolati</button></div>`;
+    ${sc.computer.length ? `<h3>Scambi tra gli altri club</h3><div class="carta">${sc.computer.map((x) => `<div class="piccolo">${esc(x)}</div>`).join("")}</div>` : ""}`;
+}
+
+function voceScelta(x, lato = null) {
+  const scelto = lato && scambio[lato].includes(x.id);
+  const corpo = `<span class="pos">${x.giro}°</span>
+    <div class="corpo"><div class="nome">${scelto ? "✓ " : ""}Scelta del ${x.giro}° giro <span class="etichetta">draft</span></div>
+      <div class="dett">di ${esc(x.di)}${x.previsto ? ` · prevista intorno alla n. ${x.previsto}` : ""}</div></div>`;
+  return lato ? `<button class="voce ${scelto ? "scelta" : ""}" data-azione="scambio-tocca" data-lato="${lato}" data-id="${esc(x.id)}">${corpo}</button>`
+    : `<div class="voce">${corpo}</div>`;
+}
+
+function cartaProposta(p, bottoni, titolo) {
+  const voce = (x) => (x.scelta ? voceScelta(x) : voceGiocatore(x));
+  return `<div class="carta"><h3 style="margin-top:0">${titolo}</h3>
+    <div class="piccolo">Il tuo undici secondo le tue stime: ${num(p.undici[0], 1)} → <b>${num(p.undici[1], 1)}</b></div>
+    <div class="tenue piccolo" style="margin:8px 0 4px">Cedi</div><div class="lista">${p.dai.map(voce).join("")}</div>
+    <div class="tenue piccolo" style="margin:8px 0 4px">Ricevi</div><div class="lista">${p.ricevi.map(voce).join("")}</div>
+    <div class="bottoni">${bottoni}</div></div>`;
 }
 
 function voceScambio(g, lato) {
   const scelto = scambio[lato].includes(g.id);
+  const estate = stato.fase === "scambi";
   return `<button class="voce ${scelto ? "scelta" : ""}" data-azione="scambio-tocca" data-lato="${lato}" data-id="${esc(g.id)}" ${g.bloc || !(g.anni > 0) ? "disabled" : ""}>${posB(g.pos)}
-    <div class="corpo"><div class="nome">${scelto ? "✓ " : ""}${esc(g.nome)} ${fasciaB(g.fascia)}${g.bloc ? '<span class="etichetta">firmato quest\'estate</span>' : ""}</div>
+    <div class="corpo"><div class="nome">${scelto ? "✓ " : ""}${esc(g.nome)} ${fasciaB(g.fascia)}${g.bloc ? `<span class="etichetta">${estate ? "firmato quest'estate" : "appena arrivato"}</span>` : ""}${g.inf ? `<span class="etichetta rossa">infortunio: ${g.inf[1] === g.inf[2] ? g.inf[1] : g.inf[1] + "–" + g.inf[2]} giornate</span>` : ""}</div>
       <div class="dett">${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${g.anni}</div></div>
     <div class="valore">${g.min}–${g.max}<small>stima</small></div></button>`;
 }
@@ -622,7 +659,9 @@ async function caricaScambio() {
   box.innerHTML = `<div class="vuoto">Carico le rose…</div>`;
   const [mia, loro, a] = await Promise.all([chiama("rosa"), chiama("rosa", { club: scambio.club }),
     chiama("anteprima_scambio", { club: scambio.club, dai: scambio.dai, ricevi: scambio.ricevi })]);
+  idScelte = new Set([...a.scelte_tue, ...a.scelte_loro].map((x) => x.id));
   const scelti = scambio.dai.length + scambio.ricevi.length;
+  const conta = (lato) => `${scambio[lato].filter((i) => !idScelte.has(i)).length}/${stato.scambi.massimo}`;
   const freccia = (x) => `${num(x[0])} → <b>${num(x[1])}</b>`;
   const fuori = (x) => a.tetto != null && x[1] > a.tetto + 1e-9 && x[1] > x[0] + 1e-9;
   box.innerHTML = `<div class="carta"><h3 style="margin-top:0">Scambio con ${esc(a.nome)}</h3>
@@ -632,8 +671,8 @@ async function caricaScambio() {
       ${a.ostacoli.length ? `<p class="t-rossa piccolo">${a.ostacoli.map(esc).join("; ")}</p>` : ""}
       <div class="bottoni"><button class="bottone" data-azione="proponi-scambio" ${scambio.dai.length && scambio.ricevi.length && !a.ostacoli.length && a.rimaste > 0 ? "" : "disabled"}>Proponi (${a.rimaste} rimaste)</button>
         ${scelti ? `<button class="bottone secondario" data-azione="scambio-azzera">Azzera</button>` : ""}</div></div>
-    <h3>Cedi (${scambio.dai.length}/${stato.scambi.massimo})</h3><div class="lista">${aPezzi(mia.giocatori.map((g) => voceScambio(g, "dai")), 30)}</div>
-    <h3>Ricevi da ${esc(a.nome)} (${scambio.ricevi.length}/${stato.scambi.massimo})</h3><div class="lista">${aPezzi(loro.giocatori.map((g) => voceScambio(g, "ricevi")), 30)}</div>`;
+    <h3>Cedi (${conta("dai")})</h3><div class="lista">${a.scelte_tue.map((x) => voceScelta(x, "dai")).join("")}${aPezzi(mia.giocatori.map((g) => voceScambio(g, "dai")), 30)}</div>
+    <h3>Ricevi da ${esc(a.nome)} (${conta("ricevi")})</h3><div class="lista">${a.scelte_loro.map((x) => voceScelta(x, "ricevi")).join("")}${aPezzi(loro.giocatori.map((g) => voceScambio(g, "ricevi")), 30)}</div>`;
 }
 
 function ufficioSvincolati() {
@@ -700,7 +739,7 @@ async function vistaRosa(v) {
   v.innerHTML = `<div class="carta ${mia ? "evidenza" : ""}" style="display:flex;gap:12px;align-items:center">${stemma(r.colori, r.nome)}
       <div style="flex:1"><h2 style="margin:0">${esc(r.nome)}</h2><div class="tenue piccolo">${r.giocatori.length} giocatori · monte ${num(r.monte)}${r.tetto == null ? " · nessun tetto" : ` su un tetto di ${num(r.tetto)}`}</div></div>
       ${mia ? "" : `<button class="bottone secondario piccolo" data-azione="mia-rosa">La mia</button>`}</div>
-    ${!mia && stato.fase === "scambi" ? `<div class="bottoni"><button class="bottone" data-azione="scambio-club" data-n="${r.numero}">Proponi uno scambio</button></div>` : ""}
+    ${!mia && stato.scambi && ["scambi", "meta_stagione"].includes(stato.fase) ? `<div class="bottoni"><button class="bottone" data-azione="scambio-club" data-n="${r.numero}">Proponi uno scambio</button></div>` : ""}
     ${r.tecnico ? `<h3>Tecnico</h3>${voceTecnico(r.tecnico)}` : ""}
     ${cartaStaff(r.staff)}
     ${form ? `<h3>Formazione probabile · ${esc(form.modulo)}</h3><div class="carta campo">
@@ -965,9 +1004,12 @@ async function eseguiAzione(nome, el) {
     case "scambio-tocca": {
       const lista = scambio[el.dataset.lato];
       const i = lista.indexOf(id);
+      const scelta = idScelte.has(id);
+      const stessi = lista.filter((x) => idScelte.has(x) === scelta).length;
+      const massimo = scelta ? stato.scambi.massimo_scelte : stato.scambi.massimo;
       if (i >= 0) lista.splice(i, 1);
-      else if (lista.length < stato.scambi.massimo) lista.push(id);
-      else return avviso(`Al massimo ${stato.scambi.massimo} giocatori per parte`);
+      else if (stessi < massimo) lista.push(id);
+      else return avviso(scelta ? `Al massimo ${massimo} scelte per parte` : `Al massimo ${massimo} giocatori per parte`);
       const y = window.scrollY;
       await caricaScambio().catch((e) => avviso(e.message));
       return window.scrollTo(0, y);
@@ -982,8 +1024,16 @@ async function eseguiAzione(nome, el) {
       if (r.accettato) scambio = { ...scambio, dai: [], ricevi: [] };   // i giocatori hanno cambiato club
       stato = s;
       disegna();
-      return avviso(r.accettato ? "Scambio fatto: i giocatori sono già nelle nuove rose." : `Rifiutato: ${r.motivo}`, r.accettato);
+      if (r.controproposta) window.scrollTo(0, 0);
+      return avviso(r.accettato ? "Scambio fatto: i giocatori sono già nelle nuove rose."
+        : `Rifiutato: ${r.motivo}${r.controproposta ? " Il club ti fa una controproposta." : ""}`, r.accettato);
     }
+    case "accetta-contro": scambio = { ...scambio, dai: [], ricevi: [] };
+      return azione("accetta_controproposta", { club: Number(el.dataset.n) }, null).then((s) => s && avviso("Scambio fatto: i giocatori sono già nelle nuove rose.", true));
+    case "rifiuta-contro": return azione("rifiuta_controproposta", { club: Number(el.dataset.n) }, null);
+    case "accetta-proposta": scambio = { ...scambio, dai: [], ricevi: [] };
+      return azione("accetta_proposta", { indice: Number(el.dataset.indice) }, null).then((s) => s && avviso("Scambio fatto: i giocatori sono già nelle nuove rose.", true));
+    case "rifiuta-proposta": return azione("rifiuta_proposta", { indice: Number(el.dataset.indice) }, null);
     case "chiudi-scambi": return azione("chiudi_scambi", {}, "Si apre il mercato degli svincolati…");
     case "chiudi-mercato": return azione("chiudi_mercato", {}, "Gli svincolati scelgono…");
     case "firma-minimo": return azione("firma_minimo", { id }, null);

@@ -1738,6 +1738,23 @@ class Campionato:
         for chiave in [k for k in self.cache if k[0] == i]:
             del self.cache[chiave]
 
+    def aggiorna_rose(self, nuove):
+        """Scambi di metà stagione (LEG93): nuove = {i: rosa_per_motore della squadra i}. Cambiano rosa, giovani,
+        età e piani; tecnico e staff restano. L'intesa si riallinea: chi arriva parte da zero o dalla memoria
+        (LEG72); le statistiche della stagione seguono il giocatore nel club nuovo."""
+        if not nuove:
+            return
+        for i, sq in nuove.items():
+            self.squadre[i].update(sq)
+            for chiave in [k for k in self.cache if k[0] == i]:
+                del self.cache[chiave]
+            for g, _ in sq["rosa"]:
+                self.squadra_del_giocatore[g.id] = i
+                if g.id in self.giocatori:
+                    self.giocatori[g.id]["squadra"] = i
+        if self.intesa is not None:
+            self.intesa.allinea(self.squadre)
+
     def schiera(self, i, squalificati, soglia_riposo):
         """Formazione della squadra i senza squalificati e infortunati; riposo secondo condizione e rotazione."""
         sq, salute = self.squadre[i], self.salute
@@ -1968,7 +1985,7 @@ class Campionato:
 
 
 def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None, coppa=None,
-                     squalifiche=None, intesa=None):
+                     squalifiche=None, intesa=None, rose_meta=None):
     """squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Restituisce classifica (indici), punti,
     statistiche per giocatore (con l'indice della sua squadra), partite, coppa e squalifiche.
 
@@ -1977,12 +1994,16 @@ def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, sa
 
     salute: {id: Salute}, aggiornato sul posto (si conserva tra le stagioni); None = senza condizione e infortuni.
     coppa: ordine della stagione prima ([] = sorteggio), None = senza coppa. squalifiche: quelle della carriera
-    (vedi Campionato). intesa: intesa.StatoIntesa della carriera, aggiornata sul posto; None = senza."""
+    (vedi Campionato). intesa: intesa.StatoIntesa della carriera, aggiornata sul posto; None = senza.
+    rose_meta(classifica): dopo il girone d'andata, scambi di metà stagione (LEG93); restituisce {indice: rosa
+    nuova come da rosa_per_motore} per i club che hanno cambiato rosa."""
     c = Campionato(squadre, dati, rnd, raccogli_partite, salute, coppa, squalifiche, intesa)
     while not c.finito:
         if a_meta is not None and c.a_meta:
             for i, allenatore in a_meta(c.classifica_parziale()).items():
                 c.cambia_allenatore(i, allenatore)
+        if rose_meta is not None and c.a_meta:
+            c.aggiorna_rose(rose_meta(c.classifica_parziale()))
         c.gioca_giornata()
     return c.esito()
 
@@ -2042,12 +2063,17 @@ def scheda_di(g, dati):
     return cache[k]
 
 
-def squadra_per_motore(s, dati, rnd):
-    """Da una Squadra di simula_draft: rosa con lo scarto tra valore attuale e valore al picco del catalogo."""
-    rosa = [(scheda_di(g, dati), g.valore - dati.schede[g.id].livello) for g in s.rosa]
-    return {"nome": f"Squadra {s.numero + 1}", "rosa": rosa, "allenatore": allenatore_di(s.tecnico, dati, rnd),
+def rosa_per_motore(s, dati):
+    """Rosa con lo scarto tra valore attuale e valore al picco del catalogo, giovani, età e piani."""
+    return {"rosa": [(scheda_di(g, dati), g.valore - dati.schede[g.id].livello) for g in s.rosa],
             "giovani": frozenset(g.id for g in s.rosa if g.eta <= ETA_GIOVANI), "eta": {g.id: g.eta for g in s.rosa},
             "piani": allenamento.per_motore(s)}
+
+
+def squadra_per_motore(s, dati, rnd):
+    """Da una Squadra di simula_draft: la rosa (rosa_per_motore) con il nome e il tecnico."""
+    return {"nome": f"Squadra {s.numero + 1}", **rosa_per_motore(s, dati),
+            "allenatore": allenatore_di(s.tecnico, dati, rnd)}
 
 
 def main():
