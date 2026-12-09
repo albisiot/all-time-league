@@ -29,6 +29,7 @@ import mercato
 import motore_partita as mp
 import scambi
 import staff
+import allenamento
 import simula_draft as sd
 
 VERSIONE_SALVATAGGIO = 1
@@ -181,6 +182,7 @@ class Lega:
         self.caso_staff = _caso(self.seme, "staff")              # staff medico (LEG84-LEG86), generatore a parte
         self.mercato_staff = staff.crea(squadre, self.caso_staff)
         self.turni_staff = []
+        self.caso_allenamento = _caso(self.seme, "allenamento")   # piani dei club del computer (LEG89)
         self.ordine = ordine
         self.bacino_iniziale = bacino
         self.stagione = 1
@@ -235,6 +237,10 @@ class Lega:
         stato.setdefault("ordine_coppa", [])
         stato.setdefault("tipo_tetto", "Normale")   # salvataggi di prima della LEG67
         stato.setdefault("finestra_scambi", None)   # salvataggi di prima della LEG78
+        if "caso_allenamento" not in stato:          # salvataggi di prima della LEG87: piani dalla prossima stagione
+            stato["caso_allenamento"] = _caso(stato["seme"], "allenamento")
+            for s in stato["squadre"]:
+                s.__dict__.setdefault("piani", {})
         self.__dict__.update(stato)
         mercato.RIFERIMENTO["valore"] = self.riferimento
         if "stato_intesa" not in stato:   # salvataggi di prima della LEG68: l'intesa parte da ora
@@ -416,6 +422,59 @@ class Lega:
             d["preparazione"] = round(mp.preparazione(a, staff.profilo(s)))
         return d
 
+    # ------------------------------------------------------------ allenamento (LEG87-LEG90)
+    FASI_SENZA_ALLENAMENTO = ("tecnico_iniziale", "staff_iniziale", "draft_iniziale", "esonerato", "fine_carriera")
+
+    def allenamento_vista(self):
+        u = self.u
+        a = self._allenatore_in_campo(self.utente)
+        piani = []
+        for gid, p in u.piani.items():
+            g = self.per_id[gid]
+            piani.append({"id": gid, "nome": g.nome, "pos": g.posizione, "eta": g.eta, "tipo": p["tipo"],
+                          "tipo_nome": allenamento.NOMI_TIPI[p["tipo"]], "verso": p["pos"],
+                          "fatto": min(99, round(100 * p["fatto"] / allenamento.SOGLIA_POSIZIONE))
+                          if p["tipo"] == "posizione" else None})
+        candidati = []
+        for g in sorted(u.rosa, key=lambda g: (g.eta, g.nome)):
+            tipi = allenamento.ammessi(g)
+            if not tipi:
+                continue
+            nuove = sorted(allenamento.posizioni_nuove(g), key=lambda p: -g.scarti.get(p, -99))[:3]
+            candidati.append({"id": g.id, "nome": g.nome, "pos": g.posizione, "eta": g.eta, "tipi": tipi,
+                              "posizioni": [[p, round(g.scarti.get(p, -99)), round(g.scarti.get(p, -99)) + 4]
+                                            for p in nuove]})
+        d = {"posti": allenamento.POSTI, "piani": piani, "candidati": candidati}
+        if a is not None:
+            d["tecnico"] = {"sviluppo": a.comp["sviluppo"], "ins_tecnico": a.comp["ins_tecnico"],
+                            "fattore": round(allenamento.insegnamento(a), 2),
+                            "preparazione": round(mp.preparazione(a, staff.profilo(u)))}
+        return d
+
+    def _aggiorna_piani(self):
+        if self.per_motore is not None and (self.campionato is None or not self.campionato.finito):
+            self.per_motore[self.utente]["piani"] = allenamento.per_motore(self.u)
+
+    def assegna_piano(self, id_, tipo, pos=None):
+        if self.fase in self.FASI_SENZA_ALLENAMENTO:
+            raise ValueError("Ora non si possono dare piani di allenamento")
+        g = self.per_id[id_]
+        allenamento.assegna(self.u, g, tipo, pos)
+        self._aggiorna_piani()
+
+    def togli_piano(self, id_):
+        if self.fase in self.FASI_SENZA_ALLENAMENTO:
+            raise ValueError("Ora non si possono cambiare i piani")
+        allenamento.togli(self.u, id_)
+        self._aggiorna_piani()
+
+    def piani_automatici(self):
+        """Come i club del computer, con il giudizio dell'utente (senza errore)."""
+        if self.fase in self.FASI_SENZA_ALLENAMENTO:
+            raise ValueError("Ora non si possono dare piani di allenamento")
+        allenamento.scegli(self.u, self.caso_allenamento, competenza=1.0)
+        self._aggiorna_piani()
+
     def staff_liberi(self):
         return {r: [self.vista_staff(p) for p in sorted(self.mercato_staff.liberi(r), key=lambda p: -p.indice)]
                 for r in staff.RUOLI}
@@ -513,6 +572,14 @@ class Lega:
         """Inizio stagione come in carriera(): pausa estiva, obiettivi della proprietà, mandati del computer."""
         mp.pausa_estiva(self.salute)
         dr.fissa_obiettivi(self.squadre, lambda s: s.forza() + sd.effetto_tecnico(s, self.regole))
+        for s in self.ai():   # LEG89: piani individuali dei club del computer
+            allenamento.scegli(s, self.caso_allenamento)
+        for g, p in allenamento.pulisci(self.u, self.per_id):
+            if g is None or g.squadra != self.utente or g.ritirato:
+                continue
+            motivo = {"crescita": "ha raggiunto il suo picco o non cresce più",
+                      "posizione": "la posizione è già sua"}.get(p["tipo"], "non serve più")
+            self.notizia(f"Piano di allenamento concluso per {g.nome}: {motivo}. Il posto è libero.", "utente")
         self.per_motore = []
         for s in self.squadre:
             sq = mp.squadra_per_motore(s, DATI, self.rnd)
@@ -666,7 +733,12 @@ class Lega:
                              "mandato": self.descrivi_mandato(), "coppa": self._coppa_utente(esito)},
                   "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
         cn.fine_stagione(self.squadre, [self.per_id[i] for i in titolari if i in self.per_id], self.per_id)
-        ritirati = sd.invecchia([g for s in self.squadre for g in s.rosa] + self.liberi, titolari, self.rnd, rendimenti)
+        fattori, imparate = allenamento.fine_stagione(self.squadre, esito, self.per_id)   # LEG87-LEG88
+        for numero, g, pos in imparate:
+            if numero == self.utente:
+                self.notizia(f"Allenamento: {g.nome} ora gioca anche da {NOMI_POSIZIONI[pos].lower()}.", "utente")
+        ritirati = sd.invecchia([g for s in self.squadre for g in s.rosa] + self.liberi, titolari, self.rnd, rendimenti,
+                                fattori)
         self.stato_intesa.dimentica(g.id for g in ritirati)
         for g in ritirati:
             self.ritirati_ids.add(g.id)
@@ -1004,6 +1076,9 @@ class Lega:
              "min": round(stima - dev), "max": round(stima + dev), "con": round(livello),
              "club": g.squadra, "stip": round(g.stipendio, 2), "anni": g.anni, "esord": g.esordiente,
              "opz": g.opzione}
+        piano = self.u.piani.get(g.id) if g.squadra == self.utente else None
+        if piano:
+            d["piano"] = allenamento.NOMI_TIPI[piano["tipo"]] + (f" ({piano['pos']})" if piano["pos"] else "")
         if g.bloccato:
             d["bloc"] = True   # firmato quest'estate o appena arrivato con uno scambio (LEG78)
         stato = self.salute.get(g.id)
@@ -1059,7 +1134,8 @@ class Lega:
             if i:
                 i["posto"] = posto
                 i["compito"] = COMPITI.get(compito, "") if compito else ""
-                i["ruolo"] = round(DATI.schede[g.id].valore_in(posto) - DATI.schede[g.id].livello) if posto else 0
+                sc = mp.scheda_di(g, DATI)
+                i["ruolo"] = round(sc.valore_in(posto) - sc.livello) if posto else 0
                 d["intesa"] = i
         if g.squadra is not None and not g.ritirato:
             d["compagni"] = self.compagni(g)
@@ -1161,7 +1237,7 @@ class Lega:
                      or (self.salute.get(g.id) and self.salute[g.id].fuori > 0)}
             rosa, allenatore, giovani = [x for x in sq["rosa"] if x[0].id not in fuori], sq["allenatore"], sq["giovani"]
         else:
-            rosa = [(DATI.schede[g.id], g.valore - DATI.schede[g.id].livello) for g in s.rosa]
+            rosa = [(mp.scheda_di(g, DATI), g.valore - DATI.schede[g.id].livello) for g in s.rosa]
             allenatore = self._stile(s.tecnico)
             giovani = frozenset(g.id for g in s.rosa if g.eta <= mp.ETA_GIOVANI)
         try:
@@ -1205,7 +1281,7 @@ class Lega:
                 posto, compito = in_campo.get(g.id, (None, None))
                 i = self.intesa(g, posto, compito, numero=numero)
                 if i:   # come in formazione e nella scheda: stile più l'eventuale fuori ruolo
-                    sc = DATI.schede[g.id]
+                    sc = mp.scheda_di(g, DATI)
                     d["intesa"] = round(i["valore"] + (sc.valore_in(posto) - sc.livello if posto else 0), 1) + 0.0
         return {"numero": numero, "nome": self.nome(numero), "colori": self.club[numero]["colori"],
                 "giocatori": giocatori, "tecnico": self.vista_tecnico(s.tecnico), "staff": self.staff_club(numero),
@@ -1408,6 +1484,7 @@ class Lega:
              "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
              "tecnico": self.vista_tecnico(u.tecnico), "rosa": len(u.rosa), "livello": self.livello,
              "staff": self.staff_club(self.utente),
+             "allenamento": self.allenamento_vista() if fase not in self.FASI_SENZA_ALLENAMENTO else None,
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre]}
         c = self.campionato
@@ -1550,6 +1627,9 @@ def api(comando, argomenti="{}", avanzamento=None):
             "firma_minimo": lambda: L.firma_minimo(a["id"]),
             "completa_minimi": lambda: L.completa_minimi(),
             "inizia_stagione": lambda: L.inizia_stagione(),
+            "assegna_piano": lambda: L.assegna_piano(a["id"], a["tipo"], a.get("pos")),
+            "togli_piano": lambda: L.togli_piano(a["id"]),
+            "piani_automatici": lambda: L.piani_automatici(),
         }
         if comando == "proponi_scambio":
             accetta, motivo = L.proponi_scambio(a["club"], a.get("dai", []), a.get("ricevi", []))

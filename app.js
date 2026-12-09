@@ -303,6 +303,53 @@ function ufficioStaffIniziale() {
     ${cartaStaff(st, "La tua scelta")}${elenchiStaff(stato.staff_liberi)}`;
 }
 
+// ------------------------------------------------------------ allenamento (LEG87-LEG90)
+const DESCRIZIONE_PIANI = {
+  crescita: "più crescita per chi non ha ancora raggiunto il picco",
+  mantenimento: "meno declino dai 30 anni",
+  posizione: "in una stagione la posizione diventa secondaria",
+};
+function vocePiano(p) {
+  const dett = p.tipo === "posizione" ? `${esc(p.tipo_nome)}: ${esc(p.verso)} · imparata al ${p.fatto}%` : esc(p.tipo_nome);
+  return `<div class="voce">${posB(p.pos)}<div class="corpo"><div class="nome">${esc(p.nome)}</div>
+      <div class="dett">${p.eta} anni · ${dett}</div></div>
+    <button class="bottone secondario piccolo" data-azione="togli-piano" data-id="${esc(p.id)}">Togli</button></div>`;
+}
+
+function cartaAllenamento() {
+  const a = stato.allenamento;
+  if (!a) return "";
+  const t = a.tecnico;
+  const pieno = a.piani.length >= a.posti;
+  return `<div class="carta"><h2>Allenamento</h2>
+      <p class="tenue piccolo">Fino a ${a.posti} giocatori con un piano individuale: crescita (${DESCRIZIONE_PIANI.crescita}),
+      mantenimento (${DESCRIZIONE_PIANI.mantenimento}) o nuova posizione (${DESCRIZIONE_PIANI.posizione}).
+      Contano le settimane nel club senza infortuni.</p>
+      ${t ? `<p class="tenue piccolo">Il tuo tecnico: insegnamento tecnico <b>${t.ins_tecnico}</b> (effetto dei piani ×${num(t.fattore)}),
+        sviluppo dei giovani <b>${t.sviluppo}</b> (crescita di tutti i giovani), preparazione con il preparatore <b>${t.preparazione}</b> (declino).</p>` : ""}
+      <div class="lista">${a.piani.length ? a.piani.map(vocePiano).join("") : '<p class="tenue piccolo">Nessun piano.</p>'}</div>
+      <div class="bottoni"><button class="bottone" data-azione="nuovo-piano" ${pieno ? "disabled" : ""}>${pieno ? "Posti pieni" : "Aggiungi un piano"}</button>
+        <button class="bottone secondario" data-azione="piani-automatici">Scegli per me</button></div></div>`;
+}
+
+function bottoniPiano(c) {
+  const b = (tipo, testo, pos = "") => `<button class="bottone secondario piccolo" data-azione="assegna-piano" data-id="${esc(c.id)}"
+      data-tipo="${tipo}" data-pos="${pos}">${testo}</button>`;
+  return [c.tipi.includes("crescita") ? b("crescita", "Crescita") : "",
+    c.tipi.includes("mantenimento") ? b("mantenimento", "Mantenimento") : "",
+    ...(c.tipi.includes("posizione") ? c.posizioni.map(([p, ora, dopo]) => b("posizione", `${p} ${ora} → ${dopo}`, p)) : [])].join("");
+}
+
+function sceltaPiano(solo = null) {
+  const a = stato.allenamento;
+  const lista = a.candidati.filter((c) => !solo || c.id === solo);
+  apriFoglio(`<h2>Piano di allenamento</h2>
+    <p class="tenue piccolo">Crescita: ${DESCRIZIONE_PIANI.crescita}. Mantenimento: ${DESCRIZIONE_PIANI.mantenimento}.
+    Nuova posizione: ${DESCRIZIONE_PIANI.posizione}; i numeri sono il valore in quella posizione rispetto alla sua, ora e dopo.</p>
+    ${lista.map((c) => `<div class="carta"><div class="nome">${posB(c.pos)} <b>${esc(c.nome)}</b> · ${c.eta} anni</div>
+      <div class="bottoni">${bottoniPiano(c)}</div></div>`).join("") || '<p class="tenue">Nessun giocatore può ricevere un piano.</p>'}`);
+}
+
 function contaRuoli(ruoli, minimi, obiettivo) {
   return `<div class="cifre">${Object.entries(ruoli).map(([r, c]) => `<div class="cifra"><b>${c}</b>
     <span>${RUOLI_BREVI[r]} · min ${minimi[r]}${obiettivo ? ` · ideale ${obiettivo[r]}` : ""}</span></div>`).join("")}</div>`;
@@ -329,7 +376,8 @@ function voceGiocatore(g, destra = null) {
   const inf = (g.inf ? `<span class="etichetta rossa">${esc(g.inf[0])}</span>` : "")
     + (g.squal ? `<span class="etichetta rossa">squalificato</span>` : g.diff ? `<span class="etichetta gialla">diffidato</span>` : "");
   const extra = [g.titolare ? '<span class="etichetta verde">titolare</span>' : "", g.ex ? '<span class="etichetta gialla">tuo ex</span>' : "",
-    g.offerta ? `<span class="etichetta verde">offerta ${num(g.offerta)}</span>` : ""].join("");
+    g.offerta ? `<span class="etichetta verde">offerta ${num(g.offerta)}</span>` : "",
+    g.piano ? `<span class="etichetta">${esc(g.piano)}</span>` : ""].join("");
   return `<button class="voce" data-giocatore="${esc(g.id)}">${posB(g.pos)}
     <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${inf}${extra}</div>
       <div class="dett">${g.intesa != null ? `${intesaB(g.intesa)} ` : ""}${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${esc(g.naz || "—")} · conoscenza ${g.con}</div></div>
@@ -392,6 +440,7 @@ function ufficioPreStagione() {
       <div class="riga-form" id="m-verso-box" hidden><label>Verso</label><select id="m-verso"></select></div>
       <label class="riga-form"><input type="checkbox" id="m-giovani"> Più minuti ai giovani (fino a 22 anni: ne hai ${stato.giovani_rosa})</label>
       <div class="bottoni"><button class="bottone" data-azione="mandato">Dai il mandato e inizia</button></div></div>
+    ${cartaAllenamento()}
     ${cartaStaff(stato.staff)}`;
 }
 
@@ -451,7 +500,7 @@ function ufficioStagione() {
       <p class="tenue piccolo">Mandato: ${esc(stato.mandato)}</p>
       <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">Gioca la giornata</button>
         <button class="bottone secondario" data-azione="gioca-tutto">${stato.giornata < stato.giornate / 2 ? "Fino a metà stagione" : "Fino alla fine"}</button></div></div>
-    <div id="ultima-giornata"></div>`;
+    <div id="ultima-giornata"></div>${cartaAllenamento()}`;
 }
 
 async function ultimaGiornata() {
@@ -518,7 +567,7 @@ function ufficioTecnico() {
       ${t ? voceTecnico(t) : "<p>Non hai un tecnico: scegline uno.</p>"}
       <p class="tenue piccolo">A fine stagione puoi tenere tecnico e staff medico o sceglierli tra i liberi.</p>
       <div class="bottoni"><button class="bottone" data-azione="tieni-tecnico" ${pronto ? "" : "disabled"}>${pronto ? "Conferma tecnico e staff" : "Manca " + (!t ? "il tecnico" : !st.medico ? "il medico" : "il preparatore")}</button></div></div>
-    ${cartaStaff(st)}
+    ${cartaStaff(st)}${cartaAllenamento()}
     <h3>Tecnici liberi</h3>${elencoTecnici(stato.tecnici)}${elenchiStaff(stato.staff_liberi)}`;
 }
 
@@ -812,6 +861,9 @@ async function mostraGiocatore(id) {
   if (!mio && g.con < 100 && ["draft_iniziale", "draft", "svincolati", "completamento"].includes(f))
     azioni.push(`<button class="bottone secondario" data-azione="osserva" data-id="${esc(g.id)}" ${stato.incarichi > 0 ? "" : "disabled"}>Osserva (${stato.incarichi})</button>`);
   if (f === "completamento" && g.club == null) azioni.push(`<button class="bottone" data-azione="firma-minimo" data-id="${esc(g.id)}">Firma al minimo (1 stagione)</button>`);
+  const candidato = mio && stato.allenamento ? stato.allenamento.candidati.find((c) => c.id === g.id) : null;
+  if (g.piano && stato.allenamento) azioni.push(`<button class="bottone secondario" data-azione="togli-piano" data-id="${esc(g.id)}">Togli il piano</button>`);
+  else if (candidato) azioni.push(`<button class="bottone secondario" data-azione="piano-giocatore" data-id="${esc(g.id)}">Piano di allenamento</button>`);
   if (mio && ["rinnovi", "draft", "svincolati", "completamento"].includes(f)) azioni.push(`<button class="bottone pericolo" data-azione="taglia" data-id="${esc(g.id)}">Taglia</button>`);
   const offerta = f === "svincolati" && g.club == null ? `<div class="carta"><h3 style="margin-top:0">Offerta</h3>
       <p class="tenue piccolo">Richiesta stimata ~${num(g.richiesta)} crediti · contratto di ${g.durata} stagion${g.durata === 1 ? "e" : "i"}${stato.spazio == null ? "" : ` · spazio ${num(stato.spazio)}`}</p>
@@ -825,7 +877,8 @@ async function mostraGiocatore(id) {
     + (g.diff ? `<span class="etichetta gialla">diffidato: al prossimo giallo salta una giornata</span>` : "");
   apriFoglio(`<h2>${esc(g.nome)} ${fasciaB(g.fascia)}</h2>
     <p class="tenue">${posB(g.pos)} ${esc(g.nome_pos)}${g.sec.length ? " · anche " + g.sec.join(", ") : ""} · ${g.eta} anni · ${esc(g.naz || "—")}
-      ${g.anno ? " · nato nel " + g.anno : ""}${g.piede ? " · piede " + esc(g.piede) : ""}${g.altezza ? " · " + g.altezza + " cm" : ""} ${sal}</p>
+      ${g.anno ? " · nato nel " + g.anno : ""}${g.piede ? " · piede " + esc(g.piede) : ""}${g.altezza ? " · " + g.altezza + " cm" : ""} ${sal}
+      ${g.piano ? `<span class="etichetta">piano: ${esc(g.piano)}</span>` : ""}</p>
     <div class="carta"><div style="display:flex;justify-content:space-between;align-items:end"><div>
         <div class="stima-grande">${g.min}–${g.max}</div><div class="tenue piccolo">valore stimato oggi</div></div>
         <div class="destra piccolo">tra 3 stagioni<br><b>${g.futuro.prudente} · ${g.futuro.probabile} · ${g.futuro.ottimista}</b><br><span class="tenue">prudente · probabile · ottimista</span></div></div>
@@ -880,6 +933,11 @@ async function eseguiAzione(nome, el) {
       }
       return;
     }
+    case "nuovo-piano": return sceltaPiano();
+    case "piano-giocatore": return sceltaPiano(id);
+    case "assegna-piano": chiudiFoglio(); return azione("assegna_piano", { id, tipo: el.dataset.tipo, pos: el.dataset.pos || null }, null);
+    case "togli-piano": chiudiFoglio(); return azione("togli_piano", { id }, null);
+    case "piani-automatici": return azione("piani_automatici", {}, null);
     case "scegli": return azione("scegli_giocatore", { id }, "Le altre squadre scelgono…");
     case "scelta-auto": return azione("scelta_automatica", {}, "Le altre squadre scelgono…");
     case "completa-draft": return azione("completa_draft", {}, "Completo il draft…");

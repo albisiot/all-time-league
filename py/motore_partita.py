@@ -57,6 +57,8 @@ from pathlib import Path
 
 import openpyxl
 
+import allenamento
+
 CARTELLA = Path(__file__).resolve().parent.parent
 VALORI = CARTELLA / "Calciatori_valori.xlsx"
 ALLENATORI = CARTELLA / "Allenatori.xlsx"
@@ -1666,6 +1668,7 @@ class Campionato:
         self.ultima = []                 # partite dell'ultima giornata: {casa, ospite, gol, marcatori}
         self.ultima_coppa = None         # turno di coppa giocato nella settimana dell'ultima giornata
         self.infortuni, self.indisponibili = [], 0
+        self.allenamento = {}            # (id, piano) -> settimane di piano pesate con l'insegnamento (LEG88)
         self.coppa = Coppa(n, coppa, len(self.giornate), rnd) if coppa is not None else None
         self.segui = set()               # squadre di cui conservare il dettaglio di ogni partita (il gioco: l'utente)
         self.dettagli = {}               # chiave -> dettaglio, per le partite delle squadre seguite
@@ -1693,6 +1696,7 @@ class Campionato:
         stato.setdefault("dettagli", {})
         stato.setdefault("dettagli_settimana", {})
         stato.setdefault("intesa", None)
+        stato.setdefault("allenamento", {})   # salvataggi di prima della LEG88
         self.__dict__.update(stato)
 
     @property
@@ -1893,6 +1897,15 @@ class Campionato:
                                                numero_giornata))
         if intesa is not None:   # la settimana: intesa e familiarità crescono con la pratica condivisa (LEG69)
             intesa.settimana(squadre)
+        for sq in squadre:   # la settimana: piani individuali di allenamento (LEG88)
+            piani = sq.get("piani")
+            if not piani:
+                continue
+            peso = allenamento.insegnamento(sq["allenatore"])
+            in_rosa = {s.id for s, _ in sq["rosa"]}
+            for gid, k in piani.items():
+                if gid in in_rosa and (salute is None or salute[gid].fuori == 0):
+                    self.allenamento[(gid, k)] = self.allenamento.get((gid, k), 0.0) + peso
         if len(self.cache) > 400:
             self.cache.clear()
         self.numero_giornata += 1
@@ -1949,7 +1962,9 @@ class Campionato:
                 "vinte": self.vinte, "pari": self.pari, "perse": self.perse,
                 "giocatori": self.giocatori, "partite": self.partite, "giornate": 2 * (self.n - 1),
                 "infortuni": self.infortuni, "indisponibili": self.indisponibili / (self.n * len(self.giornate)),
-                "coppa": coppa, "sanzioni": dict(self.sanzioni)}
+                "coppa": coppa, "sanzioni": dict(self.sanzioni), "allenamento": dict(self.allenamento),
+                "allenatori": [sq["allenatore"] for sq in self.squadre],
+                "staff": [sq.get("staff") for sq in self.squadre]}
 
 
 def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None, coppa=None,
@@ -2010,11 +2025,29 @@ def allenatore_di(tecnico, dati, rnd):
     return tecnico.stile
 
 
+def scheda_di(g, dati):
+    """Scheda del motore di un giocatore della lega: quella del catalogo, con le posizioni imparate con
+    l'allenamento diventate secondarie (LEG88)."""
+    scheda = dati.schede[g.id]
+    apprese = getattr(g, "apprese", ())
+    if not apprese:
+        return scheda
+    cache = dati.__dict__.setdefault("_apprese", {})
+    k = (g.id, apprese)
+    if k not in cache:
+        scarti = dict(scheda.scarti)
+        for p in apprese:
+            scarti[p] = scarti.get(p, -6) + 4
+        cache[k] = replace(scheda, secondarie=tuple(scheda.secondarie) + apprese, scarti=scarti)
+    return cache[k]
+
+
 def squadra_per_motore(s, dati, rnd):
     """Da una Squadra di simula_draft: rosa con lo scarto tra valore attuale e valore al picco del catalogo."""
-    rosa = [(dati.schede[g.id], g.valore - dati.schede[g.id].livello) for g in s.rosa]
+    rosa = [(scheda_di(g, dati), g.valore - dati.schede[g.id].livello) for g in s.rosa]
     return {"nome": f"Squadra {s.numero + 1}", "rosa": rosa, "allenatore": allenatore_di(s.tecnico, dati, rnd),
-            "giovani": frozenset(g.id for g in s.rosa if g.eta <= ETA_GIOVANI), "eta": {g.id: g.eta for g in s.rosa}}
+            "giovani": frozenset(g.id for g in s.rosa if g.eta <= ETA_GIOVANI), "eta": {g.id: g.eta for g in s.rosa},
+            "piani": allenamento.per_motore(s)}
 
 
 def main():
