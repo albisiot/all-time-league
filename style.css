@@ -87,6 +87,9 @@ div.oltre { display: contents; }
 .voce .valore { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 .voce .valore small { display: block; font-weight: 400; font-size: 11px; color: var(--tenue); }
 .voce.mia { border-color: var(--verde-scuro); }
+.voce.scelta { border-color: var(--verde); background: #052e16; }
+.voce:disabled { opacity: .5; }
+.t-verde { color: #86efac; } .t-rossa { color: #fca5a5; }
 .pos { display: inline-block; min-width: 34px; text-align: center; font-size: 11px; font-weight: 700; padding: 3px 4px;
   border-radius: 6px; background: #1e293b; }
 .pos.POR { background: #713f12; } .pos.DC, .pos.TER { background: #1e3a8a; }

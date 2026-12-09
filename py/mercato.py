@@ -74,6 +74,7 @@ def firma(g, s, stipendio, anni, esordiente=False):
     g.squadra, g.stipendio, g.anni, g.esordiente = s.numero, stipendio, anni, esordiente
     g.opzione = esordiente
     g.ex_squadra = None
+    g.bloccato = True  # firmato quest'estate: niente scambi fino alla prossima (LEG78)
     if g not in s.rosa:
         s.rosa.append(g)
 
@@ -92,6 +93,8 @@ def tetto(squadre, margine=None):
     RIFERIMENTO["valore"] = statistics.fmean(s.forza() for s in squadre)
     for s in squadre:
         s.morto = 0.0  # i tagli pesano solo sulla stagione in cui avvengono
+        for g in s.rosa:
+            g.bloccato = False  # inizio dell'estate: si possono di nuovo scambiare (LEG78)
     margine = MARGINE_TETTO if margine is None else margine
     return math.inf if math.isinf(margine) else margine * statistics.fmean(monte(s) for s in squadre)
 
@@ -116,6 +119,7 @@ def scadenze(squadre, liberi, valore_tetto, regole, contatori):
         for g in in_scadenza:
             if g.esordiente and g.opzione and nei_piani(g, s, regole):
                 g.anni, g.stipendio, g.opzione = OPZIONE_ESORDIENTE, g.stipendio * AUMENTO_OPZIONE, False
+                g.bloccato = True
                 contatori["opzioni"] += 1
                 continue
             if g.esordiente and g.eta <= ETA_PRELAZIONE and nei_piani(g, s, regole):

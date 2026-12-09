@@ -5,7 +5,8 @@ computer decidono come in carriera(); il club dell'utente si ferma e aspetta le 
 carriera() e LEG17:
 
   tecnico_iniziale -> draft_iniziale -> pre_stagione (mandato) -> stagione (giornate) -> meta_stagione
-  -> stagione -> fine_stagione -> tecnico -> rinnovi -> draft -> svincolati -> completamento -> pre_stagione ...
+  -> stagione -> fine_stagione -> tecnico -> rinnovi -> draft -> scambi -> svincolati -> completamento
+  -> pre_stagione ...
 
 Se la proprietà esonera l'utente (LEG35): fase esonerato, con i club che offrono il posto, oppure fine_carriera.
 L'utente vede solo dati pubblici e stime secondo la conoscenza del suo club (LEG38-LEG40), mai il valore reale.
@@ -26,6 +27,7 @@ import direttore as dr
 import intesa as intesa_
 import mercato
 import motore_partita as mp
+import scambi
 import simula_draft as sd
 
 VERSIONE_SALVATAGGIO = 1
@@ -228,6 +230,7 @@ class Lega:
         stato.setdefault("squalifiche", {})   # salvataggi di prima della DEC12
         stato.setdefault("ordine_coppa", [])
         stato.setdefault("tipo_tetto", "Normale")   # salvataggi di prima della LEG67
+        stato.setdefault("finestra_scambi", None)   # salvataggi di prima della LEG78
         self.__dict__.update(stato)
         mercato.RIFERIMENTO["valore"] = self.riferimento
         if "stato_intesa" not in stato:   # salvataggi di prima della LEG68: l'intesa parte da ora
@@ -420,8 +423,8 @@ class Lega:
         else:
             self.liberi += self.candidati.rimasti()
             self.candidati = None
-            self.offerte, self.esito_mercato = {}, []
-            self.fase = "svincolati"
+            self.finestra_scambi = scambi.Finestra()
+            self.fase = "scambi"   # LEG78: finestra degli scambi tra il draft e gli svincolati
 
     def osserva(self, id_):
         """Un incarico degli osservatori (LEG41) su un giocatore che non è nella rosa."""
@@ -722,7 +725,7 @@ class Lega:
 
     def taglia(self, id_):
         """LEG29: svincolare un proprio giocatore; metà dello stipendio resta nel monte per la stagione."""
-        if self.fase not in ("rinnovi", "draft", "svincolati", "completamento"):
+        if self.fase not in ("rinnovi", "draft", "scambi", "svincolati", "completamento"):
             raise ValueError("Si può tagliare solo durante l'estate")
         g = self.per_id[id_]
         if g.squadra != self.utente:
@@ -747,6 +750,57 @@ class Lega:
         self.draft = {"tipo": "annuale", "turni": turni, "indice": 0, "scelte": []}
         self.fase = "draft"
         self._avanza_draft()
+
+    # ------------------------------------------------------------ scambi (LEG78-LEG82)
+    def _parti_scambio(self, club, dai, ricevi):
+        if self.fase != "scambi":
+            raise ValueError("La finestra degli scambi è chiusa")
+        club = int(club)
+        if club == self.utente or not 0 <= club < len(self.squadre):
+            raise ValueError("Scegli un altro club")
+        try:
+            return self.squadre[club], [self.per_id[i] for i in dai], [self.per_id[i] for i in ricevi]
+        except KeyError:
+            raise ValueError("Giocatore sconosciuto") from None
+
+    def anteprima_scambio(self, club, dai=(), ricevi=()):
+        """Effetto dello scambio sul tetto dei due club e sull'undici dell'utente secondo le sue stime."""
+        s, cede_u, cede_s = self._parti_scambio(club, dai, ricevi)
+        u = self.u
+
+        def monti(x, via, arriva):
+            prima = mercato.monte(x)
+            return [round(prima, 2), round(prima - sum(g.stipendio for g in via) + sum(g.stipendio for g in arriva), 2)]
+        valori = {g.id: self.stima(g)[0] for g in u.rosa + s.rosa}
+        prima, _ = scambi.undici(u.rosa, valori)
+        dopo, _ = scambi.undici(scambi.dopo(u.rosa, cede_u, cede_s), valori)
+        f = self.finestra_scambi
+        return {"club": s.numero, "nome": self.nome(s.numero), "monte_tuo": monti(u, cede_u, cede_s),
+                "monte_loro": monti(s, cede_s, cede_u), "tetto": self._cifra_tetto(self.tetto),
+                "undici": [round(prima, 1), round(dopo, 1)], "rimaste": f.rimaste(s.numero),
+                "ostacoli": scambi.ostacoli(u, s, cede_u, cede_s, self.tetto, ROSA_MASSIMA, mercato.ROSA_MASSIMA_IA,
+                                            self._nome_scambio) if (cede_u or cede_s) else []}
+
+    def _nome_scambio(self, s):
+        return "il tuo club" if s.numero == self.utente else self.nome(s.numero)
+
+    def proponi_scambio(self, club, dai, ricevi):
+        s, cede_u, cede_s = self._parti_scambio(club, dai, ricevi)
+        accetta, motivo = scambi.proponi(self.u, s, cede_u, cede_s, self.tetto, self.rnd, self.finestra_scambi,
+                                         ROSA_MASSIMA, mercato.ROSA_MASSIMA_IA, self._nome_scambio)
+        nomi = lambda x: ", ".join(g.nome for g in x)
+        if accetta:
+            self.notizia(f"Scambio con {self.nome(s.numero)}: ceduti {nomi(cede_u)}, arrivano {nomi(cede_s)}.", "utente")
+        esito = self.finestra_scambi.esiti[-1]
+        esito["testo"] = f"{nomi(cede_u)} per {nomi(cede_s)}"
+        return accetta, motivo
+
+    def chiudi_scambi(self):
+        if self.fase != "scambi":
+            raise ValueError("La finestra degli scambi è chiusa")
+        self.finestra_scambi = None
+        self.offerte, self.esito_mercato = {}, []
+        self.fase = "svincolati"
 
     # ------------------------------------------------------------ svincolati (LEG28)
     def spazio(self):
@@ -867,6 +921,8 @@ class Lega:
              "min": round(stima - dev), "max": round(stima + dev), "con": round(livello),
              "club": g.squadra, "stip": round(g.stipendio, 2), "anni": g.anni, "esord": g.esordiente,
              "opz": g.opzione}
+        if g.bloccato:
+            d["bloc"] = True   # firmato quest'estate o appena arrivato con uno scambio (LEG78)
         stato = self.salute.get(g.id)
         if stato is not None:
             d["cond"] = round(stato.condizione)
@@ -1314,6 +1370,12 @@ class Lega:
                 g = self.per_id[id_]
                 d["scadenze"].append({**self.breve(g), "scelte": self.scelte_rinnovo(g),
                                       "decisione": self.decisioni.get(id_, "libera")})
+        elif fase == "scambi":
+            f = self.finestra_scambi
+            d["scambi"] = {"esiti": [{"club": self.nome(e["club"]), "testo": e.get("testo", ""),
+                                      "accettato": e["accettato"], "motivo": e["motivo"]} for e in f.esiti][::-1],
+                           "rimaste": {s.numero: f.rimaste(s.numero) for s in self.squadre if s.numero != self.utente},
+                           "massimo": scambi.MASSIMO_PER_PARTE}
         elif fase == "svincolati":
             d["offerte"] = [{"id": k, "nome": self.per_id[k].nome, "stipendio": v} for k, v in self.offerte.items()]
             d["spazio"] = self._cifra_tetto(self.spazio())
@@ -1368,6 +1430,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "coppa": lambda: L.coppa(),
             "partita": lambda: L.partita(a["chiave"]),
             "elenco": lambda: L.elenco(a),
+            "anteprima_scambio": lambda: L.anteprima_scambio(a["club"], a.get("dai", []), a.get("ricevi", [])),
             "storia": lambda: L.storia,
             "notizie": lambda: L.notizie[::-1],
         }
@@ -1392,10 +1455,14 @@ def api(comando, argomenti="{}", avanzamento=None):
             "offri": lambda: L.offri(a["id"], a["stipendio"]),
             "ritira_offerta": lambda: L.ritira_offerta(a["id"]),
             "chiudi_mercato": lambda: L.chiudi_mercato(),
+            "chiudi_scambi": lambda: L.chiudi_scambi(),
             "firma_minimo": lambda: L.firma_minimo(a["id"]),
             "completa_minimi": lambda: L.completa_minimi(),
             "inizia_stagione": lambda: L.inizia_stagione(),
         }
+        if comando == "proponi_scambio":
+            accetta, motivo = L.proponi_scambio(a["club"], a.get("dai", []), a.get("ricevi", []))
+            return _risposta({**L.stato(), "risposta_scambio": {"accettato": accetta, "motivo": motivo}}, True)
         if comando not in azioni:
             raise ValueError(f"Comando sconosciuto: {comando}")
         azioni[comando]()

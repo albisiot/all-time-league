@@ -70,6 +70,7 @@ import conoscenza as cn
 import direttore as dr
 import intesa as intesa_
 import mercato
+import scambi
 
 CARTELLA = Path(__file__).resolve().parent.parent
 USCITA = CARTELLA / "Simulazione_draft.xlsx"
@@ -90,6 +91,7 @@ MODULI = {
     "4-3-1-2": ("POR", "DC", "DC", "TER", "TER", "MED", "CC", "CC", "TRQ", "ATT", "ATT"),
     "3-5-2": ("POR", "DC", "DC", "DC", "TER", "TER", "MED", "CC", "TRQ", "ATT", "ATT"),
 }
+scambi.MODULI = MODULI
 # Probabilità di ritiro a fine stagione per età; all'età massima sempre. I portieri due anni dopo.
 RITIRO = {33: 0.08, 34: 0.15, 35: 0.25, 36: 0.40, 37: 0.55, 38: 0.75}
 ETA_MASSIMA = 39
@@ -164,6 +166,7 @@ class Regole:
     motore: bool = True             # partite giocate da motore_partita.py; False = gol di Poisson (segnaposto)
     mercato: bool = True            # contratti, tetto ingaggi e mercato degli svincolati (mercato.py, DEC11)
     margine_tetto: float = None     # tetto = margine × monte medio; None = mercato.MARGINE_TETTO, inf = senza (LEG67)
+    scambi_avido: int = None        # prova LEG81: numero del club che fa l'utente avido negli scambi; None = nessuno
     tecnici_iniziali: float = 0.6   # quota dei tecnici disponibili che entra nella lega all'inizio
     ingressi_tecnici: int = 3       # tecnici che entrano dalla riserva a ogni stagione
     eta_tecnico: tuple = (40, 55, 46)       # chi entra dalla riserva nelle stagioni successive
@@ -201,6 +204,7 @@ class Giocatore:
     opzione: bool = False
     ex_squadra: int | None = None
     z_pubblico: float = 0.0  # errore della stima pubblica, in deviazioni standard (conoscenza.py)
+    bloccato: bool = False   # firmato quest'estate o appena arrivato con uno scambio (scambi.py, LEG78)
 
     @property
     def scarto_eta(self):
@@ -1113,6 +1117,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             "eta_media": statistics.fmean(g.eta for s in squadre for g in s.rosa),
             "dal_draft_iniziale": sum(g.id in iniziali for s in squadre for g in s.rosa) / sum(len(s.rosa) for s in squadre),
             "forza_dev": statistics.pstdev(forze.values()),
+            "forza_club": {s.numero: forze[s.numero] - statistics.fmean(forze.values()) for s in squadre},
             "moduli": Counter(s.modulo for s in squadre),
             "in_posizione": statistics.fmean(s.in_posizione for s in squadre) / 11,
         }
@@ -1179,6 +1184,9 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
                         mercato.contratto_esordiente(g, s, scelte, regole.giri_annuali * len(ordine))
         stagione["scelte"] = scelte
         liberi += candidati.rimasti()
+        if regole.mercato and regole.scambi_avido is not None:  # finestra degli scambi (LEG78, prova LEG81)
+            avido = next(s for s in squadre if s.numero == regole.scambi_avido)
+            stagione["scambi"] = scambi.avido(avido, squadre, valore_tetto, regole, rnd)
         if regole.mercato:
             liberi = mercato.mercato_svincolati(
                 squadre, liberi, valore_tetto, regole, rnd, contatori, bisogno_posizione,
