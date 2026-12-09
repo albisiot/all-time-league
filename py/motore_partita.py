@@ -30,7 +30,7 @@ rischia di più. Infortuni in partita (falli subiti, sforzi con poca energia) e 
 classi, cambio forzato o squadra in dieci, ricaduta dopo il rientro. Lo stato vive in gioca_campionato(salute=...).
 
 Competizioni (DEC12, LEG59-LEG66): campionato a doppio girone e coppa a eliminazione diretta giocata in settimana
-(Coppa, Campionato.turno_coppa), con rigori subito dopo i 90 minuti e finale in campo neutro. Rosso diretto da 1 a
+(Coppa, Campionato.turno_coppa), con supplementari e rigori in parità (LEG83) e finale in campo neutro. Rosso diretto da 1 a
 3 giornate, squalifica ogni 5 gialli in campionato e ogni 2 in coppa, squalifiche che passano alla stagione dopo.
 A parità di punti: differenza reti, gol fatti, scontri diretti, sorteggio.
 
@@ -100,6 +100,13 @@ FINESTRE_CAMBI = (46, 60, 70, 80)
 PAREGGIO = (72, 0.3)   # in parità dal minuto dato: logit in meno in attacco e in più in difesa
                        # (78 e 0,15 fino al 07/12/2026: col mandato i pareggi scendevano sotto 0,24)
 CAMBI_MASSIMI = 5
+# Supplementari di coppa (LEG83): due tempi da 15 minuti; oltre il 90' la fatica cresce di più; un cambio e una
+# finestra in più; nelle pause al 90' e al 105' si cambia senza consumare finestre.
+SUPPLEMENTARI = True          # False: in coppa rigori subito dopo i 90 minuti (com'era fino al 09/12/2026)
+FATICA_SUPPLEMENTARI = 1.25   # fatica per minuto oltre il 90', rispetto ai 90 minuti
+FINESTRE_SUPPLEMENTARI = (113,)
+PAREGGIO_SUPPLEMENTARI = 0.1   # prudenza in parità nei supplementari, minore che nei 90 minuti: i rigori sono una
+                               # lotteria (0,3 come nei 90: 0,51 gol e 68% ai rigori; 0,1: 0,75 gol e 54%)
 
 # ------------------------------------------------------------------ moduli
 MODULI_MOTORE = {
@@ -398,7 +405,7 @@ class Interprete:
     """Un calciatore in campo in questa partita."""
     __slots__ = ("s", "pos", "lato", "compito", "base", "fatica90", "pen", "entrato", "uscito", "gol", "assist",
                  "tiri", "in_porta", "parate", "occasioni", "dv", "dp", "falli", "gialli", "rosso", "subiti",
-                 "adesione", "valore_posto", "vf", "pen0", "rischio", "controllo", "infortunio", "coord")
+                 "adesione", "valore_posto", "vf", "pen0", "rischio", "controllo", "infortunio", "coord", "oltre")
 
     def __init__(self, scheda, delta, pos, lato, compito, adesione, fatica90, minuto, salute=(0.0, 0.0)):
         self.s, self.pos, self.lato, self.compito = scheda, pos, lato, compito
@@ -413,6 +420,7 @@ class Interprete:
         self.pen = self.pen0
         self.controllo, self.infortunio = minuto, None
         self.coord = 0.0   # intesa con i compagni vicini nelle fasi di squadra (LEG70)
+        self.oltre = 0.0   # fatica in più per minuto oltre il 90', solo nei supplementari (LEG83)
         self.ricalcola()
 
     def ricalcola(self):
@@ -422,7 +430,10 @@ class Interprete:
                           for k, w in formula) for f, formula in VALORI_FASE.items()}
 
     def penalita_fatica(self, minuto):
-        return self.pen0 + self.fatica90 * max(0.0, minuto - self.entrato) / 90
+        pen = self.pen0 + self.fatica90 * max(0.0, minuto - self.entrato) / 90
+        if self.oltre and minuto > 90:
+            pen += self.oltre * self.fatica90 * max(0.0, minuto - max(90.0, self.entrato)) / 90
+        return pen
 
     def aggiorna(self, minuto):
         self.pen = self.penalita_fatica(minuto)
@@ -676,6 +687,7 @@ class InCampo:
         self.panchina = list(formazione.panchina)
         self.usciti = []
         self.cambi = self.finestre = self.mancanti = 0
+        self.massimo_cambi, self.massimo_finestre = CAMBI_MASSIMI, 3   # +1 e +1 nei supplementari (LEG83)
         self.gol = 0
         self.stat = dict.fromkeys(("tiri", "in_porta", "xg", "falli", "gialli", "rossi", "corner", "rigori",
                                    "tempo", "possessi", "gol_testa", "gol_fuori", "gol_rigore", "gol_piazzato"), 0)
@@ -829,6 +841,8 @@ class Partita:
         self.registro = [] if registro else None
         self.t = 0.0
         self.tempo = 1
+        self.durata = 90      # 120 con i supplementari (LEG83)
+        self.oltre = 0.0
 
     @property
     def minuto(self):
@@ -910,7 +924,7 @@ class Partita:
         D.mancanti += 1
         if g.pos == "POR":  # entra il portiere di riserva al posto di un giocatore di movimento
             riserva = next((x for x in D.panchina if x[0].posizione == "POR"), None)
-            if riserva and D.cambi < CAMBI_MASSIMI and len(D.campo) > 1:
+            if riserva and D.cambi < D.massimo_cambi and len(D.campo) > 1:
                 fuori = min((x for x in D.campo), key=lambda x: x.valore_posto)
                 self.sostituisci(D, fuori, riserva, "POR", "c", "CMP14")
             elif D.campo:
@@ -932,7 +946,7 @@ class Partita:
         self.nota(S, f"infortunio a {g.s.nome}" + (" (contrasto)" if tipo == "contatto" else ""))
         por = g.pos == "POR"
         entra = None
-        if S.cambi < CAMBI_MASSIMI:
+        if S.cambi < S.massimo_cambi:
             adatti = [x for x in S.panchina if (x[0].posizione == "POR") == por]
             entra = max(adatti, key=lambda x: x[0].valore_in(g.pos) + x[1], default=None)
         if entra is not None:
@@ -962,6 +976,7 @@ class Partita:
         ad = adesione(s, pos, compito, S.all, self.dati) if getattr(self, "dati", None) else 0.0
         ad = S.adesione(ad - S.all.dissonanza, s) + S.all.dissonanza if S.intesa is not None else ad
         nuovo = Interprete(s, d, pos, lato, compito, ad, S.fatica90(s, d), self.minuto, S.stato(s))
+        nuovo.oltre = self.oltre
         fuori.uscito = self.minuto
         S.campo[S.campo.index(fuori)] = nuovo
         S.usciti.append(fuori)
@@ -1198,8 +1213,9 @@ class Partita:
             if m >= 70 and diff > 0:
                 att, dif = att - 0.12, dif + 0.15
             if m >= PAREGGIO[0] and diff == 0:  # pareggio nel finale: nessuno vuole perdere
-                att, dif = att - PAREGGIO[1], dif + PAREGGIO[1]
-            if self.tempo == 2 and getattr(S, "diff_intervallo", 1) <= 0:
+                prudenza = PAREGGIO[1] if self.tempo <= 2 else PAREGGIO_SUPPLEMENTARI
+                att, dif = att - prudenza, dif + prudenza
+            if self.tempo >= 2 and getattr(S, "diff_intervallo", 1) <= 0:
                 lett = 0.15 * (S.all.comp["lettura"] - 70) / 30
                 att, dif = att + lett, dif + lett
             if m >= 75 and diff <= 0:
@@ -1208,12 +1224,13 @@ class Partita:
             S.mod_att, S.mod_def = att, dif
             S.ritmo_stato = 1.1 if (m >= 70 and diff > 0) else 1.0
 
-    def cambi(self, S):
-        """Il tecnico cambia i giocatori più stanchi o meno utili, se in panchina c'è di meglio."""
+    def cambi(self, S, pausa=False):
+        """Il tecnico cambia i giocatori più stanchi o meno utili, se in panchina c'è di meglio.
+        pausa: prima dei supplementari o tra i due tempi supplementari, senza consumare finestre (LEG83)."""
         m = self.minuto
-        if S.cambi >= CAMBI_MASSIMI or not S.panchina:
+        if S.cambi >= S.massimo_cambi or not S.panchina:
             return
-        if m > 50 and S.finestre >= 3:
+        if m > 50 and S.finestre >= S.massimo_finestre and not pausa:
             return
         rumore = (100 - S.all.comp["sostituzioni"]) / 25
         soglia = 3.0 if m < 50 else 1.0
@@ -1232,7 +1249,7 @@ class Partita:
         candidati.sort(key=lambda x: -x[0])
         usati = set()
         for guadagno, g, entra in candidati:
-            if guadagno < soglia or fatti >= 2 or S.cambi >= CAMBI_MASSIMI:
+            if guadagno < soglia or fatti >= 2 or S.cambi >= S.massimo_cambi:
                 break
             if id(entra) in usati or entra not in S.panchina:
                 continue
@@ -1240,11 +1257,12 @@ class Partita:
             self.sostituisci(S, g, entra, g.pos, g.lato, g.compito)
             fatti += 1
         if fatti:
-            if m > 50:
+            if m > 50 and not pausa:
                 S.finestre += 1
             S.valuta(m)
 
-    def gioca(self, dati=None):
+    def gioca(self, dati=None, supplementari=False):
+        """supplementari: in parità dopo i 90 minuti due tempi da 15 (coppa, LEG83)."""
         self.dati = dati
         rng = self.rng
         for S in (self.casa, self.ospite):
@@ -1285,10 +1303,49 @@ class Partita:
             att, linea, trans = self.possesso(att, self.altra(att), linea, trans)
         for S in (self.casa, self.ospite):
             self.controlla_infortuni(S)
+        if supplementari and self.casa.gol == self.ospite.gol:
+            self.supplementari()
         return self.chiudi()
 
+    def supplementari(self):
+        """LEG83: due tempi da 15 minuti con 0-2 di recupero. Le pause non fanno recuperare energia; il tecnico può
+        cambiare in entrambe senza consumare finestre; un cambio e una finestra in più; oltre il 90' la fatica
+        cresce di FATICA_SUPPLEMENTARI."""
+        rng = self.rng
+        self.gol_90 = (self.casa.gol, self.ospite.gol)
+        self.durata = 120
+        self.oltre = FATICA_SUPPLEMENTARI - 1
+        for S in (self.casa, self.ospite):
+            S.massimo_cambi += 1
+            S.massimo_finestre += 1
+            for g in S.campo:
+                g.oltre = self.oltre
+        att = self.casa if rng.random() < 0.5 else self.ospite
+        for tempo, inizio, controlli in ((3, 5400.0, [100]), (4, 6300.0, [110, FINESTRE_SUPPLEMENTARI[0], 118])):
+            self.t, self.tempo = inizio, tempo
+            for S in (self.casa, self.ospite):
+                self.controlla_infortuni(S)
+                self.cambi(S, pausa=True)
+                S.valuta(self.minuto)
+            self.contesto()
+            fine = inizio + 900 + 60 * rng.randint(0, 2)
+            linea, trans = 0, False
+            while self.t < fine:
+                if controlli and self.minuto >= controlli[0]:
+                    m = controlli.pop(0)
+                    for S in (self.casa, self.ospite):
+                        self.controlla_infortuni(S)
+                        if m in FINESTRE_SUPPLEMENTARI:
+                            self.cambi(S)
+                        S.valuta(self.minuto)
+                    self.contesto()
+                att, linea, trans = self.possesso(att, self.altra(att), linea, trans)
+            att = self.altra(att)
+        for S in (self.casa, self.ospite):
+            self.controlla_infortuni(S)
+
     def serie_rigori(self):
-        """Rigori dopo i 90 minuti (LEG59): 5 per squadra, poi a oltranza; tirano i giocatori in campo, i più bravi
+        """Rigori dopo i 90 minuti o i supplementari (LEG59, LEG83): 5 per squadra, poi a oltranza; tirano i giocatori in campo, i più bravi
         prima; ogni tiro come un rigore in partita, senza vantaggio di casa."""
         rnd = self.rnd
         tiratori = {S: sorted(S.campo, key=lambda g: -g.v(TIRO_CAP["rigore"])) for S in (self.casa, self.ospite)}
@@ -1320,6 +1377,8 @@ class Partita:
         fine = self.minuto
         esito = {"gol": (self.casa.gol, self.ospite.gol), "stat": (self.casa.stat, self.ospite.stat),
                  "giocatori": {}, "cronaca": self.registro}
+        if self.durata > 90:
+            esito["supplementari"], esito["gol_90"] = True, self.gol_90
         tot = self.casa.stat["tempo"] + self.ospite.stat["tempo"] or 1
         self.casa.stat["possesso"] = self.casa.stat["tempo"] / tot
         self.ospite.stat["possesso"] = self.ospite.stat["tempo"] / tot
@@ -1329,7 +1388,7 @@ class Partita:
             risultato = 0.25 if S.gol > O.gol else -0.25 if S.gol < O.gol else 0.0
             for g in S.campo + S.usciti:
                 uscita = g.uscito if g.uscito is not None else fine
-                minuti = max(0.0, min(90.0, uscita) - g.entrato)
+                minuti = max(0.0, min(float(self.durata), uscita) - g.entrato)
                 voto = None
                 if minuti >= 20:
                     dif = g.pos in ("POR", "DC", "TER")
@@ -1347,14 +1406,15 @@ class Partita:
 
 
 def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_ospite, seme, dati=None,
-                  registro=False, salute=None, campo_neutro=False, rigori=False, intesa=None):
+                  registro=False, salute=None, campo_neutro=False, rigori=False, intesa=None, supplementari=False):
     """salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni.
-    campo_neutro: nessun vantaggio di casa. rigori: in parità dopo 90 minuti serie di rigori (coppa, LEG59),
+    campo_neutro: nessun vantaggio di casa. supplementari: in parità dopo 90 minuti due tempi da 15 (coppa, LEG83),
+    nell'esito "supplementari": True e "gol_90". rigori: in parità alla fine serie di rigori (coppa, LEG59),
     nell'esito come "rigori": (casa, ospite). intesa: intesa.StatoIntesa (LEG68-LEG72), None = senza."""
     casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute, intesa)
     ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute, intesa)
     partita = Partita(casa, ospite, seme, registro)
-    esito = partita.gioca(dati)
+    esito = partita.gioca(dati, supplementari)
     if rigori and esito["gol"][0] == esito["gol"][1]:
         esito["rigori"] = partita.serie_rigori()
     return esito
@@ -1492,7 +1552,8 @@ def sconta(squalificati, ids=None):
 
 class Coppa:
     """Coppa della lega (LEG59-LEG61): eliminazione diretta in partita secca, turno preliminare fino a 16 squadre,
-    in casa chi era più in basso nella stagione prima, finale in campo neutro, rigori subito dopo i 90 minuti.
+    in casa chi era più in basso nella stagione prima, finale in campo neutro, in parità supplementari e rigori
+    (LEG83; SUPPLEMENTARI = False: rigori subito dopo i 90 minuti).
     ordine: indici dalla prima all'ultima della stagione prima (vuoto: sorteggio)."""
 
     def __init__(self, n, ordine, giornate, rnd):
@@ -1504,7 +1565,7 @@ class Coppa:
         self.nomi = TURNI_COPPA if extra else TURNI_COPPA[1:]
         passo = max(1, round(giornate / (len(self.nomi) + 0.75)))
         self.dopo = [passo * (k + 1) for k in range(len(self.nomi))]   # giornate dopo le quali si gioca
-        self.turni = []                  # {"nome", "giornata", "partite": [{casa, ospite, gol, rigori, passa}]}
+        self.turni = []                  # {"nome", "giornata", "partite": [{casa, ospite, gol, dts, rigori, passa}]}
         self.vincitore = self.finalista = None
 
     @property
@@ -1655,6 +1716,7 @@ class Campionato:
         nomi = (self.squadre[a]["nome"], self.squadre[b]["nome"])
         voci = ("possesso", "tiri", "in_porta", "xg", "falli", "gialli", "rossi", "corner", "rigori")
         d = {"casa": a, "ospite": b, "gol": tuple(e["gol"]), "rigori": e.get("rigori"),
+             "dts": bool(e.get("supplementari")),
              "stat": [{k: s.get(k, 0) for k in voci} for s in e["stat"]],
              "giocatori": [(gid, 0 if st["squadra"] == nomi[0] else 1, st["posto"], st["minuti"], st["voto"], st["gol"],
                             st["assist"], st["gialli"], st["rosso"], st["infortunio"], st["entrato"])
@@ -1785,7 +1847,8 @@ class Campionato:
         self.numero_giornata += 1
 
     def turno_coppa(self, numero_giornata):
-        """Un turno della coppa (LEG59): sorteggio, partite secche, rigori in parità, finale in campo neutro."""
+        """Un turno della coppa (LEG59): sorteggio, partite secche, supplementari e rigori in parità (LEG83), finale
+        in campo neutro."""
         c, squadre, rnd, salute = self.coppa, self.squadre, self.rnd, self.salute
         nome = c.nomi[len(c.turni)]
         lista = c.partecipanti()
@@ -1803,13 +1866,14 @@ class Campionato:
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
                               rnd.getrandbits(32), self.dati, registro=bool(self.segui),
                               salute=in_gara if salute is not None else None, campo_neutro=finale, rigori=True,
-                              intesa=self.intesa)
+                              intesa=self.intesa, supplementari=SUPPLEMENTARI)
             if self.intesa is not None:
                 self.intesa.registra(e["giocatori"])
             ga, gb = e["gol"]
             rigori = e.get("rigori")
             passa = a if (ga, rigori[0] if rigori else 0) > (gb, rigori[1] if rigori else 0) else b
-            turno["partite"].append({"casa": a, "ospite": b, "gol": (ga, gb), "rigori": rigori, "passa": passa,
+            turno["partite"].append({"casa": a, "ospite": b, "gol": (ga, gb), "dts": bool(e.get("supplementari")),
+                                     "gol_90": e.get("gol_90"), "rigori": rigori, "passa": passa,
                                      "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]],
                                      "chiave": self.conserva(f"k{len(c.turni) + 1}-{a}-{b}", e, a, b)})
             self.dopo_partita(e, self.gialli_coppa, self.squalificati_coppa, GIALLI_PER_SQUALIFICA["coppa"],

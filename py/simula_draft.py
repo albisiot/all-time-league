@@ -31,8 +31,8 @@ Tutto ciò che non esiste ancora è sostituito da modelli segnaposto dichiarati:
 - salute e carichi (DEC09, LEG51-LEG58), con il motore: condizione tra le partite, infortuni con gravità e
   rientro, rotazione; le giornate perse contano come minuti non giocati, i gravissimi lasciano un segno
   permanente. Lo stato prosegue tra le stagioni (pausa estiva). --senza-salute lo spegne;
-- competizioni (DEC12, LEG59-LEG66), con il motore: coppa della lega a eliminazione diretta in settimana (rigori
-  dopo i 90 minuti, piccolo premio di fiducia), squalifiche che passano alla stagione dopo. --senza-coppa la spegne;
+- competizioni (DEC12, LEG59-LEG66), con il motore: coppa della lega a eliminazione diretta in settimana (supplementari
+  e rigori in parità, LEG83; piccolo premio di fiducia), squalifiche che passano alla stagione dopo. --senza-coppa la spegne;
 - mercato e contratti (DEC11, LEG24-LEG30, mercato.py): tetto ingaggi uguale per tutti, stipendi dal
   valore, contratti a scadenza, esordienti con opzione e prelazione, mercato degli svincolati in cui
   ogni giocatore sceglie tra stipendio e ruolo. Con --senza-mercato: limite di 3 svincolati (LEG19);
@@ -869,6 +869,7 @@ def statistiche_competizioni(squadre, esito):
         out["vincitore"] = esito["classifica"].index(c["vincitore"]) + 1
         out["finalista"] = esito["classifica"].index(c["finalista"]) + 1
         out["rigori"] = sum(p["rigori"] is not None for p in partite) / len(partite)
+        out["supplementari"] = sum(bool(p.get("dts")) for p in partite) / len(partite)
         out["sorprese"] = sum(esito["classifica"].index(p["passa"]) > esito["classifica"].index(
             p["ospite"] if p["passa"] == p["casa"] else p["casa"]) for p in partite) / len(partite)
         out["premi"] = {squadre[c["vincitore"]].numero: dr.PREMIO_COPPA[0],
@@ -1367,6 +1368,8 @@ def analizza(risultati, regole):
                     100 * sum(x["vincitore"] == 1 for x in coppe) / len(coppe), 1)
                 riga["Coppa: vinta da una squadra della metà bassa (%)"] = round(
                     100 * sum(x["vincitore"] > regole.squadre / 2 for x in coppe) / len(coppe), 1)
+                riga["Coppa: partite ai supplementari (%)"] = round(
+                    100 * statistics.fmean(x["supplementari"] for x in coppe), 1)
                 riga["Coppa: partite decise ai rigori (%)"] = round(100 * statistics.fmean(x["rigori"] for x in coppe), 1)
                 riga["Coppa: passa la squadra più in basso in campionato (%)"] = round(
                     100 * statistics.fmean(x["sorprese"] for x in coppe), 1)
@@ -1446,6 +1449,7 @@ def analizza(risultati, regole):
                               ("Coppa: posizione in campionato della vincitrice (media)", 2),
                               ("Coppa: vinta dalla prima in campionato (%)", 1),
                               ("Coppa: vinta da una squadra della metà bassa (%)", 1),
+                              ("Coppa: partite ai supplementari (%)", 1),
                               ("Coppa: partite decise ai rigori (%)", 1),
                               ("Coppa: passa la squadra più in basso in campionato (%)", 1),
                               ("Infortuni per giocatore", 2),
@@ -1589,7 +1593,9 @@ def scrivi_rapporto(esiti, configurazioni):
         ("Competizioni", "DEC12, LEG59-LEG66, con il motore partita (la coppa si spegne con --senza-coppa). Coppa della "
          "lega a eliminazione diretta in partita secca, giocata in settimana dopo alcune giornate: turno preliminare "
          "tra le ultime della stagione prima fino a 16 squadre, poi ottavi, quarti, semifinali e finale in campo "
-         "neutro; in casa chi era più in basso; in parità rigori subito (5 a testa, poi a oltranza). Nella settimana "
+         "neutro; in casa chi era più in basso; in parità due supplementari da 15 minuti (LEG83: fatica ×"
+         f"{mp.FATICA_SUPPLEMENTARI:g} oltre il 90', un cambio e una finestra in più, prudenza in parità "
+         f"{mp.PAREGGIO_SUPPLEMENTARI:g}), poi rigori (5 a testa, poi a oltranza). Nella settimana "
          f"di coppa il recupero si divide in due metà e il tecnico fa riposare sotto {mp.RIPOSO_COPPA:g}. Fiducia: "
          f"+{dr.PREMIO_COPPA[0]} alla vincitrice e +{dr.PREMIO_COPPA[1]} alla finalista, se il direttore non è già "
          "esonerato. Squalifiche: doppio giallo 1 giornata, rosso diretto da 1 a 3 (60%, 30%, 10%), una giornata ogni "

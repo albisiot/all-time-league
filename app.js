@@ -380,13 +380,19 @@ function partite(ultima) {
   }).join("");
 }
 
-// Coppa (LEG59): partite con i rigori, chi passa in grassetto
+// Dopo i 90 minuti di coppa: "d.t.s." (LEG83) e rigori
+function dopo90(m) {
+  const rig = m.rigori ? `${m.rigori[0]}–${m.rigori[1]} ai rigori` : "";
+  return m.dts ? (rig ? `d.t.s., ${rig}` : "d.t.s.") : rig;
+}
+
+// Coppa (LEG59): partite con supplementari e rigori, chi passa in grassetto
 function partiteCoppa(lista) {
   return lista.map((m) => {
     const mia = m.casa === stato.utente || m.ospite === stato.utente;
     const nome = (i, n) => (m.passa === i ? `<b>${esc(n)}</b>` : esc(n));
     const marc = m.marcatori.map(([n, g]) => `${esc(n)}${g > 1 ? " ×" + g : ""}`).join(", ");
-    const sotto = [m.rigori ? `${m.rigori[0]}–${m.rigori[1]} ai rigori` : "", mia && marc ? marc : ""].filter(Boolean).join(" · ");
+    const sotto = [dopo90(m), mia && marc ? marc : ""].filter(Boolean).join(" · ");
     return `<div class="partita ${mia ? "mia" : ""} ${m.chiave ? "toccabile" : ""}" ${m.chiave ? `data-partita="${esc(m.chiave)}"` : ""}><span class="casa">${nome(m.casa, m.nc)}</span><span class="ris">${m.gol[0]}–${m.gol[1]}</span><span>${nome(m.ospite, m.no)}</span>
       ${sotto ? `<div class="marcatori">${sotto}</div>` : ""}</div>`;
   }).join("");
@@ -639,7 +645,7 @@ async function vistaLega(v) {
       return `<div class="carta ${cp.vincitore ? "evidenza" : ""}">${cp.vincitore ? `<h2>${esc(cp.vincitore)} vince la coppa</h2>` : "<h2>Coppa della lega</h2>"}
           <p class="tenue piccolo">${statoCoppa(cp)}</p>
           <p class="tenue piccolo">Partita secca, in casa chi era più in basso nella stagione prima, finale in campo neutro;
-            in parità subito i rigori. Si gioca in settimana: ${cp.nomi.map((n, i) => `${n.toLowerCase()} dopo la giornata ${cp.giornate[i]}`).join(", ")}.</p></div>
+            in parità due supplementari da 15 minuti, poi i rigori. Si gioca in settimana: ${cp.nomi.map((n, i) => `${n.toLowerCase()} dopo la giornata ${cp.giornate[i]}`).join(", ")}.</p></div>
         ${cp.turni.slice().reverse().map((t) => `<h3>${esc(t.nome)} · dopo la giornata ${t.giornata}</h3><div class="carta">${partiteCoppa(t.partite)}</div>`).join("")}`;
     },
     risultati: () => (c.ultima.length ? `<h3 style="margin-top:0">Giornata ${c.giornata}</h3><div class="carta">${partite(c.ultima)}</div>`
@@ -718,7 +724,7 @@ async function mostraPartita(chiave) {
     <div class="tabellino"><div class="${utente(A)}">${stemma(A.colori, A.nome)}<span>${esc(A.nome)}</span></div>
       <div class="punteggio">${p.gol[0]}–${p.gol[1]}</div>
       <div class="${utente(B)}">${stemma(B.colori, B.nome)}<span>${esc(B.nome)}</span></div></div>
-    ${p.rigori ? `<p class="centro tenue">${p.rigori[0]}–${p.rigori[1]} ai rigori</p>` : ""}
+    ${dopo90(p) ? `<p class="centro tenue">${p.dts ? "Dopo i tempi supplementari" + (p.rigori ? ", " : "") : ""}${p.rigori ? `${p.rigori[0]}–${p.rigori[1]} ai rigori` : ""}</p>` : ""}
     <div class="carta">${rigaStat("Possesso", sa.possesso, sb.possesso, (x) => x + "%")}${rigaStat("Tiri", sa.tiri, sb.tiri)}
       ${rigaStat("In porta", sa.in_porta, sb.in_porta)}${rigaStat("Gol attesi", sa.xg, sb.xg, (x) => num(x, 1))}
       ${rigaStat("Calci d'angolo", sa.corner, sb.corner)}${rigaStat("Falli", sa.falli, sb.falli)}

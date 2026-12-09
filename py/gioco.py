@@ -535,6 +535,8 @@ class Lega:
             for p in turno["partite"]:
                 if self.utente in (p["casa"], p["ospite"]):
                     ris = f"{p['gol'][0]}–{p['gol'][1]}"
+                    if p.get("dts"):  # LEG83
+                        ris += " dopo i supplementari"
                     if p["rigori"]:
                         ris += f", {p['rigori'][0]}–{p['rigori'][1]} ai rigori"
                     esito = ("vinci la coppa" if turno["nome"] == "Finale" else "passi il turno") \
@@ -1195,7 +1197,7 @@ class Lega:
                               c.squadra_del_giocatore.get(gid) == p["casa"]] for gid, n in p["marcatori"]]
                 partite.append({"casa": p["casa"], "ospite": p["ospite"], "nc": nome(p["casa"]), "no": nome(p["ospite"]),
                                 "gol": list(p["gol"]), "rigori": list(p["rigori"]) if p["rigori"] else None,
-                                "passa": p["passa"], "marcatori": marcatori,
+                                "dts": bool(p.get("dts")), "passa": p["passa"], "marcatori": marcatori,
                                 "chiave": p.get("chiave") if p.get("chiave") in c.dettagli
                                 or p.get("chiave") in c.dettagli_settimana else None})
             turni.append({"nome": t["nome"], "giornata": t["giornata"], "partite": partite})
@@ -1279,7 +1281,8 @@ class Lega:
         eventi = [{"min": m, "lato": lato, "tipo": tipo, "testo": testo}
                   for m, lato, (tipo, testo) in ((m, lato, self._evento(x)) for m, lato, x in d["eventi"])]
         return {"chiave": chiave, "titolo": titolo, "squadre": squadre, "gol": list(d["gol"]),
-                "rigori": list(d["rigori"]) if d["rigori"] else None, "stat": stat, "eventi": eventi,
+                "rigori": list(d["rigori"]) if d["rigori"] else None, "dts": bool(d.get("dts")),
+                "stat": stat, "eventi": eventi,
                 "utente": self.utente}
 
     def elenco(self, filtro=None):
