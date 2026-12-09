@@ -87,7 +87,7 @@ let filtro = { pos: "", testo: "", ordine: "stima" };
 let rosaClub = null;        // club mostrato nella scheda Rosa (null = il mio)
 
 const NOMI_FASI = {
-  tecnico_iniziale: "Scelta del tecnico", draft_iniziale: "Draft iniziale", pre_stagione: "Inizio stagione",
+  tecnico_iniziale: "Scelta del tecnico", staff_iniziale: "Scelta dello staff medico", draft_iniziale: "Draft iniziale", pre_stagione: "Inizio stagione",
   stagione: "Campionato", meta_stagione: "Metà stagione", fine_stagione: "Fine stagione", tecnico: "Estate: tecnico",
   rinnovi: "Estate: contratti", draft: "Draft annuale", svincolati: "Mercato svincolati", completamento: "Completamento rosa",
   esonerato: "Esonerato", fine_carriera: "Fine della carriera",
@@ -235,7 +235,7 @@ function importa() {
 function vistaUfficio(v) {
   const f = stato.fase;
   const viste = {
-    tecnico_iniziale: ufficioTecnicoIniziale, draft_iniziale: ufficioDraft, draft: ufficioDraft,
+    tecnico_iniziale: ufficioTecnicoIniziale, staff_iniziale: ufficioStaffIniziale, draft_iniziale: ufficioDraft, draft: ufficioDraft,
     pre_stagione: ufficioPreStagione, stagione: ufficioStagione, meta_stagione: ufficioMeta,
     fine_stagione: ufficioFineStagione, esonerato: ufficioEsonerato, fine_carriera: ufficioFineCarriera,
     tecnico: ufficioTecnico, rinnovi: ufficioRinnovi, scambi: ufficioScambi, svincolati: ufficioSvincolati,
@@ -266,6 +266,41 @@ function ufficioTecnicoIniziale() {
       <p class="tenue piccolo">I tecnici si scelgono prima, in ordine inverso: tu scegli per ${n - stato.posizione_draft + 1}°.
       Il tecnico decide formazione, modulo, compiti e cambi: è la tua scelta tecnica più importante.</p></div>
     <h3>Tecnici liberi (${stato.tecnici.length})</h3>${elencoTecnici(stato.tecnici)}`;
+}
+
+// ------------------------------------------------------------ staff medico (LEG84-LEG86)
+function voceStaff(p, scegli) {
+  const valori = p.valori.map(([n, v]) => `${esc(n.toLowerCase())} ${v}`).join(" · ");
+  const dentro = `<div class="corpo"><div class="nome">${esc(p.nome)}</div>
+      <div class="dett">${esc(p.ruolo_nome)} · ${p.eta} anni · ${valori}</div></div>
+    <div class="valore">${p.indice}<small>indice</small></div>`;
+  return scegli ? `<button class="voce" data-azione="scegli-staff" data-id="${esc(p.id)}">${dentro}</button>`
+    : `<div class="voce">${dentro}</div>`;
+}
+
+function cartaStaff(st, titolo = "Staff medico") {
+  if (!st) return "";
+  const manca = (r) => `<div class="voce"><div class="corpo"><div class="nome">Nessun ${r === "medico" ? "medico" : "preparatore atletico"}</div>
+      <div class="dett">Scegline uno tra i liberi</div></div></div>`;
+  return `<h3>${titolo}</h3><div class="lista">${st.medico ? voceStaff(st.medico) : manca("medico")}
+      ${st.preparatore ? voceStaff(st.preparatore) : manca("preparatore")}</div>
+    ${st.preparazione != null ? `<p class="tenue piccolo">Preparazione fisica della squadra <b>${st.preparazione}</b>: tecnico ${st.prep_tecnico}${st.preparatore ? `, preparatore ${st.preparatore.valori[0][1]}` : ""}; il migliore dei due conta per il 70%.</p>` : ""}`;
+}
+
+function elenchiStaff(liberi) {
+  return `<h3>Medici liberi (${liberi.medico.length})</h3><div class="lista">${liberi.medico.map((p) => voceStaff(p, true)).join("")}</div>
+    <h3>Preparatori atletici liberi (${liberi.preparatore.length})</h3><div class="lista">${liberi.preparatore.map((p) => voceStaff(p, true)).join("")}</div>`;
+}
+
+function ufficioStaffIniziale() {
+  const st = stato.staff;
+  return `<div class="carta evidenza"><h2>Lo staff medico</h2>
+      <p>Scegli un medico e un preparatore atletico, nello stesso ordine dei tecnici.</p>
+      <p class="tenue piccolo">Il medico accorcia gli infortuni (riabilitazione), ne prevede meglio la durata e riduce le ricadute (diagnosi).
+      Il preparatore, insieme al tecnico, fa recuperare la condizione e previene gli infortuni senza contatto. Niente stipendi: puoi cambiarli ogni estate.</p>
+      <div class="bottoni"><button class="bottone" data-azione="conferma-staff" ${st.medico && st.preparatore ? "" : "disabled"}>Conferma lo staff</button>
+        <button class="bottone secondario" data-azione="staff-migliori">Scegli i migliori</button></div></div>
+    ${cartaStaff(st, "La tua scelta")}${elenchiStaff(stato.staff_liberi)}`;
 }
 
 function contaRuoli(ruoli, minimi, obiettivo) {
@@ -356,7 +391,8 @@ function ufficioPreStagione() {
         ${dims.map(([k, nome]) => `<option value="${k}">${esc(nome)}</option>`).join("")}</select></div>
       <div class="riga-form" id="m-verso-box" hidden><label>Verso</label><select id="m-verso"></select></div>
       <label class="riga-form"><input type="checkbox" id="m-giovani"> Più minuti ai giovani (fino a 22 anni: ne hai ${stato.giovani_rosa})</label>
-      <div class="bottoni"><button class="bottone" data-azione="mandato">Dai il mandato e inizia</button></div></div>`;
+      <div class="bottoni"><button class="bottone" data-azione="mandato">Dai il mandato e inizia</button></div></div>
+    ${cartaStaff(stato.staff)}`;
 }
 
 function aggiornaVerso() {
@@ -476,12 +512,14 @@ function ufficioFineCarriera() {
 }
 
 function ufficioTecnico() {
-  const t = stato.tecnico;
-  return `<div class="carta evidenza"><h2>Il tecnico</h2>
+  const t = stato.tecnico, st = stato.staff;
+  const pronto = t && st.medico && st.preparatore;
+  return `<div class="carta evidenza"><h2>Il tecnico e lo staff</h2>
       ${t ? voceTecnico(t) : "<p>Non hai un tecnico: scegline uno.</p>"}
-      <p class="tenue piccolo">A fine stagione puoi tenerlo o sceglierne uno tra i liberi.</p>
-      <div class="bottoni"><button class="bottone" data-azione="tieni-tecnico" ${t ? "" : "disabled"}>Tieni ${esc(t ? t.nome : "")}</button></div></div>
-    <h3>Tecnici liberi</h3>${elencoTecnici(stato.tecnici)}`;
+      <p class="tenue piccolo">A fine stagione puoi tenere tecnico e staff medico o sceglierli tra i liberi.</p>
+      <div class="bottoni"><button class="bottone" data-azione="tieni-tecnico" ${pronto ? "" : "disabled"}>${pronto ? "Conferma tecnico e staff" : "Manca " + (!t ? "il tecnico" : !st.medico ? "il medico" : "il preparatore")}</button></div></div>
+    ${cartaStaff(st)}
+    <h3>Tecnici liberi</h3>${elencoTecnici(stato.tecnici)}${elenchiStaff(stato.staff_liberi)}`;
 }
 
 function ufficioRinnovi() {
@@ -615,6 +653,7 @@ async function vistaRosa(v) {
       ${mia ? "" : `<button class="bottone secondario piccolo" data-azione="mia-rosa">La mia</button>`}</div>
     ${!mia && stato.fase === "scambi" ? `<div class="bottoni"><button class="bottone" data-azione="scambio-club" data-n="${r.numero}">Proponi uno scambio</button></div>` : ""}
     ${r.tecnico ? `<h3>Tecnico</h3>${voceTecnico(r.tecnico)}` : ""}
+    ${cartaStaff(r.staff)}
     ${form ? `<h3>Formazione probabile · ${esc(form.modulo)}</h3><div class="carta campo">
       <p class="tenue piccolo centro" style="margin:0">Intesa con il tecnico: ${giudizioIntesa(form.intesa)}, ${segno(form.intesa)} a testa</p>
       ${form.compagni != null ? `<p class="tenue piccolo centro" style="margin-top:2px">Intesa tra compagni: ${form.compagni}/100, ${giudizioCompagni(form.compagni)} (${segno(form.effetto_compagni)} nel gioco di squadra)</p>` : ""}${linee.map((l) => {
@@ -833,6 +872,14 @@ async function eseguiAzione(nome, el) {
     case "filtro-pos": filtro.pos = el.dataset.pos; document.querySelectorAll('[data-azione="filtro-pos"]').forEach((b) => b.classList.toggle("attiva", b === el)); return caricaElenco();
     case "scegli-tecnico": return azione("scegli_tecnico", { id }, "Il tecnico firma…");
     case "tieni-tecnico": return azione("tieni_tecnico");
+    case "scegli-staff": return azione("scegli_staff", { id }, null);
+    case "conferma-staff": return azione("conferma_staff", {}, "Le altre squadre scelgono lo staff…");
+    case "staff-migliori": {
+      for (const r of ["medico", "preparatore"]) {
+        if (!stato.staff[r] && stato.staff_liberi[r].length) await azione("scegli_staff", { id: stato.staff_liberi[r][0].id }, null);
+      }
+      return;
+    }
     case "scegli": return azione("scegli_giocatore", { id }, "Le altre squadre scelgono…");
     case "scelta-auto": return azione("scelta_automatica", {}, "Le altre squadre scelgono…");
     case "completa-draft": return azione("completa_draft", {}, "Completo il draft…");

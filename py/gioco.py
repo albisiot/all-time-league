@@ -4,7 +4,7 @@ Usa gli stessi moduli del simulatore (simula_draft, motore_partita, mercato, dir
 computer decidono come in carriera(); il club dell'utente si ferma e aspetta le sue scelte. Le fasi seguono
 carriera() e LEG17:
 
-  tecnico_iniziale -> draft_iniziale -> pre_stagione (mandato) -> stagione (giornate) -> meta_stagione
+  tecnico_iniziale -> staff_iniziale -> draft_iniziale -> pre_stagione (mandato) -> stagione (giornate) -> meta_stagione
   -> stagione -> fine_stagione -> tecnico -> rinnovi -> draft -> scambi -> svincolati -> completamento
   -> pre_stagione ...
 
@@ -28,6 +28,7 @@ import intesa as intesa_
 import mercato
 import motore_partita as mp
 import scambi
+import staff
 import simula_draft as sd
 
 VERSIONE_SALVATAGGIO = 1
@@ -177,6 +178,9 @@ class Lega:
         cn.prepara(self.giocatori, self.ai(), bacino, rnd)  # stime pubbliche e osservatori dei club del computer
         self.incarichi = cn.INCARICHI                      # osservatori dell'utente (LEG41)
         self.tecnici = sd.tecnici_iniziali(CATALOGO_TECNICI, self.riserva, self.regole, rnd)
+        self.caso_staff = _caso(self.seme, "staff")              # staff medico (LEG84-LEG86), generatore a parte
+        self.mercato_staff = staff.crea(squadre, self.caso_staff)
+        self.turni_staff = []
         self.ordine = ordine
         self.bacino_iniziale = bacino
         self.stagione = 1
@@ -240,6 +244,16 @@ class Lega:
                 c.intesa = self.stato_intesa
                 self.stato_intesa.allinea(c.squadre)
         self.stato_intesa.nazioni = NAZIONI
+        if "mercato_staff" not in stato:   # salvataggi di prima della LEG84: lo staff arriva adesso, scelto in automatico
+            self.caso_staff = _caso(self.seme, "staff")
+            self.mercato_staff = staff.crea(len(self.squadre), self.caso_staff)
+            self.turni_staff = []
+            staff.iniziali(list(self.ultima_classifica)[::-1], self.mercato_staff, self.caso_staff)
+            for sq, s in zip(self.per_motore or [], self.squadre):
+                sq["staff"] = staff.profilo(s)
+            u = self.u
+            self.notizia(f"Arriva lo staff medico: il tuo medico è {u.medico.nome}, il preparatore atletico "
+                         f"{u.preparatore.nome}. In estate puoi cambiarli.", "utente")
         if self.campionato is not None:
             self.campionato.dati = DATI
             if not self.squalifiche:
@@ -316,7 +330,7 @@ class Lega:
                 s = self.squadre[self.turni_tecnici.pop(0)]
                 sd.assumi([s], self.tecnici, self.regole, self.rnd)
             self.notizia(f"Hai scelto {t.nome} come tecnico.", "utente")
-            self._inizia_draft_iniziale()
+            self._inizia_staff_iniziale()
         elif self.fase == "tecnico":
             vecchio = u.tecnico
             if vecchio is not None:
@@ -347,7 +361,64 @@ class Lega:
             raise ValueError("Fase sbagliata")
         if self.u.tecnico is None:
             raise ValueError("Serve un tecnico")
+        self._controlla_staff()
         self.fase = "rinnovi"
+
+    # ------------------------------------------------------------ staff medico (LEG84-LEG86)
+    def _inizia_staff_iniziale(self):
+        """Lo staff si sceglie dopo il tecnico, nello stesso ordine: prima i club del computer davanti all'utente."""
+        self.turni_staff = [s.numero for s in self.ordine[::-1]]
+        while self.turni_staff and self.turni_staff[0] != self.utente:
+            staff.scegli(self.squadre[self.turni_staff.pop(0)], self.mercato_staff, self.caso_staff)
+        self.fase = "staff_iniziale"
+
+    def _controlla_staff(self):
+        for ruolo in staff.RUOLI:
+            if staff.attuale(self.u, ruolo) is None:
+                raise ValueError(f"Serve un {staff.NOMI_RUOLI[ruolo].lower()}")
+
+    def scegli_staff(self, id_):
+        if self.fase not in ("staff_iniziale", "tecnico"):
+            raise ValueError("Lo staff si sceglie a inizio carriera e in estate")
+        p = self.mercato_staff.per_id(id_)
+        if p is None or p.stato != "libero":
+            raise ValueError("Non disponibile")
+        vecchio = staff.prendi(self.u, p)
+        if self.fase == "tecnico":
+            self.notizia(f"Nuovo {staff.NOMI_RUOLI[p.ruolo].lower()}: {p.nome}"
+                         + (f" al posto di {vecchio.nome}." if vecchio else "."), "utente")
+
+    def conferma_staff(self):
+        """Fine della scelta iniziale: scelgono i club del computer dopo l'utente, poi il draft iniziale."""
+        if self.fase != "staff_iniziale":
+            raise ValueError("Fase sbagliata")
+        self._controlla_staff()
+        self.turni_staff.pop(0)
+        while self.turni_staff:
+            staff.scegli(self.squadre[self.turni_staff.pop(0)], self.mercato_staff, self.caso_staff)
+        u = self.u
+        self.notizia(f"Staff medico: {u.medico.nome} (medico) e {u.preparatore.nome} (preparatore atletico).", "utente")
+        self._inizia_draft_iniziale()
+
+    def vista_staff(self, p):
+        if p is None:
+            return None
+        return {"id": p.id, "nome": p.nome, "ruolo": p.ruolo, "ruolo_nome": staff.NOMI_RUOLI[p.ruolo], "eta": p.eta,
+                "valori": [[staff.NOMI_COMPETENZE[k], v] for k, v in p.valori.items()],
+                "indice": round(p.indice), "club": self.nome(p.squadra) if p.squadra is not None else None}
+
+    def staff_club(self, numero):
+        s = self.squadre[numero]
+        d = {r: self.vista_staff(staff.attuale(s, r)) for r in staff.RUOLI}
+        a = self._allenatore_in_campo(numero) if s.tecnico is not None else None
+        if a is not None:
+            d["prep_tecnico"] = round(a.comp["prep_fisica"])
+            d["preparazione"] = round(mp.preparazione(a, staff.profilo(s)))
+        return d
+
+    def staff_liberi(self):
+        return {r: [self.vista_staff(p) for p in sorted(self.mercato_staff.liberi(r), key=lambda p: -p.indice)]
+                for r in staff.RUOLI}
 
     # ------------------------------------------------------------ draft (LEG07, LEG09)
     def _inizia_draft_iniziale(self):
@@ -451,6 +522,7 @@ class Lega:
                 sq["allenatore"] = self._stile(s.tecnico)
             else:
                 sq["allenatore"] = sd.dai_mandato(s, sq, self.regole, DATI, self.rnd)
+            sq["staff"] = staff.profilo(s)   # LEG84-LEG85
             self.per_motore.append(sq)
         self.campionato = self.esito = None
         self.mandato, self.meta_fatta = None, False
@@ -612,6 +684,15 @@ class Lega:
         info = {"ex_calciatori_entrati": 0}
         sd.fine_stagione_tecnici(self.squadre, classifica, self.tecnici, self.riserva, ritirati, self.regole, self.rnd,
                                  info, Counter(), premi=competizioni["premi"])
+        for tipo, numero, ruolo, uscito, entrato in staff.fine_stagione(self.squadre, classifica, self.mercato_staff,
+                                                                        self.caso_staff, utente=self.utente):
+            nome_ruolo = staff.NOMI_RUOLI[ruolo].lower()
+            if numero == self.utente:
+                self.notizia(f"Il tuo {nome_ruolo} {uscito.nome} si ritira: scegline un altro in estate.", "utente")
+            elif tipo == "cambio" or entrato is not None:
+                self.notizia(f"{self.nome(numero)}: nuovo {nome_ruolo}, {entrato.nome}"
+                             + (f" ({uscito.nome} si ritira)." if tipo == "ritiro" else f" al posto di {uscito.nome}."),
+                             "tecnici")
         premio = competizioni["premi"].get(self.utente)
         if premio and u.direttore is direttori[self.utente]:
             self.notizia(f"La proprietà apprezza il cammino in coppa: fiducia +{premio}.", "utente")
@@ -1127,7 +1208,7 @@ class Lega:
                     sc = DATI.schede[g.id]
                     d["intesa"] = round(i["valore"] + (sc.valore_in(posto) - sc.livello if posto else 0), 1) + 0.0
         return {"numero": numero, "nome": self.nome(numero), "colori": self.club[numero]["colori"],
-                "giocatori": giocatori, "tecnico": self.vista_tecnico(s.tecnico),
+                "giocatori": giocatori, "tecnico": self.vista_tecnico(s.tecnico), "staff": self.staff_club(numero),
                 "monte": round(mercato.monte(s), 2), "tetto": self._cifra_tetto(self.tetto),
                 "ruoli": {r: s.conta(r) for r in sd.RUOLI}, "minimi": self.regole.minimi,
                 "formazione": self.formazione(numero),
@@ -1326,6 +1407,7 @@ class Lega:
              "tetto": self._cifra_tetto(self.tetto), "tipo_tetto": self.tipo_tetto,
              "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
              "tecnico": self.vista_tecnico(u.tecnico), "rosa": len(u.rosa), "livello": self.livello,
+             "staff": self.staff_club(self.utente),
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre]}
         c = self.campionato
@@ -1336,6 +1418,8 @@ class Lega:
         if fase == "tecnico_iniziale":
             d["posizione_draft"] = u.posizione_iniziale
             d["tecnici"] = self.tecnici_liberi()
+        elif fase == "staff_iniziale":
+            d["staff_liberi"] = self.staff_liberi()
         elif fase in ("draft_iniziale", "draft"):
             dr_ = self.draft
             n = len(self.squadre)
@@ -1367,6 +1451,7 @@ class Lega:
                                       "forza": round(self.squadre[n].forza(), 1)} for n in self.club_offerti]
         elif fase == "tecnico":
             d["tecnici"] = self.tecnici_liberi()
+            d["staff_liberi"] = self.staff_liberi()
         elif fase == "rinnovi":
             d["scadenze"] = []
             for id_ in self.in_scadenza:
@@ -1427,6 +1512,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "rosa": lambda: L.rosa(a.get("club")),
             "scheda": lambda: L.scheda(a["id"]),
             "tecnici": lambda: L.tecnici_liberi(),
+            "staff_liberi": lambda: L.staff_liberi(),
             "tecnico": lambda: L.vista_tecnico(next(t for t in L.tecnici if t.id == a["id"])),
             "classifica": lambda: L.classifica(),
             "calendario": lambda: L.calendario(),
@@ -1442,6 +1528,8 @@ def api(comando, argomenti="{}", avanzamento=None):
         azioni = {
             "scegli_tecnico": lambda: L.scegli_tecnico(a["id"]),
             "tieni_tecnico": lambda: L.tieni_tecnico(),
+            "scegli_staff": lambda: L.scegli_staff(a["id"]),
+            "conferma_staff": lambda: L.conferma_staff(),
             "scegli_giocatore": lambda: L.scegli_giocatore(a["id"]),
             "scelta_automatica": lambda: L.scelta_automatica(),
             "completa_draft": lambda: L.completa_draft(),

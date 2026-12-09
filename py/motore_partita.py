@@ -28,6 +28,8 @@ Salute e carichi (DEC09, LEG51-LEG58): energia in gara, condizione tra le partit
 La condizione (0-100) cala con i minuti e risale ogni settimana; chi parte sotto 100 comincia con meno energia e
 rischia di più. Infortuni in partita (falli subiti, sforzi con poca energia) e in settimana; gravità in quattro
 classi, cambio forzato o squadra in dieci, ricaduta dopo il rientro. Lo stato vive in gioca_campionato(salute=...).
+Staff medico (LEG84-LEG86, staff.py): nella squadra del motore "staff" = {prep, riab, diag}; il preparatore si combina
+con la preparazione fisica del tecnico (preparazione), il medico cambia durata, stima e ricaduta (nuovo_infortunio).
 
 Competizioni (DEC12, LEG59-LEG66): campionato a doppio girone e coppa a eliminazione diretta giocata in settimana
 (Coppa, Campionato.turno_coppa), con supplementari e rigori in parità (LEG83) e finale in campo neutro. Rosso diretto da 1 a
@@ -671,17 +673,18 @@ def scegli(pool, rnd):
 
 
 class InCampo:
-    def __init__(self, nome, formazione, allenatore, casa, salute=None, intesa=None):
+    def __init__(self, nome, formazione, allenatore, casa, salute=None, intesa=None, staff=None):
         """casa: True, False, oppure None in campo neutro (finale di coppa).
         salute: {id: (energia che manca all'inizio, rischio di infortunio)}; None = senza salute e infortuni.
-        intesa: intesa.StatoIntesa della carriera (LEG68-LEG72); None = senza intesa né familiarità."""
+        intesa: intesa.StatoIntesa della carriera (LEG68-LEG72); None = senza intesa né familiarità.
+        staff: staff medico del club {prep, riab, diag} per gli infortuni senza contatto (LEG85); None = senza."""
         self.nome, self.formazione, self.all, self.casa = nome, formazione, allenatore, casa
         self.intesa = intesa
         self.vantaggio_casa = 0.0 if casa is None else CASA if casa else -CASA
         f, c = allenatore.fil, allenatore.comp
         self.fattore_fatica = (0.85 + 0.3 * f["pressing"] / 100) * (1.15 - 0.3 * c["prep_fisica"] / 100)
         self.salute = salute
-        self.senza_contatto = 1.15 - 0.3 * c["prep_fisica"] / 100   # la preparazione fisica riduce questi
+        self.senza_contatto = senza_contatto(preparazione(allenatore, staff), staff)
         self.campo = [Interprete(s, d, p, l, cmp, self.adesione(ad, s), self.fatica90(s, d), 0, self.stato(s))
                       for s, d, p, l, cmp, ad in formazione.titolari]
         self.panchina = list(formazione.panchina)
@@ -1406,13 +1409,15 @@ class Partita:
 
 
 def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_ospite, seme, dati=None,
-                  registro=False, salute=None, campo_neutro=False, rigori=False, intesa=None, supplementari=False):
+                  registro=False, salute=None, campo_neutro=False, rigori=False, intesa=None, supplementari=False,
+                  staff=(None, None)):
     """salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni.
     campo_neutro: nessun vantaggio di casa. supplementari: in parità dopo 90 minuti due tempi da 15 (coppa, LEG83),
     nell'esito "supplementari": True e "gol_90". rigori: in parità alla fine serie di rigori (coppa, LEG59),
-    nell'esito come "rigori": (casa, ospite). intesa: intesa.StatoIntesa (LEG68-LEG72), None = senza."""
-    casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute, intesa)
-    ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute, intesa)
+    nell'esito come "rigori": (casa, ospite). intesa: intesa.StatoIntesa (LEG68-LEG72), None = senza.
+    staff: (casa, ospite) staff medico dei due club (LEG84-LEG85); None = senza."""
+    casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute, intesa, staff[0])
+    ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute, intesa, staff[1])
     partita = Partita(casa, ospite, seme, registro)
     esito = partita.gioca(dati, supplementari)
     if rigori and esito["gol"][0] == esito["gol"][1]:
@@ -1436,6 +1441,16 @@ RIENTRO = 75.0                # condizione al rientro da un infortunio grave o g
 GRAVITA = (                   # nome, quota, giornate minime e massime, ampiezza della stima vista dal club
     ("lieve", 0.45, 1, 1, 0), ("media", 0.35, 2, 4, 1), ("grave", 0.16, 5, 12, 3), ("gravissima", 0.04, 20, 40, 8))
 SEGNO = (1.0, 2.0, 30)        # gravissimi: da 1 a 2 punti permanenti, uno in più dopo i 30 anni
+# Staff medico (LEG85). Valori da 1 a 100; gli effetti sono centrati su CENTRO_STAFF, circa la media dello staff
+# assunto e della preparazione combinata, così la lega resta in media com'era senza staff (LEG57).
+# Tarati il 09/12/2026 (8 leghe x 10 stagioni): con 0,3/0,3/0,8 il quarto migliore perdeva l'11-12% di giornate in
+# meno del peggiore; con 0,7/0,7/1,2 il 21%.
+CENTRO_STAFF = 60.0
+PESO_MIGLIORE = 0.7           # preparazione combinata: il migliore tra tecnico e preparatore, l'altro per il resto
+PREVENZIONE = 0.7             # infortuni senza contatto con lo staff: x(1 + PREVENZIONE x (0,6 - preparazione/100))
+RIABILITAZIONE = 0.7          # durata di medi, gravi e gravissimi: x0,72 con riabilitazione 100, x1,28 con 20
+DIAGNOSI_STIMA = 1.0          # ampiezza della stima: x0,6 con diagnosi 100, x1,4 con 20
+DIAGNOSI_RICADUTA = 1.2       # rischio di ricaduta: da 1,26 (diagnosi 100) a 1,74 volte (20); 1,5 con 60
 RIPOSO = (90.0, 0.15)         # sotto questa condizione: punti di svantaggio nella scelta per punto (rotazione 50)
 PAUSA_ESTIVA = 10             # settimane tra una stagione e l'altra
 
@@ -1449,6 +1464,7 @@ class Salute:
     gravita: str = ""         # ultimo infortunio
     stima: tuple = ()         # intervallo di giornate visto dal club (LEG54)
     segno: float = 0.0        # punti permanenti persi (gravissimi), da togliere a fine stagione
+    fattore_ricaduta: float = RICADUTA[1]   # rischio nelle giornate dopo il rientro, secondo la diagnosi (LEG85)
 
 
 def suscettibilita(id_):
@@ -1459,27 +1475,58 @@ def suscettibilita(id_):
 def rischio(stato, id_, eta):
     r = suscettibilita(id_) * (1 + RISCHIO_ETA[1] * max(0, eta - RISCHIO_ETA[0]))
     r *= 1 + (100 - stato.condizione) / RISCHIO_CONDIZIONE
-    return r * RICADUTA[1] if stato.ricaduta > 0 else r
+    return r * stato.fattore_ricaduta if stato.ricaduta > 0 else r
 
 
-def recupera(stato, scheda, allenatore, eta, meta=False):
+def senza_contatto(prep, staff=None):
+    """Moltiplicatore degli infortuni senza contatto (LEG53). Senza staff come prima della LEG84; con lo staff
+    centrato sulla preparazione combinata media (LEG85)."""
+    if not staff or staff.get("prep") is None:
+        return 1.15 - 0.3 * prep / 100
+    return 1 + PREVENZIONE * (CENTRO_STAFF - prep) / 100
+
+
+def preparazione(allenatore, staff=None):
+    """Preparazione fisica della squadra (ALL018, LEG85): con il preparatore il migliore dei due conta PESO_MIGLIORE
+    e l'altro il resto; senza staff quella del tecnico."""
+    p = allenatore.comp["prep_fisica"]
+    if not staff or staff.get("prep") is None:
+        return p
+    basso, alto = sorted((p, staff["prep"]))
+    return PESO_MIGLIORE * alto + (1 - PESO_MIGLIORE) * basso
+
+
+def recupera(stato, scheda, allenatore, eta, meta=False, prep=None):
     """Una settimana: risale una quota di ciò che manca a 100 (CAL036, ALL018, età). meta: mezza settimana, nelle
-    settimane con la coppa (LEG60): due metà valgono una settimana."""
+    settimane con la coppa (LEG60): due metà valgono una settimana. prep: preparazione combinata con lo staff
+    (preparazione); None = quella del tecnico."""
+    prep = allenatore.comp["prep_fisica"] if prep is None else prep
     r = min(1.0, RECUPERO * (0.7 + 0.6 * scheda.cap.get("CAL036", 50) / 100)
-            * (0.85 + 0.3 * allenatore.comp["prep_fisica"] / 100) * max(0.5, 1 - 0.04 * max(0, eta - 30)))
+            * (0.85 + 0.3 * prep / 100) * max(0.5, 1 - 0.04 * max(0, eta - 30)))
     if meta:
         r = 1 - math.sqrt(1 - r)
     stato.condizione += r * (100 - stato.condizione)
 
 
-def nuovo_infortunio(stato, eta, rnd):
-    """Gravità, durata e stima del club (LEG54); segno permanente per i gravissimi (LEG56)."""
+def nuovo_infortunio(stato, eta, rnd, staff=None):
+    """Gravità, durata e stima del club (LEG54); segno permanente per i gravissimi (LEG56).
+    staff: quello del club (LEG85): la riabilitazione accorcia o allunga medi, gravi e gravissimi, la diagnosi
+    restringe la stima e abbassa il rischio di ricaduta. None = come un medico da 50."""
     x, cumulata = rnd.random(), 0.0
     for nome, quota, minimo, massimo, ampiezza in GRAVITA:
         cumulata += quota
         if x < cumulata:
             break
     durata = rnd.randint(minimo, massimo)
+    riab = (staff or {}).get("riab")
+    diag = (staff or {}).get("diag")
+    if riab is not None and nome != "lieve":
+        durata = max(1, round(durata * (1 + RIABILITAZIONE * (CENTRO_STAFF - riab) / 100)))
+    if diag is not None:
+        ampiezza = round(ampiezza * (1 + DIAGNOSI_STIMA * (CENTRO_STAFF - diag) / 100))
+        stato.fattore_ricaduta = 1 + (RICADUTA[1] - 1) * (1 + DIAGNOSI_RICADUTA * (CENTRO_STAFF - diag) / 100)
+    else:
+        stato.fattore_ricaduta = RICADUTA[1]
     basso = max(1, durata - rnd.randint(0, ampiezza))
     stato.fuori, stato.gravita, stato.stima = max(stato.fuori, durata), nome, (basso, basso + ampiezza)
     if nome == "gravissima":
@@ -1738,7 +1785,8 @@ class Campionato:
                 salute[gid].condizione -= CONDIZIONE_PARTITA * st["minuti"] / 90 * (0.85 + 0.3 * pressing / 100)
                 if st["infortunio"]:
                     eta = sq.get("eta", {}).get(gid, 27)
-                    self.infortuni.append((gid, squadra_del_giocatore[gid], *nuovo_infortunio(salute[gid], eta, rnd),
+                    self.infortuni.append((gid, squadra_del_giocatore[gid],
+                                           *nuovo_infortunio(salute[gid], eta, rnd, sq.get("staff")),
                                            st["infortunio"], numero_giornata))
             n = sanziona(gid, st, gialli, squalificati, soglia, rnd)
             if n:
@@ -1770,7 +1818,8 @@ class Campionato:
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
                               rnd.getrandbits(32), dati, registro=bool(self.segui),
-                              salute=in_gara if salute is not None else None, intesa=intesa)
+                              salute=in_gara if salute is not None else None, intesa=intesa,
+                              staff=(squadre[a].get("staff"), squadre[b].get("staff")))
             if intesa is not None:
                 intesa.registra(e["giocatori"])
             ga, gb = e["gol"]
@@ -1818,16 +1867,18 @@ class Campionato:
             if salute is not None:
                 for sq in squadre:
                     for s, _ in sq["rosa"]:
-                        recupera(salute[s.id], s, sq["allenatore"], sq.get("eta", {}).get(s.id, 27), meta=True)
+                        recupera(salute[s.id], s, sq["allenatore"], sq.get("eta", {}).get(s.id, 27), meta=True,
+                                 prep=preparazione(sq["allenatore"], sq.get("staff")))
             self.turno_coppa(numero_giornata)
         if salute is not None:  # la settimana: recupero, rientri, ricadute, allenamento
             for i, sq in enumerate(squadre):
                 allenatore, eta = sq["allenatore"], sq.get("eta", {})
-                senza_contatto = 1.15 - 0.3 * allenatore.comp["prep_fisica"] / 100
+                prep = preparazione(allenatore, sq.get("staff"))
+                fattore_contatto = senza_contatto(prep, sq.get("staff"))
                 for s, _ in sq["rosa"]:
                     stato = salute[s.id]
                     e_ = eta.get(s.id, 27)
-                    recupera(stato, s, allenatore, e_, meta=settimana_di_coppa)
+                    recupera(stato, s, allenatore, e_, meta=settimana_di_coppa, prep=prep)
                     if stato.ricaduta > 0:
                         stato.ricaduta -= 1
                     if s.id in infortunati:
@@ -1837,8 +1888,8 @@ class Campionato:
                             stato.ricaduta = RICADUTA[0]
                             if stato.gravita in ("grave", "gravissima"):
                                 stato.condizione = min(stato.condizione, RIENTRO)
-                    elif stato.fuori == 0 and rnd.random() < INFORTUNIO_SETTIMANA * rischio(stato, s.id, e_) * senza_contatto:
-                        self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd), "allenamento",
+                    elif stato.fuori == 0 and rnd.random() < INFORTUNIO_SETTIMANA * rischio(stato, s.id, e_) * fattore_contatto:
+                        self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd, sq.get("staff")), "allenamento",
                                                numero_giornata))
         if intesa is not None:   # la settimana: intesa e familiarità crescono con la pratica condivisa (LEG69)
             intesa.settimana(squadre)
@@ -1866,7 +1917,8 @@ class Campionato:
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
                               rnd.getrandbits(32), self.dati, registro=bool(self.segui),
                               salute=in_gara if salute is not None else None, campo_neutro=finale, rigori=True,
-                              intesa=self.intesa, supplementari=SUPPLEMENTARI)
+                              intesa=self.intesa, supplementari=SUPPLEMENTARI,
+                              staff=(squadre[a].get("staff"), squadre[b].get("staff")))
             if self.intesa is not None:
                 self.intesa.registra(e["giocatori"])
             ga, gb = e["gol"]
