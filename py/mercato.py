@@ -199,7 +199,9 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
             if len(s.rosa) >= ROSA_MASSIMA_IA:
                 continue
             stimato = valuta(s, g)
-            titolare = stimato > soglie[s.numero].get(g.ruolo, -1.0)
+            # LEG103: un nuovo titolare costa il tempo per costruire intesa e familiarità (chi torna no)
+            inserimento = getattr(s, "inserimento", 0.0) if g.ex_squadra != s.numero else 0.0
+            titolare = stimato - inserimento > soglie[s.numero].get(g.ruolo, -1.0)
             limite = limiti[s.numero]
             taglio = None
             if monte(s) + richiesta > limite:

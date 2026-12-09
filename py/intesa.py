@@ -7,7 +7,9 @@ Stato della carriera che vive tra le stagioni, come la salute. Il motore partita
 - effetto in partita (LEG70): per ogni giocatore l'intesa media con i compagni vicini in campo, (media − 50) × EFFETTO,
   solo nelle fasi di squadra (motore_partita.FASI_INTESA); tiro, dribbling, duelli aerei e parate non cambiano;
 - familiarità con il sistema del tecnico, da 0 a 100 (LEG71): riduce la penalità di stile dell'adesione (MOT023);
-- memoria (LEG72): chi si ritrova riparte da MEMORIA volte il valore di prima.
+- memoria (LEG72): chi si ritrova riparte da MEMORIA volte il valore di prima;
+- adattamento delle tendenze (LEG101): ogni settimana le tendenze si spostano verso le richieste del tecnico nel
+  posto e nel compito in cui il giocatore gioca, fino a ESCURSIONE punti dalle tendenze di partenza.
 Nessun numero casuale: a parità di partite l'esito è identico a quello senza intesa salvo l'effetto voluto.
 """
 import statistics
@@ -24,6 +26,10 @@ MASSIMO = 1.5
 RIDUZIONE = 0.6             # quota della penalità di stile tolta a familiarità 100
 MEMORIA = 0.7
 SOGLIA_MEMORIA = 40.0       # in memoria solo le coppie che valgono qualcosa
+ADATTA = True               # LEG101: le tendenze si adattano al tecnico (False per le prove senza)
+ESCURSIONE = 15.0           # punti massimi di spostamento per dimensione dalle tendenze di partenza
+TASSO_TENDENZE = 0.015      # spostamento settimanale a pratica piena: (richiesta − tendenza) × tasso × fattori
+ETA_TENDENZE = (21, 33, 1.3, 0.7)   # fino a 21 anni ×1,3, poi in linea fino a ×0,7 a 33
 REPARTO = {"POR": 0, "DC": 1, "TER": 1, "MED": 2, "CC": 2, "TRQ": 3, "ALA": 3, "ATT": 4}
 # Le fasi in cui conta sono motore_partita.FASI_INTESA.
 
@@ -47,6 +53,13 @@ class StatoIntesa:
         self.cooperazione = {}  # id -> CAL048
         self.nazioni = nazioni or {}
         self.minuti, self.insieme = {}, {}
+        self.spostamenti = {}   # id -> {tendenza: punti} rispetto alle tendenze di partenza (LEG101)
+        self.ruolo = {}         # id -> (posto, compito) dell'ultima partita giocata
+
+    def __setstate__(self, stato):   # salvataggi di prima della LEG101: tendenze ancora di partenza
+        self.__dict__.update(stato)
+        self.__dict__.setdefault("spostamenti", {})
+        self.__dict__.setdefault("ruolo", {})
 
     def __getstate__(self):
         stato = dict(self.__dict__)
@@ -104,6 +117,9 @@ class StatoIntesa:
         ids = set(ids)
         self.memoria = {k: v for k, v in self.memoria.items() if k[0] not in ids and k[1] not in ids}
         self.memoria_tecnici = {k: v for k, v in self.memoria_tecnici.items() if k[0] not in ids}
+        for gid in ids:
+            self.spostamenti.pop(gid, None)
+            self.ruolo.pop(gid, None)
 
     # -------------------------------------------- in partita
     def coppia(self, a, b):
@@ -143,6 +159,8 @@ class StatoIntesa:
         for gid, st in giocatori.items():
             if st["minuti"] > 0:
                 self.minuti[gid] = self.minuti.get(gid, 0) + st["minuti"]
+                if st.get("compito") is not None:
+                    self.ruolo[gid] = (st["posto"], st["compito"])
                 per_squadra.setdefault(st["squadra"], []).append(
                     (gid, st["posto"], st["entrato"], st["entrato"] + st["minuti"]))
         for lista in per_squadra.values():
@@ -155,8 +173,11 @@ class StatoIntesa:
                         k = chiave(a, b)
                         self.insieme[k] = self.insieme.get(k, 0.0) + m * (1.0 if vicini(pa, pb) else LONTANI)
 
-    def settimana(self, squadre):
-        """Fine settimana: crescita di intesa e familiarità con la pratica condivisa (LEG69, LEG71)."""
+    def settimana(self, squadre, richieste=None):
+        """Fine settimana: crescita di intesa e familiarità con la pratica condivisa (LEG69, LEG71); con
+        richieste(posto, compito, allenatore) -> {dimensione: richiesta} anche l'adattamento delle tendenze (LEG101)."""
+        if richieste is not None and ADATTA and getattr(self, "adatta", True):
+            self.adatta(squadre, richieste)
         comunica = [0.7 + 0.6 * sq["allenatore"].comp.get("comunicazione", 50) / 100 for sq in squadre]
         insegna = [0.7 + 0.6 * sq["allenatore"].comp.get("ins_tattico", 50) / 100 for sq in squadre]
         coop, club, insieme = self.cooperazione, self.club, self.insieme
@@ -171,6 +192,41 @@ class StatoIntesa:
             pratica = PRATICA_ROSA + PRATICA_CAMPO * min(1.0, self.minuti.get(gid, 0) / 90)
             self.familiarita[gid] = min(100.0, f + (100 - f) * TASSO_FAMILIARITA * pratica * insegna[i])
         self.minuti, self.insieme = {}, {}
+
+    def adatta(self, squadre, richieste):
+        """LEG101: le tendenze si spostano verso quello che il tecnico chiede nel posto e nel compito dell'ultima
+        partita (chi non ha ancora giocato: posizione principale, richieste del tecnico). Pratica come per la
+        familiarità; fattori: insegnamento tattico del tecnico (ALL017) ed età. I portieri non cambiano."""
+        import motore_partita as mp
+        e0, e1, f0, f1 = ETA_TENDENZE
+        for sq in squadre:
+            a = sq["allenatore"]
+            insegna = 0.7 + 0.6 * a.comp.get("ins_tattico", 50) / 100
+            eta = sq.get("eta", {})
+            cache = {}
+            for s, _ in sq["rosa"]:
+                if s.posizione == "POR":
+                    continue
+                ruolo = self.ruolo.get(s.id, (s.posizione, None))
+                if ruolo not in cache:
+                    cache[ruolo] = richieste(ruolo[0], ruolo[1], a)
+                req = cache[ruolo]
+                e = eta.get(s.id, 27)
+                f_eta = f0 if e <= e0 else f1 if e >= e1 else f0 + (f1 - f0) * (e - e0) / (e1 - e0)
+                pratica = PRATICA_ROSA + PRATICA_CAMPO * min(1.0, self.minuti.get(s.id, 0) / 90)
+                k = TASSO_TENDENZE * pratica * insegna * f_eta
+                sp = self.spostamenti.setdefault(s.id, {})
+                for d, tat in mp.DIM_TAT.items():
+                    if d not in req:
+                        continue
+                    base = s.tat.get(tat, 50.0)
+                    ora = sp.get(tat, 0.0)
+                    obiettivo = max(-ESCURSIONE, min(ESCURSIONE, req[d] - base))
+                    sp[tat] = ora + (obiettivo - ora) * k
+
+    def tendenze(self, gid):
+        """Spostamenti delle tendenze del giocatore ({tendenza: punti}) o None (LEG101)."""
+        return self.spostamenti.get(gid)
 
     # -------------------------------------------- per il gioco e le statistiche
     def squadra(self, titolari):

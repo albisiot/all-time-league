@@ -14,6 +14,8 @@
   (proposte_all_utente), controproposte dopo un rifiuto, finestra di metà stagione (Finestra con massimo 2 proposte),
   scelte del prossimo draft annuale come elementi di scambio (Scelta): nelle valutazioni una scelta fa da giocatore
   virtuale con il valore atteso del giocatore che porterà, sull'orizzonte del direttore.
+- Inserimento dei nuovi (LEG103): ogni nuovo arrivo che entra nell'undici costa al club il tempo per costruire intesa
+  e familiarità, più caro quanto più il club è affiatato (prepara_inserimento prima di ogni finestra).
 """
 import itertools
 import math
@@ -35,6 +37,8 @@ PANCHINA = 7               # riserve che contano
 RIMPIAZZO = 10.0           # una riserva vale per quanto supera la forza media della lega meno questi punti
 PESO_SPAZIO = 0.03         # punti per credito liberato nel tetto (negativo se il monte sale)
 MODULI = {}                # moduli del simulatore: li imposta simula_draft.py all'import
+INSERIMENTO = 0.06         # LEG103: punti per titolare arrivato per punto di affiatamento del club sopra il riferimento
+AFFIATAMENTO_RIF = 55.0    # intesa media che un nuovo titolare ha in media nella prima stagione
 REPARTI = {"Portiere": "in porta", "Difensore": "in difesa", "Centrocampista": "a centrocampo",
            "Attaccante": "in attacco"}
 
@@ -200,14 +204,44 @@ def dopo(rosa, cede, riceve):
     return [g for g in rosa if g.id not in via] + list(riceve)
 
 
-def guadagno(rosa, cede, riceve, valori, tetto):
-    """Quanto migliora la squadra secondo i valori dati: undici, panchina e spazio nel tetto."""
+def affiatamento(s, stato):
+    """Intesa media tra le coppie dei titolari del club (LEG68)."""
+    s.forza()
+    ids = sorted(s.titolari)
+    valori = [stato.coppia(a, b) for i, a in enumerate(ids) for b in ids[i + 1:]]
+    return sum(valori) / len(valori) if valori else 0.0
+
+
+def prepara_inserimento(squadre, stato, frazione=1.0):
+    """LEG103: prima di una finestra, il costo dell'inserimento per ogni nuovo titolare del club, in punti di
+    giocatore: perdita prevista in partita per intesa e familiarità che ripartono, per la parte di stagione in cui
+    conta (frazione), divisa per le stagioni dell'orizzonte del direttore. stato None: nessun costo."""
+    for s in squadre:
+        if stato is None or not INSERIMENTO:
+            s.inserimento = 0.0
+            continue
+        m = affiatamento(s, stato)
+        s.inserimento = INSERIMENTO * max(0.0, m - AFFIATAMENTO_RIF) * frazione / stagioni_di(s)
+
+
+def costo_inserimento(club, riceve, titolari):
+    """Costo per l'undici dei nuovi arrivi che vi entrano (LEG103)."""
+    c = getattr(club, "inserimento", 0.0) if club is not None else 0.0
+    if not c or not titolari:
+        return 0.0
+    return c * sum(1 for g in riceve if not isinstance(g, Scelta) and g.id in titolari) / len(titolari)
+
+
+def guadagno(rosa, cede, riceve, valori, tetto, club=None):
+    """Quanto migliora la squadra secondo i valori dati: undici, panchina e spazio nel tetto; con club anche il
+    costo dell'inserimento dei nuovi titolari (LEG103)."""
     u0, p0, t0 = bilancio(rosa, valori)
     nuova = dopo(rosa, cede, riceve)
     u1, p1, t1 = bilancio(nuova, valori)
     spazio = sum(g.stipendio for g in cede) - sum(g.stipendio for g in riceve)
     peso_spazio = PESO_SPAZIO if math.isfinite(tetto) else 0.0
-    return u1 - u0 + PESO_PANCHINA * (p1 - p0) + peso_spazio * spazio, (rosa, t0, nuova, t1)
+    return (u1 - u0 + PESO_PANCHINA * (p1 - p0) + peso_spazio * spazio - costo_inserimento(club, riceve, t1),
+            (rosa, t0, nuova, t1))
 
 
 def ostacoli(a, b, cede_a, cede_b, tetto, rosa_massima_a, rosa_massima_b, nome=None):
@@ -304,8 +338,8 @@ def valuta(s, altro, cede, riceve, tetto, rnd, rifiuti=0):
     Restituisce (accetta, motivo, guadagno_proprio, guadagno_altro) secondo le stime di s (LEG80)."""
     coinvolti = valutata(s) + valutata(altro)
     valori = {g.id: valore_di(s, g, rnd) for g in coinvolti}
-    mio, (rosa, t0, nuova, t1) = guadagno(valutata(s), cede, riceve, valori, tetto)
-    suo, _ = guadagno(valutata(altro), riceve, cede, valori, tetto)
+    mio, (rosa, t0, nuova, t1) = guadagno(valutata(s), cede, riceve, valori, tetto, s)
+    suo, _ = guadagno(valutata(altro), riceve, cede, valori, tetto, altro)
     richiesta = SOGLIA + RIALZO * rifiuti
     if mio < richiesta:
         reparto, calo = _calo_reparto(rosa, t0, nuova, t1, valori)
@@ -402,11 +436,12 @@ CEDIBILI_IA = 6        # riserve del proponente tra cui sceglie che cosa offrire
 MARGINE_BERSAGLIO = 1.0  # un bersaglio deve valere almeno tanto più del titolare peggiore del suo reparto
 
 
-def _guadagno_rapido(rosa, base, cede, riceve, valori, tetto):
-    u1, p1, _ = bilancio(dopo(rosa, cede, riceve), valori)
+def _guadagno_rapido(rosa, base, cede, riceve, valori, tetto, club=None):
+    u1, p1, t1 = bilancio(dopo(rosa, cede, riceve), valori)
     spazio = sum(g.stipendio for g in cede) - sum(g.stipendio for g in riceve)
     peso_spazio = PESO_SPAZIO if math.isfinite(tetto) else 0.0
-    return u1 - base[0] + PESO_PANCHINA * (p1 - base[1]) + peso_spazio * spazio
+    return (u1 - base[0] + PESO_PANCHINA * (p1 - base[1]) + peso_spazio * spazio
+            - costo_inserimento(club, riceve, t1))
 
 
 def proposta_del_computer(s, altri, tetto, rnd, rosa_massima_s, rosa_massima, esclusi=(), stima_altro=None,
@@ -463,17 +498,17 @@ def proposta_del_computer(s, altri, tetto, rnd, rosa_massima_s, rosa_massima, es
                        [cede + [x] for _, cede in sorted(da_migliorare, key=lambda z: -z[0])[:AGGIUNTE]
                         for x in aggiunte if x is not cede[0]])
             for cede in offerte:
-                mio = _guadagno_rapido(rosa_s, base_s, cede, [t], valori, tetto)
+                mio = _guadagno_rapido(rosa_s, base_s, cede, [t], valori, tetto, s)
                 if mio < SOGLIA or (migliore is not None and mio <= migliore[3]):
                     continue
-                suo = _guadagno_rapido(valutata(o), basi[o.numero], [t], cede, valori, tetto)
+                suo = _guadagno_rapido(valutata(o), basi[o.numero], [t], cede, valori, tetto, o)
                 if suo > mio:
                     continue
                 suo_o = suo
                 if stima_altro is not None and (soglia_altro is not None or suo >= SOGLIA):
                     valori_o, base_o, base_s_o = lettura[o.numero]
-                    suo_o = _guadagno_rapido(valutata(o), base_o, [t], cede, valori_o, tetto)
-                    if soglia_altro is None and suo_o >= SOGLIA                             and _guadagno_rapido(rosa_s, base_s_o, cede, [t], valori_o, tetto) > suo_o:
+                    suo_o = _guadagno_rapido(valutata(o), base_o, [t], cede, valori_o, tetto, o)
+                    if soglia_altro is None and suo_o >= SOGLIA                             and _guadagno_rapido(rosa_s, base_s_o, cede, [t], valori_o, tetto, s) > suo_o:
                         continue
                 vicino = min(suo, suo_o) if soglia_altro is None else suo_o
                 if vicino < (SOGLIA if soglia_altro is None else soglia_altro):
@@ -646,7 +681,7 @@ def _candidati_avido(u, s, tetto, rosa_massima, veri, tentate):
         if ostacoli(u, s, cede_u, cede_s, tetto, rosa_massima, rosa_massima):
             continue
         # secondo la stima pubblica il club ci guadagnerebbe almeno la soglia
-        if guadagno(valutata(s), cede_s, cede_u, pubblici, tetto)[0] < SOGLIA:
+        if guadagno(valutata(s), cede_s, cede_u, pubblici, tetto, s)[0] < SOGLIA:
             continue
         validi.append((guadagno_vero, cede_u, cede_s))
         if len(validi) >= 1:

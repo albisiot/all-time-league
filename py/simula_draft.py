@@ -158,6 +158,7 @@ class Regole:
     intesa: bool = True        # con il motore: intesa tra compagni e familiarità con il tecnico (LEG68-LEG72)
     staff_medico: bool = True  # con la salute: medico e preparatore atletico dei club (LEG84-LEG86)
     osservatori: bool = True   # con lo staff: capo osservatore e analista dei club (LEG96-LEG100)
+    adattamento: bool = True   # con l'intesa: tendenze che si adattano, undici e mercato con l'intesa (LEG101-LEG103)
     allenamento: bool = True   # con il motore: il tecnico nella crescita e piani individuali (LEG87-LEG90)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
@@ -899,19 +900,41 @@ def statistiche_allenamento(squadre, esito, fattori, imparate):
     return {"giocatori": righe, "imparate": len(imparate)}
 
 
-def statistiche_intesa(squadre, esito, stato, forze):
+def statistiche_intesa(squadre, esito, stato, forze, dati=None):
     """LEG73: per ogni club a fine stagione intesa media tra gli 11 più impiegati, loro familiarità, forza della
-    rosa e posizione; per misurare quanto vale l'intesa a parità di forza."""
+    rosa e posizione; per misurare quanto vale l'intesa a parità di forza. LEG104: con dati anche l'adesione di
+    stile dei giocatori di movimento tra gli 11 con il tecnico del club nella loro posizione, con le tendenze
+    adattate e con quelle di partenza, e lo spostamento massimo medio delle tendenze."""
+    import motore_partita
     ordine = esito["classifica"]
     out = []
+    caso = random.Random(0)
     for i, s in enumerate(squadre):
         minuti = esito["giocatori"]
         ids = sorted((g.id for g in s.rosa), key=lambda x: -minuti.get(x, {}).get("minuti", 0))[:11]
         coppie = [stato.coppia(a, b) for k, a in enumerate(ids) for b in ids[k + 1:]]
         fam = [stato.familiarita.get(x, intesa_.BASE) for x in ids]
-        out.append({"intesa": statistics.fmean(coppie) if coppie else intesa_.BASE,
-                     "familiarita": statistics.fmean(fam) if fam else intesa_.BASE,
-                     "forza": forze[s.numero], "pos": ordine.index(i) + 1})
+        voce = {"intesa": statistics.fmean(coppie) if coppie else intesa_.BASE,
+                "familiarita": statistics.fmean(fam) if fam else intesa_.BASE,
+                "forza": forze[s.numero], "pos": ordine.index(i) + 1,
+                "tecnico": s.tecnico.id if s.tecnico is not None else None}
+        if dati is not None and s.tecnico is not None:
+            a = motore_partita.allenatore_di(s.tecnico, dati, caso)
+            con, senza, sp = [], [], []
+            for x in ids:
+                sc = dati.schede.get(x)
+                if sc is None or sc.posizione == "POR":
+                    continue
+                sposta = stato.tendenze(x)
+                f = stato.familiarita.get(x, intesa_.BASE)
+                for lista, spo in ((con, sposta), (senza, None)):
+                    ad = motore_partita.adesione(sc, sc.posizione, None, a, dati, spo)
+                    lista.append(stato.adesione(ad, 0.0, x, f))
+                sp.append(max((abs(v) for v in (sposta or {}).values()), default=0.0))
+            if con:
+                voce.update(stile=statistics.fmean(con), stile_base=statistics.fmean(senza),
+                            spostamento=statistics.fmean(sp))
+        out.append(voce)
     return out
 
 
@@ -1195,6 +1218,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
                 g.bloccato = False
         prima = {s.numero: [g.id for g in s.rosa] for s in squadre}
         scambi.prevedi(squadre, parziale)
+        scambi.prepara_inserimento(squadre, intesa_inserimento, 0.5)   # LEG103: resta mezza stagione
         if salute:
             scambi.segna_assenze(squadre, salute, len(squadre) - 1)
         finestra_meta["computer"] = scambi.tra_computer(squadre, valore_tetto, rnd, scambi.PROPOSTE_META,
@@ -1209,6 +1233,9 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     squalifiche = {}            # DEC12: le squalifiche non scontate passano alla stagione dopo (LEG65)
     stato_intesa = (intesa_.StatoIntesa({g["id"]: g.get("nazione_principale") for g in catalogo})
                     if (regole.intesa and regole.motore and dati is not None) else None)   # LEG68-LEG72
+    if stato_intesa is not None and not regole.adattamento:   # prove senza LEG101-LEG102
+        stato_intesa.adatta = stato_intesa.scelta = False
+    intesa_inserimento = stato_intesa if regole.adattamento else None   # LEG103
     ordine_coppa = [] if (regole.coppa and regole.motore and dati is not None) else None  # prima stagione: sorteggio
     for numero_stagione in range(1, regole.stagioni + 1):
         if salute:
@@ -1259,13 +1286,14 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         if esito is not None:
             stagione["competizioni"] = statistiche_competizioni(squadre, esito)
         if esito is not None and stato_intesa is not None:
-            stagione["intesa"] = statistiche_intesa(squadre, esito, stato_intesa, forze)
+            stagione["intesa"] = statistiche_intesa(squadre, esito, stato_intesa, forze, dati)
         # Fine stagione: età e ritiri (in rosa e tra gli svincolati)
         if esito is not None:
             titolari, rendimenti = prestazioni_stagione(esito, per_id)
             partite = esito["giornate"] * len(squadre) / 2
             stagione["gol_partita"] = sum(p["gol"] for p in esito["giocatori"].values()) / partite
             stagione["titolari_motore"] = len(titolari) / len(squadre)
+            stagione["emergenze"] = esito.get("emergenze", 0)
         else:
             titolari, rendimenti = set().union(*(s.titolari for s in squadre)), None
         if regole.conoscenza:
@@ -1323,6 +1351,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         liberi += candidati.rimasti()
         for s in squadre:
             s.scelte = scambi.nuove_scelte(s.numero, regole.giri_annuali)
+        scambi.prepara_inserimento(squadre, intesa_inserimento)   # LEG103: per scambi e svincolati
         if con_scambi:   # LEG91: finestra degli scambi tra i club del computer
             scambi.prevedi(squadre)
             fatti = scambi.tra_computer(squadre, valore_tetto, rnd, esclusi=esclusi_scambi)
@@ -1852,6 +1881,8 @@ def main():
                         help="con la salute: senza medico e preparatore atletico (LEG84-LEG86)")
     parser.add_argument("--senza-osservatori", action="store_true",
                         help="con lo staff: senza capo osservatore e analista (LEG96-LEG100)")
+    parser.add_argument("--senza-adattamento", action="store_true",
+                        help="con l'intesa: tendenze fisse, undici e mercato senza intesa (LEG101-LEG103)")
     parser.add_argument("--senza-scambi-computer", action="store_true",
                         help="senza scambi tra club del computer, finestra di metà stagione e scelte (LEG91-LEG94)")
     parser.add_argument("--senza-allenamento", action="store_true",
@@ -1901,7 +1932,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

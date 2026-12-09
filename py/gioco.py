@@ -35,6 +35,8 @@ import simula_draft as sd
 VERSIONE_SALVATAGGIO = 1
 SOGLIA_CAPACITA = 60   # conoscenza da cui si vedono le singole capacità, non solo le aree (LEG39, da tarare)
 SOGLIA_TENDENZE = 40   # conoscenza da cui si vedono le tendenze a parole (LEG39, da tarare)
+ADATTAMENTO_VISIBILE = 3   # LEG104: punti di spostamento di una tendenza da cui la scheda lo mostra
+ADATTAMENTO_NOTIZIA = 5    # punti di spostamento in una stagione per la notizia di fine stagione
 ROSA_MASSIMA = 30      # limite pratico della rosa dell'utente, come per i club del computer
 ELENCO = 80            # righe massime nelle liste di candidati e svincolati
 
@@ -699,6 +701,7 @@ class Lega:
         self.campionato = mp.Campionato(self.per_motore, DATI, self.rnd, salute=self.salute,
                                         coppa=self.ordine_coppa, squalifiche=self.squalifiche, intesa=self.stato_intesa)
         self.campionato.segui = {self.utente}
+        self.tendenze_inizio = {g.id: dict(self.stato_intesa.tendenze(g.id) or {}) for g in self.u.rosa}   # LEG104
         self.fase = "stagione"
 
     def descrivi_mandato(self):
@@ -790,6 +793,22 @@ class Lega:
         self.fase = "stagione"
 
     # ------------------------------------------------------------ fine stagione (LEG17, LEG35)
+    def _notizia_adattamento(self):
+        """LEG104: a fine stagione, i giocatori dell'utente le cui tendenze si sono spostate in modo visibile."""
+        inizio = getattr(self, "tendenze_inizio", None) or {}
+        voci = []
+        for g in self.u.rosa:
+            ora = self.stato_intesa.tendenze(g.id) or {}
+            prima = inizio.get(g.id, {})
+            delta = {k: v - prima.get(k, 0.0) for k, v in ora.items()}
+            a = self._adattamento(delta, ADATTAMENTO_NOTIZIA, 1)
+            if a:
+                voci.append((a[0][2], f"{g.nome} ({a[0][1]}, +{a[0][2]})"))
+        if voci:
+            voci.sort(key=lambda x: -x[0])
+            self.notizia("Adattamento al tecnico: " + ", ".join(v for _, v in voci[:5]) + ".", "utente")
+        self.tendenze_inizio = {}
+
     def _chiudi_stagione(self):
         """Come la fine stagione di carriera(): salute, rendimento, conoscenza, età e ritiri, tecnici e proprietà."""
         c = self.campionato
@@ -822,6 +841,7 @@ class Lega:
         for numero, g, pos in imparate:
             if numero == self.utente:
                 self.notizia(f"Allenamento: {g.nome} ora gioca anche da {NOMI_POSIZIONI[pos].lower()}.", "utente")
+        self._notizia_adattamento()   # LEG104
         ritirati = sd.invecchia([g for s in self.squadre for g in s.rosa] + self.liberi, titolari, self.rnd, rendimenti,
                                 fattori)
         self.stato_intesa.dimentica(g.id for g in ritirati)
@@ -1011,6 +1031,7 @@ class Lega:
             scambi.segna_assenze(self.squadre, self.salute, len(self.squadre) - 1)
         else:
             scambi.prevedi(self.squadre)
+        scambi.prepara_inserimento(self.squadre, self.stato_intesa, 0.5 if meta else 1.0)   # LEG103
         for x in scambi.tra_computer(self.squadre, self.tetto, self.rnd, f.massimo, esclusi={self.utente}):
             testo = (f"{self.nome(x['da'])} cede {self._elenca(x['cede_da'])} a {self.nome(x['a'])} "
                      f"per {self._elenca(x['cede_a'])}.")
@@ -1205,6 +1226,7 @@ class Lega:
             raise ValueError("Il mercato non è aperto")
         prima = {g.id: g.ex_squadra for g in self.liberi}
         rnd = self.rnd
+        scambi.prepara_inserimento(self.squadre, self.stato_intesa)   # LEG103
         self.liberi = mercato.mercato_svincolati(
             self.squadre, self.liberi, self.tetto, self.regole, rnd, self.contatori, sd.bisogno_posizione,
             valuta=lambda s, g: s.stima_attuale(g, rnd), chiave=sd.chiave_candidati(self.regole),
@@ -1336,8 +1358,11 @@ class Lega:
             if livello >= SOGLIA_CAPACITA:
                 d["capacita"] = sorted(([CAPACITA[k], round(max(1, min(99, v + delta)))]
                                         for k, v in scheda.cap.items() if k in CAPACITA), key=lambda x: -x[1])
+            spost = self.stato_intesa.tendenze(g.id)
             if livello >= SOGLIA_TENDENZE:
-                d["tendenze"] = self._tendenze(scheda)
+                d["tendenze"] = self._tendenze(scheda, spost)
+            if livello >= SOGLIA_TENDENZE or g.squadra == self.utente:
+                d["adattamento"] = self._adattamento(spost)
         if (livello >= SOGLIA_TENDENZE or g.squadra == self.utente) and not g.ritirato:
             posto = compito = None
             if g.squadra is not None:
@@ -1375,15 +1400,28 @@ class Lega:
                 "tecnico": a.nome if a is not None else None}
 
     @staticmethod
-    def _tendenze(scheda):
+    def _tendenze(scheda, spost=None):
         esito = []
         etichette = {tat: DIMENSIONI[dim] for dim, tat in mp.DIM_TAT.items()}
         etichette.update(TENDENZE_PORTIERI)
         for codice, (nome, basso, alto) in etichette.items():
             v = scheda.tat.get(codice)
+            if v is not None and spost:
+                v += spost.get(codice, 0.0)   # LEG101: tendenze adattate al tecnico
             if v is not None and (v <= 35 or v >= 65):
                 esito.append([nome, basso if v <= 35 else alto, v <= 20 or v >= 80])
         return esito
+
+    @staticmethod
+    def _adattamento(spost, soglia=ADATTAMENTO_VISIBILE, quante=2):
+        """LEG104: le tendenze che si sono spostate di più verso le richieste dei tecnici: [[dimensione, verso,
+        punti]], verso = l'estremo verso cui si è spostata."""
+        if not spost:
+            return []
+        dims = {tat: DIMENSIONI[d] for d, tat in mp.DIM_TAT.items()}
+        voci = sorted(((v, tat) for tat, v in spost.items() if tat in dims and abs(v) >= soglia),
+                      key=lambda x: -abs(x[0]))[:quante]
+        return [[dims[tat][0], dims[tat][2] if v > 0 else dims[tat][1], round(abs(v))] for v, tat in voci]
 
     def vista_tecnico(self, t):
         if t is None:
@@ -1426,13 +1464,14 @@ class Lega:
         if posto == "POR":   # i portieri non hanno tendenze di gioco: nessuna intesa da misurare
             return None
         familiarita = self.stato_intesa.familiarita_con(g.id, allenatore.id)   # LEG71: la penalità di stile cala
-        valore = self.stato_intesa.adesione(mp.adesione(scheda, posto, compito, allenatore, DATI) - allenatore.dissonanza,
-                                      allenatore.dissonanza, g.id, familiarita)
+        spost = self.stato_intesa.tendenze(g.id)   # LEG101: tendenze adattate al tecnico
+        valore = self.stato_intesa.adesione(mp.adesione(scheda, posto, compito, allenatore, DATI, spost)
+                                            - allenatore.dissonanza, allenatore.dissonanza, g.id, familiarita)
         contrasti = []
         if posto != "POR":
             richieste = mp.richieste_tendenze(posto, compito, allenatore, DATI)
             for d, tat in mp.DIM_TAT.items():
-                scarto = scheda.tat.get(tat, 50.0) - richieste[d]
+                scarto = mp.tendenza(scheda, tat, spost) - richieste[d]
                 if abs(scarto) >= 20:
                     nome, basso, alto = DIMENSIONI[d]
                     contrasti.append((abs(scarto), [nome, alto if scarto < 0 else basso, basso if scarto < 0 else alto]))
@@ -1451,12 +1490,14 @@ class Lega:
             fuori = {g.id for g, _ in sq["rosa"] if c.squalificati.get(g.id, 0) > 0
                      or (self.salute.get(g.id) and self.salute[g.id].fuori > 0)}
             rosa, allenatore, giovani = [x for x in sq["rosa"] if x[0].id not in fuori], sq["allenatore"], sq["giovani"]
+            scelta = c.per_scelta(numero, rosa)   # LEG101-LEG102: come la sceglierà il tecnico
         else:
             rosa = [(mp.scheda_di(g, DATI), g.valore - DATI.schede[g.id].livello) for g in s.rosa]
             allenatore = self._stile(s.tecnico)
             giovani = frozenset(g.id for g in s.rosa if g.eta <= mp.ETA_GIOVANI)
+            scelta = {"spostamenti": self.stato_intesa.spostamenti}
         try:
-            return mp.prepara_formazione(rosa, allenatore, DATI, giovani=giovani)
+            return mp.prepara_formazione(rosa, allenatore, DATI, giovani=giovani, **scelta)
         except (ValueError, KeyError, IndexError):
             return None
 

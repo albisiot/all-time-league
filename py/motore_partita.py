@@ -450,12 +450,17 @@ class Interprete:
         return sum(b.get(k, 40.0) * w for k, w in formula) - self.pen
 
 
-def punteggio_compito(scheda, compito, req_squadra):
+def tendenza(scheda, tat, spost=None):
+    """Tendenza del giocatore: quella di partenza più lo spostamento verso le richieste del tecnico (LEG101)."""
+    return scheda.tat.get(tat, 50.0) + (spost.get(tat, 0.0) if spost else 0.0)
+
+
+def punteggio_compito(scheda, compito, req_squadra, spost=None):
     """Quanto un calciatore è adatto a un compito: capacità richieste e tendenze vicine alle richieste."""
     cap = statistics.fmean(scheda.cap.get(c, 40.0) for c in compito.capacita) if compito.capacita else 50.0
     dist = 0.0
     for d, (a, b) in compito.richieste.items():
-        t = scheda.tat.get(DIM_TAT[d], 50.0)
+        t = tendenza(scheda, DIM_TAT[d], spost)
         dist += max(0.0, a - t, t - b)
     if compito.por015:
         t = scheda.tat.get("POR015", 50.0)
@@ -463,8 +468,10 @@ def punteggio_compito(scheda, compito, req_squadra):
     return cap - 0.15 * dist
 
 
-def assegna_compiti(posti, schede, allenatore, dati):
-    """Un compito per giocatore: prima i compiti preferiti del tecnico, poi il più adatto per posizione."""
+def assegna_compiti(posti, schede, allenatore, dati, spostamenti=None):
+    """Un compito per giocatore: prima i compiti preferiti del tecnico, poi il più adatto per posizione.
+    spostamenti: {id: spostamenti delle tendenze} (LEG101)."""
+    sp = spostamenti or {}
     compiti = [None] * len(posti)
     for cid in allenatore.compiti:
         c = dati.compiti.get(cid)
@@ -472,7 +479,7 @@ def assegna_compiti(posti, schede, allenatore, dati):
             continue
         candidati = [j for j, p in enumerate(posti) if compiti[j] is None and p in c.posizioni]
         if candidati:
-            j = max(candidati, key=lambda j: punteggio_compito(schede[j], c, None))
+            j = max(candidati, key=lambda j: punteggio_compito(schede[j], c, None, sp.get(schede[j].id)))
             compiti[j] = cid
     for j, p in enumerate(posti):
         if compiti[j] is None:
@@ -480,7 +487,8 @@ def assegna_compiti(posti, schede, allenatore, dati):
             if p == "POR":  # portiere: decide anche il tecnico
                 corta = allenatore.fil["costruzione"] >= 55
                 adatti = [c for c in adatti if (c.por015 == "corta") == corta] or adatti
-            compiti[j] = max(adatti, key=lambda c: punteggio_compito(schede[j], c, None)).id if adatti else ""
+            compiti[j] = (max(adatti, key=lambda c: punteggio_compito(schede[j], c, None, sp.get(schede[j].id))).id
+                          if adatti else "")
     return compiti
 
 
@@ -498,12 +506,13 @@ def richieste_tendenze(pos, compito, allenatore, dati):
     return esito
 
 
-def adesione(scheda, pos, compito, allenatore, dati):
-    """Punti persi giocando contro le proprie tendenze (0 se coerente, fino a −4)."""
+def adesione(scheda, pos, compito, allenatore, dati, spost=None):
+    """Punti persi giocando contro le proprie tendenze (0 se coerente, fino a −4); spost: spostamenti delle
+    tendenze verso le richieste del tecnico (LEG101)."""
     if pos == "POR":
         return 0.0
     richieste = richieste_tendenze(pos, compito, allenatore, dati)
-    dist = [abs(scheda.tat.get(tat, 50.0) - richieste[d]) for d, tat in DIM_TAT.items()]
+    dist = [abs(tendenza(scheda, tat, spost) - richieste[d]) for d, tat in DIM_TAT.items()]
     scala = 1.3 - 0.6 * statistics.fmean((allenatore.comp["ins_tattico"], allenatore.comp["comunicazione"],
                                           allenatore.comp["flessibilita"])) / 100
     stile = -0.25 * (statistics.fmean(dist) - 13) * scala
@@ -556,25 +565,33 @@ class Formazione:
     panchina: list    # (Scheda, delta)
 
 
-def prepara_formazione(rosa, allenatore, dati, panchina_max=9, giovani=frozenset(), riposo=None):
+def prepara_formazione(rosa, allenatore, dati, panchina_max=9, giovani=frozenset(), riposo=None, spostamenti=None,
+                       affiatati=None):
     """giovani: id dei giovani della rosa, favoriti nella scelta se il tecnico ha accettato il mandato (LEG32).
-    riposo: {id: punti} di svantaggio nella scelta per chi ha la condizione bassa (rotazione, LEG55)."""
+    riposo: {id: punti} di svantaggio nella scelta per chi ha la condizione bassa (rotazione, LEG55).
+    spostamenti: {id: spostamenti delle tendenze} (LEG101). affiatati: {id: punti} di vantaggio nella scelta per
+    l'intesa con i titolari della partita prima (LEG102)."""
     bonus = dict.fromkeys(giovani, allenatore.bonus_giovani) if allenatore.bonus_giovani and giovani else None
     if riposo:
         bonus = dict(bonus or {})
         for i, p in riposo.items():
             bonus[i] = bonus.get(i, 0.0) - p
+    if affiatati:
+        bonus = dict(bonus or {})
+        for i, p in affiatati.items():
+            bonus[i] = bonus.get(i, 0.0) + p
     modulo, scelta = scegli_modulo(rosa, allenatore, bonus)
     posti = MODULI_MOTORE[modulo]
     schede = [rosa[scelta[j]][0] for j in range(len(posti))]
-    compiti = assegna_compiti(posti, schede, allenatore, dati)
+    compiti = assegna_compiti(posti, schede, allenatore, dati, spostamenti)
+    sp = spostamenti or {}
     visti, titolari = {}, []
     for j, p in enumerate(posti):
         s, d = rosa[scelta[j]]
         visti[p] = visti.get(p, 0) + 1
         lato = ("sx" if visti[p] == 1 else "dx") if p in LATI_DOPPI and posti.count(p) == 2 else "c"
         titolari.append((s, d, p, lato, compiti[j],
-                         adesione(s, p, compiti[j], allenatore, dati) - allenatore.dissonanza))
+                         adesione(s, p, compiti[j], allenatore, dati, sp.get(s.id)) - allenatore.dissonanza))
     usati = set(scelta.values())
     resto = sorted((rosa[i] for i in range(len(rosa)) if i not in usati),
                    key=lambda x: -(x[0].livello + x[1]))
@@ -978,7 +995,8 @@ class Partita:
     def sostituisci(self, S, fuori, entra, pos, lato, compito):
         s, d = entra
         S.panchina.remove(entra)
-        ad = adesione(s, pos, compito, S.all, self.dati) if getattr(self, "dati", None) else 0.0
+        ad = (adesione(s, pos, compito, S.all, self.dati, S.intesa.tendenze(s.id) if S.intesa is not None else None)
+              if getattr(self, "dati", None) else 0.0)
         ad = S.adesione(ad - S.all.dissonanza, s) + S.all.dissonanza if S.intesa is not None else ad
         nuovo = Interprete(s, d, pos, lato, compito, ad, S.fatica90(s, d), self.minuto, S.stato(s))
         nuovo.oltre = self.oltre
@@ -1454,6 +1472,7 @@ RIABILITAZIONE = 0.7          # durata di medi, gravi e gravissimi: x0,72 con ri
 DIAGNOSI_STIMA = 1.0          # ampiezza della stima: x0,6 con diagnosi 100, x1,4 con 20
 DIAGNOSI_RICADUTA = 1.2       # rischio di ricaduta: da 1,26 (diagnosi 100) a 1,74 volte (20); 1,5 con 60
 RIPOSO = (90.0, 0.15)         # sotto questa condizione: punti di svantaggio nella scelta per punto (rotazione 50)
+SCELTA_INTESA = 0.5           # LEG102: peso nella scelta dell'undici dell'effetto dell'intesa con i titolari di prima
 PAUSA_ESTIVA = 10             # settimane tra una stagione e l'altra
 
 
@@ -1663,6 +1682,7 @@ class Campionato:
         self.squadra_del_giocatore = {g.id: i for i, sq in enumerate(squadre) for g, _ in sq["rosa"]}
         self.partite = []
         self.cache = {}
+        self.titolari_prima = {}         # i -> [(id, posto)] dei titolari dell'ultima partita (LEG102)
         self.giornate = list(calendario(n, rnd))
         self.numero_giornata = 0         # giornate già giocate
         self.ultima = []                 # partite dell'ultima giornata: {casa, ospite, gol, marcatori}
@@ -1692,6 +1712,7 @@ class Campionato:
         stato.setdefault("sanzioni", {"squalifiche": 0, "giornate": 0, "rossi_diretti": 0, "per_gialli": 0})
         stato.setdefault("coppa", None)
         stato.setdefault("ultima_coppa", None)
+        stato.setdefault("titolari_prima", {})   # LEG102
         stato.setdefault("segui", set())
         stato.setdefault("dettagli", {})
         stato.setdefault("dettagli_settimana", {})
@@ -1772,9 +1793,27 @@ class Campionato:
         chiave = (i, assenti, frozenset(riposo.items()) if riposo else None)
         if chiave not in self.cache:
             rosa = [x for x in sq["rosa"] if x[0].id not in assenti]
+            if len(rosa) < 11:   # emergenza: rientrano gli assenti che mancano da meno (prima gli squalificati)
+                self.emergenze = getattr(self, "emergenze", 0) + 1
+                fuori = sorted((x for x in sq["rosa"] if x[0].id in assenti),
+                               key=lambda x: (salute[x[0].id].fuori if salute is not None else 0,
+                                              squalificati.get(x[0].id, 0)))
+                rosa += fuori[:11 - len(rosa)]
             self.cache[chiave] = prepara_formazione(rosa, sq["allenatore"], self.dati,
-                                                    giovani=sq.get("giovani", frozenset()), riposo=riposo)
+                                                    giovani=sq.get("giovani", frozenset()), riposo=riposo,
+                                                    **self.per_scelta(i, rosa))
         return self.cache[chiave], in_gara
+
+    def per_scelta(self, i, rosa):
+        """Tendenze spostate (LEG101) e vantaggio dell'intesa con i titolari di prima (LEG102) per la scelta."""
+        intesa = self.intesa
+        if intesa is None:
+            return {}
+        prima = self.titolari_prima.get(i)
+        affiatati = None
+        if prima and SCELTA_INTESA and getattr(intesa, "scelta", True):
+            affiatati = {s.id: SCELTA_INTESA * intesa.effetto(s.id, s.posizione, prima) for s, _ in rosa}
+        return {"spostamenti": intesa.spostamenti, "affiatati": affiatati}
 
     def conserva(self, chiave, e, a, b):
         """Dettaglio di una partita per il gioco: statistiche, giocatori con minuti e voti, cronaca. Solo quando
@@ -1826,8 +1865,10 @@ class Campionato:
         intesa = self.intesa
         if intesa is not None:
             intesa.allinea_tecnici(squadre)   # un tecnico nuovo: la familiarità riparte (LEG71)
+            self.cache.clear()                # tendenze e intesa cambiano ogni settimana (LEG101, LEG102)
         for i, sq in enumerate(squadre):
             formazioni[i], dati_gara = self.schiera(i, self.squalificati, RIPOSO[0])
+            self.titolari_prima[i] = [(s.id, p) for s, _, p, _, _, _ in formazioni[i].titolari]
             in_gara.update(dati_gara)
             if salute is not None:
                 infortunati.update(g.id for g, _ in sq["rosa"] if salute[g.id].fuori > 0)
@@ -1913,7 +1954,7 @@ class Campionato:
                         self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd, sq.get("staff")), "allenamento",
                                                numero_giornata))
         if intesa is not None:   # la settimana: intesa e familiarità crescono con la pratica condivisa (LEG69)
-            intesa.settimana(squadre)
+            intesa.settimana(squadre, lambda p, c, a: richieste_tendenze(p, c, a, dati))
         for sq in squadre:   # la settimana: piani individuali di allenamento (LEG88)
             piani = sq.get("piani")
             if not piani:
@@ -1978,7 +2019,7 @@ class Campionato:
         return {"classifica": classifica, "punti": self.punti, "differenza": self.diff, "fatti": self.fatti,
                 "vinte": self.vinte, "pari": self.pari, "perse": self.perse,
                 "giocatori": self.giocatori, "partite": self.partite, "giornate": 2 * (self.n - 1),
-                "infortuni": self.infortuni, "indisponibili": self.indisponibili / (self.n * len(self.giornate)),
+                "infortuni": self.infortuni, "indisponibili": self.indisponibili / (self.n * len(self.giornate)), "emergenze": getattr(self, "emergenze", 0),
                 "coppa": coppa, "sanzioni": dict(self.sanzioni), "allenamento": dict(self.allenamento),
                 "allenatori": [sq["allenatore"] for sq in self.squadre],
                 "staff": [sq.get("staff") for sq in self.squadre]}

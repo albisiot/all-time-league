@@ -882,7 +882,7 @@ async function mostraPartita(chiave) {
     <h3>Cronaca</h3><div class="carta">${eventi || '<span class="tenue">Nessun evento</span>'}</div>`);
 }
 
-function schedaIntesa(i) {
+function schedaIntesa(i, adatta) {
   const chi = i.tuo ? "il tuo tecnico" : esc(i.tecnico);
   const totale = i.valore + i.ruolo;
   return `<div class="carta"><h3 style="margin-top:0">Intesa con ${chi}</h3>
@@ -890,8 +890,9 @@ function schedaIntesa(i) {
     ${i.posto ? `<p class="piccolo" style="margin:0">Gioca ${esc(i.posto)}${i.compito ? ` come ${esc(i.compito.toLowerCase())}` : ""}${i.ruolo ? ` · fuori ruolo ${segno(i.ruolo, 0)}` : ""} · stile ${segno(i.valore)}</p>`
       : `<p class="piccolo tenue" style="margin:0">Nel suo ruolo, con lo stile ${i.tuo ? "del tuo tecnico" : "di " + esc(i.tecnico)}.</p>`}
     ${i.contrasti.length ? `<div class="piccolo" style="margin-top:6px">${i.contrasti.map(([n, vuole, lui]) => `<div>${esc(n)}: il tecnico chiede di <b>${esc(vuole)}</b>, lui tende a ${esc(lui)}</div>`).join("")}</div>` : ""}
+    ${adatta && adatta.length ? `<p class="piccolo" style="margin:6px 0 0">Si sta adattando al tecnico: ${adatta.map(([n, verso, p]) => `${esc(n.toLowerCase())}, più <b>${esc(verso)}</b> (+${p})`).join("; ")}</p>` : ""}
     ${i.mandato > 0 ? `<p class="tenue piccolo" style="margin:6px 0 0">Il mandato chiede al tecnico cose lontane dalla sua filosofia: ${segno(-i.mandato, 2)} a tutti.</p>` : ""}
-    <p class="tenue piccolo" style="margin:6px 0 0">Conta lo scarto tra le tendenze del giocatore e quanto chiede il tecnico; un tecnico che comunica bene ed è flessibile lo riduce, un giocatore disciplinato lo sente meno, e cala con la familiarità con il sistema${i.familiarita != null ? ` (ora ${i.familiarita}/100)` : ""}.</p></div>`;
+    <p class="tenue piccolo" style="margin:6px 0 0">Conta lo scarto tra le tendenze del giocatore e quanto chiede il tecnico; un tecnico che comunica bene ed è flessibile lo riduce, un giocatore disciplinato lo sente meno, e cala con la familiarità con il sistema${i.familiarita != null ? ` (ora ${i.familiarita}/100)` : ""}. Giocando, le tendenze si spostano piano verso le richieste del tecnico, fino a 15 punti, più in fretta nei giovani e con un tecnico che insegna bene la tattica.</p></div>`;
 }
 
 function schedaCompagni(c, mio) {
@@ -944,7 +945,7 @@ async function mostraGiocatore(id) {
         <div class="destra piccolo">tra 3 stagioni<br><b>${g.futuro.prudente} · ${g.futuro.probabile} · ${g.futuro.ottimista}</b><br><span class="tenue">prudente · probabile · ottimista</span></div></div>
       <div class="conoscenza"><div style="width:${g.con}%"></div></div><div class="tenue piccolo">Conoscenza ${g.con}/100: più conosci un giocatore, più la stima è stretta.</div></div>
     ${azioni.length ? `<div class="bottoni">${azioni.join("")}</div>` : ""}${offerta}
-    ${g.intesa ? schedaIntesa(g.intesa) : ""}
+    ${g.intesa ? schedaIntesa(g.intesa, g.adattamento) : ""}
     ${g.compagni ? schedaCompagni(g.compagni, mio) : ""}
     ${g.club != null ? `<p class="piccolo">${esc(stato.club_tutti[g.club].nome)} · contratto ${num(g.stip)} crediti per ${g.anni} stagion${g.anni === 1 ? "e" : "i"}${g.esord ? " · esordiente" + (g.opz ? " con opzione" : "") : ""}${g.cond != null ? ` · condizione ${g.cond}` : ""}</p>` : ""}
     ${g.pres != null ? `<div class="cifre"><div class="cifra"><b>${g.pres}</b><span>presenze</span></div><div class="cifra"><b>${g.gol}</b><span>gol</span></div><div class="cifra"><b>${g.ass}</b><span>assist</span></div><div class="cifra"><b>${g.voto ? num(g.voto, 2) : "–"}</b><span>voto medio</span></div></div>` : ""}
