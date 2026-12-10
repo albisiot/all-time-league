@@ -16,6 +16,8 @@ Le scelte usano un generatore a parte (caso), così lo staff non sposta il resto
 """
 from dataclasses import dataclass, field
 
+import cassa as cassa_
+
 RUOLI = ("medico", "preparatore", "osservatore", "analista")
 MEDICI = ("medico", "preparatore")
 CONOSCENZA = ("osservatore", "analista")
@@ -127,22 +129,36 @@ def attuale(s, ruolo):
     return getattr(s, ruolo, None)
 
 
-def prendi(s, p):
-    """La persona p entra nel club s; chi c'era torna libero."""
+def prendi(s, p, anni=None):
+    """La persona p entra nel club s con un contratto (LEG113); chi c'era torna libero e, se il suo contratto non è
+    scaduto, il club paga metà degli stipendi che restano."""
     vecchio = attuale(s, p.ruolo)
     if vecchio is not None:
+        if getattr(vecchio, "anni", 0) > 0:
+            cassa_.esci(s, vecchio, f"Uscita anticipata di {vecchio.nome}")
         vecchio.stato, vecchio.squadra = "libero", None
+        setattr(s, p.ruolo, None)
     p.stato, p.squadra = "squadra", s.numero
     setattr(s, p.ruolo, p)
+    cassa_.firma(s, p, cassa_.DURATA_IA if anni is None else anni)
     return vecchio
 
 
+def lascia(s, ruolo):
+    """Il contratto è scaduto e il club non rinnova: la persona torna libera senza costi."""
+    p = attuale(s, ruolo)
+    if p is not None:
+        p.stato, p.squadra = "libero", None
+        setattr(s, ruolo, None)
+
+
 def scegli(s, mercato, caso, ruoli=RUOLI):
-    """Il club prende il migliore libero per ogni ruolo secondo la sua valutazione (scelta iniziale o posto vuoto)."""
+    """Il club prende il migliore libero per ogni ruolo secondo la sua valutazione (scelta iniziale o posto vuoto);
+    con la cassa tra quelli che può pagare, confrontando valore stimato e stipendio (LEG113)."""
     for ruolo in ruoli:
-        liberi = mercato.liberi(ruolo)
+        liberi = [p for p in mercato.liberi(ruolo) if cassa_.accessibile(s, p)]
         if liberi:
-            prendi(s, max(liberi, key=lambda p: stimato(s, p, caso)))
+            prendi(s, max(liberi, key=lambda p: cassa_.utilita_staff(s, p, stimato(s, p, caso))))
 
 
 def iniziali(squadre_in_ordine, mercato, caso, ruoli=RUOLI):
@@ -181,16 +197,28 @@ def fine_stagione(squadre, classifica, mercato, caso, utente=None, ruoli=None):
             continue
         for ruolo in ruoli:
             vecchio = attuale(s, ruolo)
-            liberi = mercato.liberi(ruolo)
+            if vecchio is not None and getattr(vecchio, "anni", 1) <= 0:   # LEG113: scaduto, rinnovo o libero
+                if cassa_.accessibile(s, vecchio):
+                    stima_vecchio = cassa_.utilita_staff(s, vecchio, stimato(s, vecchio, caso))
+                    liberi = [p for p in mercato.liberi(ruolo) if cassa_.accessibile(s, p)]
+                    migliore = max(liberi, key=lambda p: cassa_.utilita_staff(s, p, stimato(s, p, caso)), default=None)
+                    if migliore is None or cassa_.utilita_staff(s, migliore, stimato(s, migliore, caso))                             <= stima_vecchio + CAMBIO:
+                        cassa_.rinnova(s, vecchio)
+                        continue
+                lascia(s, ruolo)
+                vecchio = None
+            liberi = [p for p in mercato.liberi(ruolo) if cassa_.accessibile(s, p)]
             if not liberi:
                 continue
-            migliore = max(liberi, key=lambda p: stimato(s, p, caso))
+            migliore = max(liberi, key=lambda p: cassa_.utilita_staff(s, p, stimato(s, p, caso)))
             if vecchio is None:
                 prendi(s, migliore)
                 for i, e in enumerate(eventi):
                     if e[0] == "ritiro" and e[1] == s.numero and e[2] == ruolo:
                         eventi[i] = ("ritiro", s.numero, ruolo, e[3], migliore)
-            elif stimato(s, migliore, caso) > stimato(s, vecchio, caso) + CAMBIO:
+            elif (cassa_.utilita_staff(s, migliore, stimato(s, migliore, caso))
+                  > cassa_.utilita_staff(s, vecchio, stimato(s, vecchio, caso)) + CAMBIO
+                  + cassa_.PREZZO_STAFF * cassa_.costo_uscita(s, vecchio)) and cassa_.puo_uscire(s, vecchio):
                 prendi(s, migliore)
                 eventi.append(("cambio", s.numero, ruolo, vecchio, migliore))
     return eventi

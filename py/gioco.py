@@ -30,6 +30,7 @@ import motore_partita as mp
 import scambi
 import staff
 import allenamento
+import cassa as cassa_
 import simula_draft as sd
 
 VERSIONE_SALVATAGGIO = 1
@@ -92,6 +93,11 @@ CLUB = [("Atletico Valmora", "#b91c1c", "#f8fafc"), ("Sporting Castelbruno", "#1
 
 # Dati statici, caricati una volta (carica_dati_gioco) e mai salvati con la partita
 CATALOGO, CATALOGO_TECNICI, DATI = [], [], None
+
+
+def _crediti(x):
+    """Crediti per i testi: fino a due decimali, con la virgola."""
+    return f"{round(x, 2):g}".replace(".", ",")
 INFO, INFO_TECNICI, COMPITI, CAPACITA = {}, {}, {}, {}
 NAZIONI = {}   # id -> nazionalità principale, per l'intesa di partenza (LEG68)
 LEGA = None
@@ -101,6 +107,7 @@ def carica_dati_gioco(pacchetto):
     """pacchetto: dict scritto da crea_pwa.py (catalogo, tecnici, dati del motore, informazioni pubbliche)."""
     global CATALOGO, CATALOGO_TECNICI, DATI
     CATALOGO, CATALOGO_TECNICI, DATI = pacchetto["catalogo"], pacchetto["tecnici"], pacchetto["dati"]
+    cassa_.RIFERIMENTO["tecnici"] = statistics.fmean(t["indice"] for t in CATALOGO_TECNICI)   # LEG113
     for destinazione, chiave in ((INFO, "info"), (INFO_TECNICI, "info_tecnici"), (COMPITI, "compiti"),
                                  (CAPACITA, "capacita")):
         destinazione.clear()
@@ -182,6 +189,8 @@ class Lega:
         cn.prepara(self.giocatori, self.ai(), bacino, rnd, osserva=False)  # stime pubbliche (osservatori: dopo lo staff)
         self.iniziali_osservati = False
         self.incarichi = cn.INCARICHI                      # osservatori dell'utente (LEG41)
+        cassa_.ATTIVA = True
+        cassa_.inizia(self.squadre)   # LEG110: un'entrata a ogni club
         self.tecnici = sd.tecnici_iniziali(CATALOGO_TECNICI, self.riserva, self.regole, rnd)
         self.caso_staff = _caso(self.seme, "staff")              # staff medico (LEG84-LEG86), generatore a parte
         self.mercato_staff = staff.crea(squadre, self.caso_staff)
@@ -267,6 +276,11 @@ class Lega:
             if self.per_motore:
                 self.per_motore[self.utente].update(intensita="normale", intensita_auto=False)
         self.__dict__.setdefault("rapporto", None)
+        if not hasattr(self.u, "cassa"):   # salvataggi di prima della LEG110: un'entrata e contratti di 2 stagioni
+            c = self.campionato
+            cassa_.adegua(self.squadre, pagata=c is not None and not c.finito)
+            self.notizia(f"Arriva la cassa del club: {cassa_.ENTRATA:g} crediti. Tecnico e staff hanno un contratto "
+                         f"di {cassa_.DURATA_IA} stagioni.".replace(".0 ", " "), "utente")
         if "mercato_staff" in stato and "osservatore" not in staff.ruoli_presenti(self.mercato_staff):
             # salvataggi di prima della LEG96: osservatore e analista arrivano adesso, scelti in automatico
             staff.crea(len(self.squadre), self.caso_staff, staff.CONOSCENZA, m=self.mercato_staff)
@@ -353,11 +367,38 @@ class Lega:
             if not sd.assumi([s], self.tecnici, self.regole, self.rnd):
                 raise RuntimeError("tecnici insufficienti")
 
-    def scegli_tecnico(self, id_):
+    @staticmethod
+    def _anni(anni):
+        anni = cassa_.DURATA_IA if anni is None else int(anni)
+        if not 1 <= anni <= 3:
+            raise ValueError("Il contratto dura da 1 a 3 stagioni")
+        return anni
+
+    def _controlla_cassa(self, vecchio, nuovo):
+        """LEG113: si firma solo chi si può pagare (con l'eventuale uscita anticipata di chi lascia il posto)."""
+        u = self.u
+        if not cassa_.puo_sostituire(u, vecchio, nuovo):
+            costo = cassa_.stipendio(nuovo) * (0.5 if getattr(u, "pagata", False) else 1.0)
+            uscita = cassa_.costo_uscita(u, vecchio) if vecchio is not None else 0.0
+            raise ValueError(f"Cassa insufficiente: servono {_crediti(costo + uscita)} crediti"
+                             + (f" (con {_crediti(uscita)} di uscita anticipata di {vecchio.nome})" if uscita else "")
+                             + f", disponibili {_crediti(cassa_.disponibile(u))}")
+        # resta da pagare almeno lo staff più economico per i posti ancora vuoti
+        ruolo = getattr(nuovo, "ruolo", None) if hasattr(nuovo, "valori") else None
+        vuoti = [r for r in staff.RUOLI if r != ruolo and staff.attuale(u, r) is None]
+        riserva = sum(min((cassa_.stipendio(p) for p in self.mercato_staff.liberi(r)), default=0.0) for r in vuoti)
+        if riserva and not cassa_.puo_sostituire(u, vecchio, nuovo, riserva):
+            raise ValueError(f"Cassa insufficiente: tieni almeno {_crediti(riserva)} crediti per lo staff ancora da "
+                             f"scegliere")
+
+    def scegli_tecnico(self, id_, anni=None):
         t = self._tecnico_libero(id_)
         u = self.u
+        anni = self._anni(anni)
+        self._controlla_cassa(u.tecnico if self.fase != "tecnico_iniziale" else None, t)
         if self.fase == "tecnico_iniziale":
             self._assumi(u, t)
+            cassa_.firma(u, t, anni)
             self.turni_tecnici.pop(0)
             while self.turni_tecnici:
                 s = self.squadre[self.turni_tecnici.pop(0)]
@@ -369,7 +410,9 @@ class Lega:
             if vecchio is not None:
                 sd.libera_tecnico(u)
             self._assumi(u, t)
-            self.notizia(f"Nuovo tecnico: {t.nome}" + (f" al posto di {vecchio.nome}." if vecchio else "."), "utente")
+            cassa_.firma(u, t, anni)
+            self.notizia(f"Nuovo tecnico: {t.nome}" + (f" al posto di {vecchio.nome}." if vecchio else ".")
+                         + f" Contratto di {anni} stagion{'e' if anni == 1 else 'i'}.", "utente")
         elif self.fase == "meta_stagione":
             if self.meta_fatta:
                 raise ValueError("Il tecnico si può cambiare una sola volta a metà stagione")
@@ -377,6 +420,7 @@ class Lega:
             if vecchio is not None:
                 sd.libera_tecnico(u)
             self._assumi(u, t)
+            cassa_.firma(u, t, anni)
             # il mandato è del direttore: le stesse richieste valgono per il nuovo tecnico
             m = self.mandato[0] if self.mandato else mp.Mandato()
             allenatore, esito = mp.applica_mandato(self._stile(t), m)
@@ -389,12 +433,36 @@ class Lega:
         else:
             raise ValueError("Ora non si può scegliere il tecnico")
 
+    def rinnova_contratto(self, chi, anni=None):
+        """LEG113: rinnovo di tecnico (chi="tecnico") o staff (chi=ruolo) a contratto scaduto, allo stipendio di oggi."""
+        if self.fase != "tecnico":
+            raise ValueError("I contratti si rinnovano in estate")
+        u = self.u
+        x = u.tecnico if chi == "tecnico" else staff.attuale(u, chi)
+        if x is None or getattr(x, "anni", 1) > 0:
+            raise ValueError("Il contratto non è scaduto")
+        anni = self._anni(anni)
+        if not cassa_.accessibile(u, x):
+            raise ValueError(f"Cassa insufficiente: il rinnovo costa {_crediti(cassa_.stipendio(x))} crediti a "
+                             f"stagione, disponibili {_crediti(cassa_.disponibile(u))}")
+        cassa_.rinnova(u, x, anni)
+        self.notizia(f"Rinnovato {x.nome} per {anni} stagion{'e' if anni == 1 else 'i'} a "
+                     f"{_crediti(x.stipendio)} crediti a stagione.", "utente")
+
     def tieni_tecnico(self):
         if self.fase != "tecnico":
             raise ValueError("Fase sbagliata")
         if self.u.tecnico is None:
             raise ValueError("Serve un tecnico")
         self._controlla_staff()
+        u = self.u
+        scaduti = cassa_.scaduti(u)
+        if sum(cassa_.stipendio(x) for x in scaduti) > cassa_.disponibile(u) + 1e-9:
+            raise ValueError("Cassa insufficiente per rinnovare " + ", ".join(x.nome for x in scaduti)
+                             + ": sostituisci qualcuno con chi costa meno")
+        for x in scaduti:   # chi non è stato rinnovato né sostituito: rinnovo di una stagione
+            cassa_.rinnova(u, x, 1)
+            self.notizia(f"Rinnovato {x.nome} per una stagione a {_crediti(x.stipendio)} crediti.", "utente")
         self.fase = "rinnovi"
 
     # ------------------------------------------------------------ staff medico (LEG84-LEG86)
@@ -410,13 +478,15 @@ class Lega:
             if staff.attuale(self.u, ruolo) is None:
                 raise ValueError(f"Serve un {staff.NOMI_RUOLI[ruolo].lower()}")
 
-    def scegli_staff(self, id_):
+    def scegli_staff(self, id_, anni=None):
         if self.fase not in ("staff_iniziale", "tecnico"):
             raise ValueError("Lo staff si sceglie a inizio carriera e in estate")
         p = self.mercato_staff.per_id(id_)
         if p is None or p.stato != "libero":
             raise ValueError("Non disponibile")
-        vecchio = staff.prendi(self.u, p)
+        anni = self._anni(anni)
+        self._controlla_cassa(staff.attuale(self.u, p.ruolo), p)
+        vecchio = staff.prendi(self.u, p, anni)
         if self.fase == "tecnico":
             self.notizia(f"Nuovo {staff.NOMI_RUOLI[p.ruolo].lower()}: {p.nome}"
                          + (f" al posto di {vecchio.nome}." if vecchio else "."), "utente")
@@ -440,7 +510,28 @@ class Lega:
         return {"id": p.id, "nome": p.nome, "ruolo": p.ruolo, "ruolo_nome": staff.NOMI_RUOLI[p.ruolo], "eta": p.eta,
                 "valori": [[staff.NOMI_COMPETENZE[k], v] for k, v in p.valori.items()],
                 "specialita": staff.NOMI_REPARTI.get(getattr(p, "specialita", None)),
-                "indice": round(p.indice), "club": self.nome(p.squadra) if p.squadra is not None else None}
+                "indice": round(p.indice), "club": self.nome(p.squadra) if p.squadra is not None else None,
+                **self._contratto(p, cassa_.stipendio_staff(p))}
+
+    def _contratto(self, x, prezzo):
+        """LEG113: stipendio di mercato; per chi è nel club dell'utente, stipendio e stagioni del contratto."""
+        d = {"prezzo": round(prezzo, 2)}
+        if x.squadra == self.utente and getattr(x, "anni", None) is not None:
+            d["contratto"] = [round(getattr(x, "stipendio", 0.0), 2), x.anni]
+            d["uscita"] = cassa_.costo_uscita(self.u, x)
+        return d
+
+    def vista_cassa(self):
+        """LEG110: la cassa del club dell'utente per la carta in Ufficio."""
+        u = self.u
+        return {"cassa": round(cassa_.cassa(u), 2), "disponibile": round(cassa_.disponibile(u), 2),
+                "impegni": round(cassa_.impegni(u), 2), "pagata": getattr(u, "pagata", False),
+                "entrata": cassa_.ENTRATA, "massimo": cassa_.MASSIMO,
+                "movimenti": [[v, i] for v, i in getattr(u, "movimenti", [])],
+                "contratti": [[("Tecnico" if x is u.tecnico else staff.NOMI_RUOLI[x.ruolo]), x.nome,
+                               round(getattr(x, "stipendio", 0.0), 2), getattr(x, "anni", 0),
+                               "tecnico" if x is u.tecnico else x.ruolo, round(cassa_.stipendio(x), 2)]
+                              for x in cassa_.persone(u)]}
 
     def staff_club(self, numero):
         s = self.squadre[numero]
@@ -674,6 +765,13 @@ class Lega:
     # ------------------------------------------------------------ stagione (LEG32-LEG34, DEC09)
     def _prepara_stagione(self):
         """Inizio stagione come in carriera(): pausa estiva, obiettivi della proprietà, mandati del computer."""
+        if not getattr(self.u, "pagata", True):
+            cassa_.paga(self.squadre)   # LEG113: stipendi della stagione di tecnico e staff
+            pagati = -sum(i for v, i in self.u.movimenti if v.startswith("Stipendi"))
+            if pagati:
+                self.notizia(f"Pagati gli stipendi di tecnico e staff: {_crediti(pagati)} crediti.", "utente")
+        else:
+            cassa_.paga(self.squadre)
         mp.pausa_estiva(self.salute)
         dr.fissa_obiettivi(self.squadre, lambda s: s.forza() + sd.effetto_tecnico(s, self.regole))
         for s in self.ai():   # LEG89: piani individuali dei club del computer
@@ -808,11 +906,12 @@ class Lega:
         parziale = c.classifica_parziale()
         for posizione, i in enumerate(parziale, start=1):
             s = self.squadre[i]
-            if s.numero == self.utente or not s.tecnico or not dr.cambia_tecnico_meta(s, posizione):
+            if s.numero == self.utente or not s.tecnico or not dr.cambia_tecnico_meta(s, posizione) \
+                    or not sd.puo_esonerare(s, self.tecnici):
                 continue
             vecchio = s.tecnico.nome
             sd.libera_tecnico(s)
-            if sd.assumi([s], self.tecnici, self.regole, self.rnd):
+            if sd.assumi([s], self.tecnici, self.regole, self.rnd) and s.tecnico is not None:
                 sq = self.per_motore[i]
                 sq["allenatore"] = mp.allenatore_di(s.tecnico, DATI, self.rnd)
                 c.cambia_allenatore(i, sd.dai_mandato(s, sq, self.regole, DATI, self.rnd))
@@ -888,8 +987,9 @@ class Lega:
         direttori = {s.numero: s.direttore for s in self.squadre}
         tecnici = {s.numero: s.tecnico for s in self.squadre}
         info = {"ex_calciatori_entrati": 0}
+        cassa_.estate(self.squadre)   # LEG110: entrata e una stagione in meno nei contratti di tecnici e staff
         sd.fine_stagione_tecnici(self.squadre, classifica, self.tecnici, self.riserva, ritirati, self.regole, self.rnd,
-                                 info, Counter(), premi=competizioni["premi"])
+                                 info, Counter(), premi=competizioni["premi"], utente_cassa={self.utente})
         for tipo, numero, ruolo, uscito, entrato in staff.fine_stagione(self.squadre, classifica, self.mercato_staff,
                                                                         self.caso_staff, utente=self.utente):
             nome_ruolo = staff.NOMI_RUOLI[ruolo].lower()
@@ -899,6 +999,11 @@ class Lega:
                 self.notizia(f"{self.nome(numero)}: nuovo {nome_ruolo}, {entrato.nome}"
                              + (f" ({uscito.nome} si ritira)." if tipo == "ritiro" else f" al posto di {uscito.nome}."),
                              "tecnici")
+        self.notizia(f"Entrata della stagione: la cassa ora è di {_crediti(cassa_.cassa(u))} crediti.", "utente")
+        scaduti = cassa_.scaduti(u)
+        if scaduti:
+            self.notizia("Contratti scaduti: " + ", ".join(x.nome for x in scaduti)
+                         + ". In estate rinnovali o scegli qualcun altro.", "utente")
         premio = competizioni["premi"].get(self.utente)
         if premio and u.direttore is direttori[self.utente]:
             self.notizia(f"La proprietà apprezza il cammino in coppa: fiducia +{premio}.", "utente")
@@ -1090,6 +1195,8 @@ class Lega:
         c.aggiorna_rose(nuove)
 
     def _nome_elemento(self, x):
+        if isinstance(x, scambi.Crediti):
+            return f"{_crediti(x.importo)} crediti"
         if isinstance(x, scambi.Scelta):
             return f"la scelta del {x.giro}° giro di {self.nome(x.origine)}"
         return x.nome
@@ -1098,6 +1205,8 @@ class Lega:
         return ", ".join(self._nome_elemento(x) for x in cede)
 
     def _vista_elemento(self, x):
+        if isinstance(x, scambi.Crediti):
+            return {"id": x.id, "crediti": x.importo, "nome": f"{_crediti(x.importo)} crediti"}
         if isinstance(x, scambi.Scelta):
             return {"id": x.id, "scelta": True, "giro": x.giro, "di": self.nome(x.origine),
                     "nome": f"Scelta {x.giro}° giro ({self.nome(x.origine)})", "previsto": x.numero_previsto}
@@ -1112,6 +1221,14 @@ class Lega:
                 "ricevi": [self._vista_elemento(x) for x in cede_s], "undici": [round(prima, 1), round(dopo, 1)]}
 
     def _elemento(self, s, id_):
+        if isinstance(id_, str) and id_.startswith("CR"):   # LEG111: crediti della cassa
+            try:
+                importo = round(float(id_[2:].replace(",", ".")) * 2) / 2
+            except ValueError:
+                raise ValueError("Importo non valido") from None
+            if importo <= 0:
+                raise ValueError("Importo non valido")
+            return scambi.Crediti(importo)
         for x in s.scelte:
             if x.id == id_:
                 return x
@@ -1142,6 +1259,8 @@ class Lega:
         return {"club": s.numero, "nome": self.nome(s.numero), "monte_tuo": monti(u, cede_u, cede_s),
                 "monte_loro": monti(s, cede_s, cede_u), "tetto": self._cifra_tetto(self.tetto),
                 "undici": vista["undici"], "rimaste": f.rimaste(s.numero),
+                "cassa_tua": round(cassa_.disponibile(u), 2), "cassa_loro": round(cassa_.disponibile(s), 2),
+                "prezzi": {g.id: self._prezzo(g) for g in s.rosa},
                 "scelte_tue": [self._vista_elemento(x) for x in u.scelte],
                 "scelte_loro": [self._vista_elemento(x) for x in s.scelte],
                 "ostacoli": scambi.ostacoli(u, s, cede_u, cede_s, self.tetto, ROSA_MASSIMA, mercato.ROSA_MASSIMA_IA,
@@ -1215,7 +1334,8 @@ class Lega:
                 "ricevute": [{**self._vista_proposta(self.squadre[p["club"]], p["cede_u"], p["cede_s"]), "indice": k}
                              for k, p in enumerate(f.ricevute)],
                 "contro": [self._vista_proposta(self.squadre[k], *v) for k, v in f.contro.items()],
-                "computer": list(f.computer), "scelte_tue": [self._vista_elemento(x) for x in u.scelte]}
+                "computer": list(f.computer), "scelte_tue": [self._vista_elemento(x) for x in u.scelte],
+                "cassa": round(cassa_.disponibile(u), 2)}
 
     def chiudi_scambi(self):
         if self.fase != "scambi":
@@ -1370,6 +1490,9 @@ class Lega:
             d["diff"] = True
         return d
 
+    def _prezzo(self, g):
+        return cassa_.prezzo_riferimento(self.stipendio_indicativo(g), g.stipendio, g.anni)
+
     def statistiche(self):
         return self.campionato.giocatori if self.campionato is not None else None
 
@@ -1412,6 +1535,8 @@ class Lega:
                 d["intesa"] = i
         if g.squadra is not None and not g.ritirato:
             d["compagni"] = self.compagni(g)
+        if g.squadra is not None and not g.ritirato:
+            d["prezzo"] = self._prezzo(g)   # LEG112: stima del club dell'utente
         if g.squadra is None and self.fase == "svincolati":
             d["richiesta"] = round(self.stipendio_indicativo(g), 2)
             d["durata"] = mercato.durata(g)
@@ -1468,7 +1593,7 @@ class Lega:
                 "marcatura": a.fil.get("marcatura", ""),
                 "competenze": [[nome, a.comp[k]] for k, nome in COMPETENZE.items()],
                 "giovani": round(a.giovani), "rotazione": round(a.rotazione),
-                "compiti": [COMPITI.get(c, c) for c in a.compiti]}
+                "compiti": [COMPITI.get(c, c) for c in a.compiti], **self._contratto(t, cassa_.stipendio_tecnico(t))}
 
     def tecnici_liberi(self):
         liberi = sorted((t for t in self.tecnici if t.stato == "libero"), key=lambda t: -t.indice)
@@ -1772,7 +1897,7 @@ class Lega:
              "tetto": self._cifra_tetto(self.tetto), "tipo_tetto": self.tipo_tetto,
              "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
              "tecnico": self.vista_tecnico(u.tecnico), "rosa": len(u.rosa), "livello": self.livello,
-             "staff": self.staff_club(self.utente), "rapporto": self.vista_rapporto(),
+             "staff": self.staff_club(self.utente), "rapporto": self.vista_rapporto(), "cassa": self.vista_cassa(),
              "allenamento": self.allenamento_vista() if fase not in self.FASI_SENZA_ALLENAMENTO else None,
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre]}
@@ -1890,9 +2015,10 @@ def api(comando, argomenti="{}", avanzamento=None):
         if comando in letture:
             return _risposta(letture[comando](), False)
         azioni = {
-            "scegli_tecnico": lambda: L.scegli_tecnico(a["id"]),
+            "scegli_tecnico": lambda: L.scegli_tecnico(a["id"], a.get("anni")),
+            "rinnova_contratto": lambda: L.rinnova_contratto(a["chi"], a.get("anni")),
             "tieni_tecnico": lambda: L.tieni_tecnico(),
-            "scegli_staff": lambda: L.scegli_staff(a["id"]),
+            "scegli_staff": lambda: L.scegli_staff(a["id"], a.get("anni")),
             "conferma_staff": lambda: L.conferma_staff(),
             "scegli_giocatore": lambda: L.scegli_giocatore(a["id"]),
             "scelta_automatica": lambda: L.scelta_automatica(),

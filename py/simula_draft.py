@@ -69,6 +69,7 @@ import calcola_fasce
 import conoscenza as cn
 import direttore as dr
 import allenamento
+import cassa as cassa_
 import intesa as intesa_
 import staff
 import mercato
@@ -109,6 +110,7 @@ RITIRO_TECNICI = {64: 0.10, 65: 0.15, 66: 0.20, 67: 0.25, 68: 0.30, 69: 0.35, 70
 ETA_MASSIMA_TECNICI = 72
 CENTRO_TECNICI = 70      # indice di competenza che non sposta la forza della squadra
 INDICE_SENZA_TECNICO = 60  # squadra affidata a un traghettatore
+CAMBIO_TECNICO = 2.0      # LEG113: a contratto scaduto si cambia tecnico solo per tanti punti di convenienza in più
 QUOTE_FASCE_TECNICI = ((10, "S"), (40, "A"), (90, "B"))  # posizione massima nella classifica per indice
 # LEG23: chi si ritira dopo almeno STAGIONI_MINIME_GENERATI stagioni in una rosa della lega e non ha una scheda da
 # tecnico può riceverne una generata, con questa probabilità per fascia da calciatore.
@@ -160,6 +162,7 @@ class Regole:
     osservatori: bool = True   # con lo staff: capo osservatore e analista dei club (LEG96-LEG100)
     adattamento: bool = True   # con l'intesa: tendenze che si adattano, undici e mercato con l'intesa (LEG101-LEG103)
     dettagli_salute: bool = True   # con la salute: tipo e sede, ricadute, intensità, ritmo partita (LEG105-LEG108)
+    cassa: bool = True        # cassa uguale per tutti, cartellini e stipendi di tecnici e staff (LEG110-LEG115)
     allenamento: bool = True   # con il motore: il tecnico nella crescita e piani individuali (LEG87-LEG90)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
@@ -427,15 +430,21 @@ def entrabili(tecnici, riserva_per_id, ritirati_ids):
 
 
 def assumi(squadre_senza, tecnici, regole, rnd):
-    """Le squadre scelgono, nell'ordine dato, il miglior tecnico libero secondo la loro valutazione."""
+    """Le squadre scelgono, nell'ordine dato, il miglior tecnico libero secondo la loro valutazione; con la cassa
+    (LEG113) tra quelli che possono pagare, confrontando indice stimato e stipendio. Chi non può pagare nessuno resta
+    con il traghettatore."""
     for s in squadre_senza:
         liberi = [t for t in tecnici if t.stato == "libero"]
         if not liberi:
             return False
         errore = (dr.errore_tecnici(s.direttore, regole.errore_tecnici) if s.direttore is not None
                   else regole.errore_tecnici)
-        t = max(liberi, key=lambda t: t.indice + rnd.gauss(0, errore))
+        pagabili = [t for t in liberi if cassa_.accessibile(s, t)]
+        if not pagabili:
+            continue
+        t = max(pagabili, key=lambda t: cassa_.utilita_tecnico(s, t, t.indice + rnd.gauss(0, errore)))
         t.stato, t.squadra, s.tecnico = "squadra", s.numero, t
+        cassa_.firma(s, t, cassa_.DURATA_IA)
     return True
 
 
@@ -453,12 +462,20 @@ def tecnici_iniziali(catalogo_tecnici, riserva, regole, rnd):
     return tecnici
 
 
-def libera_tecnico(s):
+def puo_esonerare(s, tecnici):
+    """LEG113: il club esonera solo se può pagare l'uscita anticipata e almeno un tecnico libero al suo posto."""
+    return not cassa_.ATTIVA or any(cassa_.puo_sostituire(s, s.tecnico, t) for t in tecnici if t.stato == "libero")
+
+
+def libera_tecnico(s, esonero=True):
+    """Il tecnico torna libero; esonero prima della scadenza: metà degli stipendi che restano (LEG113)."""
+    if esonero and getattr(s.tecnico, "anni", 0) > 0:
+        cassa_.esci(s, s.tecnico, f"Esonero di {s.tecnico.nome}")
     s.tecnico.stato, s.tecnico.squadra, s.tecnico = "libero", None, None
 
 
 def fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_calciatori, regole, rnd, stagione, storico,
-                          premi=None):
+                          premi=None, utente_cassa=None):
     """LEG20-LEG22: età e ritiri, ex calciatori, ingressi dalla riserva, esoneri e nuove assunzioni.
     premi: {numero del club: fiducia dalla coppa} (LEG61)."""
     riserva_per_id = {g.id: g for g in riserva}
@@ -501,7 +518,7 @@ def fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_calcia
                 s.direttore = dr.nuovo(rnd, regole.livello_ia)
                 s.peso_futuro = s.direttore.orizzonte
                 esoneri_direttori += 1
-            elif dr.cambia_tecnico_fine(s) and s.tecnico:
+            elif dr.cambia_tecnico_fine(s) and s.tecnico and puo_esonerare(s, tecnici):
                 libera_tecnico(s)
                 s.direttore.stagioni_sotto = 0
                 esoneri += 1
@@ -516,6 +533,19 @@ def fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_calcia
                 libera_tecnico(s)
                 storico[s.numero] = 0
                 esoneri += 1
+    for s in squadre:   # LEG113: contratto scaduto: rinnovo allo stipendio del momento o un libero che conviene di più
+        t = s.tecnico
+        if t is not None and getattr(t, "anni", 1) <= 0 and s.numero not in (utente_cassa or ()):
+            if cassa_.accessibile(s, t):
+                errore = (dr.errore_tecnici(s.direttore, regole.errore_tecnici) if s.direttore is not None
+                          else regole.errore_tecnici)
+                pagabili = [x for x in tecnici if x.stato == "libero" and cassa_.accessibile(s, x)]
+                migliore = max((cassa_.utilita_tecnico(s, x, x.indice + rnd.gauss(0, errore)) for x in pagabili),
+                               default=-math.inf)
+                if migliore <= cassa_.utilita_tecnico(s, t, t.indice) + CAMBIO_TECNICO:
+                    cassa_.rinnova(s, t)
+                    continue
+            libera_tecnico(s, esonero=False)
     senza = [s for s in classifica[::-1] if s.tecnico is None]
     completo = assumi(senza, tecnici, regole, rnd)
     stagione.update({
@@ -1160,6 +1190,10 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             s.direttore = dr.nuovo(rnd, regole.livello_ia, orizzonte=s.peso_futuro)
     if regole.conoscenza:   # gli osservatori lavorano dopo la scelta dello staff (LEG96)
         cn.prepara(giocatori, squadre, bacino, rnd, osserva=False)
+    # LEG110: cassa uguale per tutti; i tecnici e lo staff si pagano dalla cassa (LEG113)
+    cassa_.ATTIVA = regole.cassa and regole.mercato
+    cassa_.RIFERIMENTO["tecnici"] = statistics.fmean(t["indice"] for t in catalogo_tecnici)
+    cassa_.inizia(squadre)
     # LEG05: i tecnici si scelgono prima del draft, in ordine inverso al primo giro dei giocatori
     tecnici = tecnici_iniziali(catalogo_tecnici, riserva, regole, rnd)
     ordine = list(squadre)
@@ -1205,7 +1239,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         """LEG33: dopo il girone d'andata i direttori impazienti molto sotto l'obiettivo cambiano tecnico."""
         cambiate = []
         for posizione, s in enumerate(parziale, start=1):
-            if s.tecnico and dr.cambia_tecnico_meta(s, posizione):
+            if s.tecnico and dr.cambia_tecnico_meta(s, posizione) and puo_esonerare(s, tecnici):
                 libera_tecnico(s)
                 if assumi([s], tecnici, regole, rnd):
                     cambiate.append(s)
@@ -1241,6 +1275,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     intesa_inserimento = stato_intesa if regole.adattamento else None   # LEG103
     ordine_coppa = [] if (regole.coppa and regole.motore and dati is not None) else None  # prima stagione: sorteggio
     for numero_stagione in range(1, regole.stagioni + 1):
+        cassa_.paga(squadre)   # LEG113: stipendi della stagione di tecnico e staff
         if salute:
             import motore_partita
             motore_partita.pausa_estiva(salute)
@@ -1317,6 +1352,9 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         liberi = [g for g in liberi if not g.ritirato]
         stagione["ritiri"] = len(ritirati_ids)
         stagione["ex_calciatori_entrati"] = 0
+        if cassa_.ATTIVA:
+            stagione["cassa"] = statistiche_cassa(squadre)
+        cassa_.estate(squadre)   # LEG110: entrata e contratti di tecnico e staff con una stagione in meno
         if not fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_ora, regole, rnd,
                                      stagione, storico_esoneri,
                                      premi=stagione["competizioni"]["premi"] if esito is not None else None):
@@ -1391,6 +1429,32 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     return risultato
 
 
+def statistiche_cassa(squadre):
+    """LEG115: cassa a fine stagione e movimenti dall'ultima estate (entrata, stipendi, uscite, cartellini)."""
+    voci = Counter()
+    for s in squadre:
+        for voce, importo in getattr(s, "movimenti", []):
+            chiave = ("entrata" if voce.startswith("Entrata") else "stipendi" if voce.startswith("Stipendi")
+                      else "meta_stipendio" if voce.startswith("Metà") else "cartellini" if voce.startswith("Cartellin")
+                      else "uscite")
+            voci[chiave] += importo
+    n = len(squadre)
+    return {"media": statistics.fmean(cassa_.cassa(s) for s in squadre),
+            "minima": min(cassa_.cassa(s) for s in squadre), "massima": max(cassa_.cassa(s) for s in squadre),
+            "tecnico": statistics.fmean(getattr(s.tecnico, "stipendio", 0.0) for s in squadre if s.tecnico) if any(s.tecnico for s in squadre) else 0.0,
+            "staff": statistics.fmean(sum(getattr(p, "stipendio", 0.0) for p in cassa_.persone(s) if p is not s.tecnico)
+                                      for s in squadre),
+            "senza_tecnico": sum(s.tecnico is None for s in squadre),
+            "indice_tecnici": statistics.fmean(s.tecnico.indice if s.tecnico else INDICE_SENZA_TECNICO for s in squadre),
+            "voci": {k: v / n for k, v in voci.items()},
+            "cartellini_spesi": sum(-v for s in squadre for voce, v in getattr(s, "movimenti", [])
+                                    if voce.startswith("Cartellin") and v < 0) / n,
+            "per_club": {s.numero: (cassa_.cassa(s), getattr(s.tecnico, "stipendio", 0.0) if s.tecnico else 0.0,
+                                    sum(getattr(p, "stipendio", 0.0) for p in cassa_.persone(s) if p is not s.tecnico),
+                                    sum(v for voce, v in getattr(s, "movimenti", []) if voce.startswith("Cartellin")))
+                         for s in squadre}}
+
+
 def statistiche_scambi(fatti, squadre):
     """Scambi tra club del computer di una finestra: quanti, con quante scelte, guadagno vero dell'undici per la
     competenza del direttore (LEG95)."""
@@ -1402,7 +1466,9 @@ def statistiche_scambi(fatti, squadre):
             lati.append((d.competenza if d else 50.0, vero))
     return {"n": len(fatti), "con_scelte": sum(any(isinstance(x, scambi.Scelta) for x in f["cede_da"] + f["cede_a"])
                                                 for f in fatti),
-            "giocatori": sum(len(scambi.giocatori(f["cede_da"] + f["cede_a"])) for f in fatti), "lati": lati}
+            "giocatori": sum(len(scambi.giocatori(f["cede_da"] + f["cede_a"])) for f in fatti), "lati": lati,
+            "con_crediti": sum(f.get("crediti", 0) > 0 for f in fatti),
+            "crediti": sum(f.get("crediti", 0) for f in fatti)}
 
 
 # ---------------------------------------------------------------- analisi
@@ -1885,6 +1951,8 @@ def main():
                         help="con la salute: senza medico e preparatore atletico (LEG84-LEG86)")
     parser.add_argument("--senza-osservatori", action="store_true",
                         help="con lo staff: senza capo osservatore e analista (LEG96-LEG100)")
+    parser.add_argument("--senza-cassa", action="store_true",
+                        help="senza cassa, cartellini e stipendi di tecnici e staff (LEG110-LEG115)")
     parser.add_argument("--senza-dettagli-salute", action="store_true",
                         help="con la salute: senza tipo e sede, ricadute per tipo, intensità e ritmo (LEG105-LEG108)")
     parser.add_argument("--senza-adattamento", action="store_true",
@@ -1938,7 +2006,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

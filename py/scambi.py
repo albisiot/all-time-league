@@ -14,6 +14,9 @@
   (proposte_all_utente), controproposte dopo un rifiuto, finestra di metà stagione (Finestra con massimo 2 proposte),
   scelte del prossimo draft annuale come elementi di scambio (Scelta): nelle valutazioni una scelta fa da giocatore
   virtuale con il valore atteso del giocatore che porterà, sull'orizzonte del direttore.
+- Crediti della cassa (LEG111-LEG114): un elemento Crediti per parte, da una parte sola, fino a quanto il club ha
+  disponibile (cassa.disponibile); il club del computer li misura in punti di undici con valore_credito, più alto
+  se la sua cassa è bassa. Offerte in crediti nelle proposte del computer, nelle controproposte e per l'avido.
 - Inserimento dei nuovi (LEG103): ogni nuovo arrivo che entra nell'undici costa al club il tempo per costruire intesa
   e familiarità, più caro quanto più il club è affiatato (prepara_inserimento prima di ogni finestra).
 """
@@ -21,6 +24,7 @@ import itertools
 import math
 from collections import Counter
 
+import cassa as cassa_
 import conoscenza as cn
 import mercato
 
@@ -39,6 +43,8 @@ PESO_SPAZIO = 0.03         # punti per credito liberato nel tetto (negativo se i
 MODULI = {}                # moduli del simulatore: li imposta simula_draft.py all'import
 INSERIMENTO = 0.06         # LEG103: punti per titolare arrivato per punto di affiatamento del club sopra il riferimento
 AFFIATAMENTO_RIF = 55.0    # intesa media che un nuovo titolare ha in media nella prima stagione
+VALORE_CREDITO = 0.3       # LEG112: punti di undici previsto per credito, con la cassa a metà del massimo
+PASSO_CREDITI = 0.5        # le offerte del computer in crediti si arrotondano a questo passo
 REPARTI = {"Portiere": "in porta", "Difensore": "in difesa", "Centrocampista": "a centrocampo",
            "Attaccante": "in attacco"}
 
@@ -64,6 +70,42 @@ class Scelta:
         self.origine, self.giro = origine, giro
         self.id = f"S{origine}-{giro}"
         self.numero_previsto = None
+
+
+class Crediti:
+    """Crediti della cassa come elemento di uno scambio (LEG111). Nelle valutazioni non entra nella rosa: conta con
+    valore_credito del club che li dà o li riceve."""
+    ruolo = "Crediti"
+    scarti = {}
+    anni, bloccato, stipendio, assenza, margine = 1, False, 0.0, 0.0, 0.0
+
+    def __init__(self, importo):
+        self.importo = round(float(importo), 2)
+        self.id = f"CR{self.importo:g}"
+        self.nome = f"{self.importo:g} crediti".replace(".", ",")
+
+
+def crediti(cede):
+    return sum(x.importo for x in cede if isinstance(x, Crediti))
+
+
+def con_crediti(cede, importo):
+    """cede con i crediti portati a `importo` (0: senza crediti)."""
+    resto = [x for x in cede if not isinstance(x, Crediti)]
+    return resto + [Crediti(importo)] if importo > 1e-9 else resto
+
+
+def arrotonda_su(x, passo=PASSO_CREDITI):
+    return math.ceil(x / passo - 1e-9) * passo
+
+
+def valore_credito(s):
+    """LEG112: punti di undici previsto per credito secondo il club s: 1,5 volte VALORE_CREDITO con la cassa vuota,
+    VALORE_CREDITO a metà del massimo, metà con la cassa piena. Senza cassa: zero."""
+    if not cassa_.ATTIVA:
+        return 0.0
+    libera = cassa_.disponibile(s) if s is not None else cassa_.MASSIMO / 2
+    return VALORE_CREDITO * (1.5 - min(1.0, libera / cassa_.MASSIMO))
 
 
 def tetto_corrente(squadre, margine=None):
@@ -154,7 +196,11 @@ def valutata(s):
 
 
 def giocatori(cede):
-    return [x for x in cede if not isinstance(x, Scelta)]
+    return [x for x in cede if not isinstance(x, (Scelta, Crediti))]
+
+
+def scelte_in(cede):
+    return [x for x in cede if isinstance(x, Scelta)]
 
 
 _CONTEGGI = {}
@@ -201,7 +247,7 @@ def bilancio(rosa, valori):
 
 def dopo(rosa, cede, riceve):
     via = {g.id for g in cede}
-    return [g for g in rosa if g.id not in via] + list(riceve)
+    return [g for g in rosa if g.id not in via] + [g for g in riceve if not isinstance(g, Crediti)]
 
 
 def affiatamento(s, stato):
@@ -240,7 +286,8 @@ def guadagno(rosa, cede, riceve, valori, tetto, club=None):
     u1, p1, t1 = bilancio(nuova, valori)
     spazio = sum(g.stipendio for g in cede) - sum(g.stipendio for g in riceve)
     peso_spazio = PESO_SPAZIO if math.isfinite(tetto) else 0.0
-    return (u1 - u0 + PESO_PANCHINA * (p1 - p0) + peso_spazio * spazio - costo_inserimento(club, riceve, t1),
+    soldi = (crediti(riceve) - crediti(cede)) * valore_credito(club) if (cede or riceve) else 0.0
+    return (u1 - u0 + PESO_PANCHINA * (p1 - p0) + peso_spazio * spazio - costo_inserimento(club, riceve, t1) + soldi,
             (rosa, t0, nuova, t1))
 
 
@@ -250,11 +297,21 @@ def ostacoli(a, b, cede_a, cede_b, tetto, rosa_massima_a, rosa_massima_b, nome=N
     problemi = []
     for cede in (cede_a, cede_b):
         n = len(giocatori(cede))
-        if not cede or n > MASSIMO_PER_PARTE or len(cede) - n > MASSIMO_SCELTE:
+        if not cede or n > MASSIMO_PER_PARTE or len(scelte_in(cede)) > MASSIMO_SCELTE \
+                or sum(isinstance(x, Crediti) for x in cede) > 1:
             problemi.append(f"almeno un elemento per parte, fino a {MASSIMO_PER_PARTE} giocatori e {MASSIMO_SCELTE} scelte")
             break
+    if crediti(cede_a) and crediti(cede_b):
+        problemi.append("i crediti si danno da una parte sola")
     for s, cede in ((a, cede_a), (b, cede_b)):
+        c = crediti(cede)
+        if c and not cassa_.ATTIVA:
+            problemi.append("in questa lega non ci sono crediti")
+        elif c < 0 or c > cassa_.disponibile(s) + 1e-9:
+            problemi.append(f"{nome(s)} non ha {c:g} crediti disponibili".replace(".", ","))
         for g in cede:
+            if isinstance(g, Crediti):
+                continue
             if isinstance(g, Scelta):
                 if g not in s.scelte:
                     problemi.append(f"la scelta non è di {nome(s)}")
@@ -280,7 +337,14 @@ def ostacoli(a, b, cede_a, cede_b, tetto, rosa_massima_a, rosa_massima_b, nome=N
 def esegui(a, b, cede_a, cede_b):
     """Il contratto passa com'è; chi arriva con uno scambio non si scambia fino alla finestra dopo."""
     for da, verso, cede in ((a, b, cede_a), (b, a, cede_b)):
+        c = crediti(cede)
+        if c:   # LEG111: i crediti passano da una cassa all'altra
+            altri = ", ".join(g.nome for g in giocatori(cede_b if cede is cede_a else cede_a)) or "scelte"
+            cassa_.muovi(da, -c, f"Cartellini: {altri}")
+            cassa_.muovi(verso, c, f"Cartellini: {altri}")
         for g in cede:
+            if isinstance(g, Crediti):
+                continue
             if isinstance(g, Scelta):   # LEG94: la scelta cambia proprietario
                 da.scelte.remove(g)
                 verso.scelte.append(g)
@@ -384,10 +448,19 @@ def controproposta(s, u, cede_u, cede_s, tetto, rnd, rifiuti, rosa_massima_u, ro
     varianti = []
     if len(giocatori(cede_u)) < MASSIMO_PER_PARTE:
         varianti += [(cede_u + [g], cede_s) for g in u.rosa if g not in cede_u and not g.bloccato and g.anni > 0]
-    if len(cede_u) - len(giocatori(cede_u)) < MASSIMO_SCELTE:
+    if len(scelte_in(cede_u)) < MASSIMO_SCELTE:
         varianti += [(cede_u + [x], cede_s) for x in u.scelte if x not in cede_u]
     if len(cede_s) > 1:
         varianti += [(cede_u, [y for y in cede_s if y is not x]) for x in cede_s]
+    if cassa_.ATTIVA:   # LEG112: i crediti che mancano (in più dall'utente, o in meno dal club)
+        _, _, mio0, _ = valuta(s, u, cede_s, cede_u, tetto, rnd, rifiuti)
+        manca = SOGLIA + RIALZO * rifiuti + MARGINE_CONTRO - mio0
+        vc = valore_credito(s) or VALORE_CREDITO
+        if manca > 0:
+            if crediti(cede_s):
+                varianti.append((cede_u, con_crediti(cede_s, max(0.0, crediti(cede_s) - arrotonda_su(manca / vc)))))
+            else:
+                varianti.append((con_crediti(cede_u, crediti(cede_u) + arrotonda_su(manca / vc)), cede_s))
     migliore = None
     for cu, cs in varianti:
         if ostacoli(u, s, cu, cs, tetto, rosa_massima_u, rosa_massima_s):
@@ -441,7 +514,7 @@ def _guadagno_rapido(rosa, base, cede, riceve, valori, tetto, club=None):
     spazio = sum(g.stipendio for g in cede) - sum(g.stipendio for g in riceve)
     peso_spazio = PESO_SPAZIO if math.isfinite(tetto) else 0.0
     return (u1 - base[0] + PESO_PANCHINA * (p1 - base[1]) + peso_spazio * spazio
-            - costo_inserimento(club, riceve, t1))
+            - costo_inserimento(club, riceve, t1) + (crediti(riceve) - crediti(cede)) * valore_credito(club))
 
 
 def proposta_del_computer(s, altri, tetto, rnd, rosa_massima_s, rosa_massima, esclusi=(), stima_altro=None,
@@ -493,10 +566,29 @@ def proposta_del_computer(s, altri, tetto, rnd, rosa_massima_s, rosa_massima, es
         # o una scelta (LEG94) per convincerlo, partendo dalle offerte più vicine all'accordo
         aggiunte = riserve[:3] + list(s.scelte)
         da_migliorare = []
+        soglia_o = SOGLIA if soglia_altro is None else soglia_altro
+        vc_o = valore_credito(o) or VALORE_CREDITO
+        cassa_s = cassa_.disponibile(s) if cassa_.ATTIVA else 0.0
+        solo_crediti = []
+        if cassa_.ATTIVA:   # LEG111-LEG112: un'offerta in soli crediti, quanto basta all'altro club secondo s
+            perdita = _guadagno_rapido(valutata(o), basi[o.numero], [t], [], valori, tetto, o)
+            if stima_altro is not None:
+                valori_o, base_o, _ = lettura[o.numero]
+                perdita = min(perdita, _guadagno_rapido(valutata(o), base_o, [t], [], valori_o, tetto, o))
+            c = arrotonda_su((soglia_o - perdita) / vc_o)
+            if 0 < c <= cassa_s:
+                solo_crediti = [[Crediti(c)]]
         for giro in (0, 1):
-            offerte = ([[c] for c in riserve + sostituito + list(s.scelte)] if giro == 0 else
-                       [cede + [x] for _, cede in sorted(da_migliorare, key=lambda z: -z[0])[:AGGIUNTE]
-                        for x in aggiunte if x is not cede[0]])
+            if giro == 0:
+                offerte = [[c] for c in riserve + sostituito + list(s.scelte)] + solo_crediti
+            else:
+                vicine = sorted(da_migliorare, key=lambda z: -z[0])[:AGGIUNTE]
+                offerte = [cede + [x] for _, cede in vicine for x in aggiunte if x is not cede[0]]
+                if cassa_.ATTIVA:   # oppure aggiunge i crediti che mancano all'altro
+                    for vicino, cede in vicine:
+                        c = arrotonda_su((soglia_o - vicino) / vc_o) + crediti(cede)
+                        if 0 < c <= cassa_s:
+                            offerte.append(con_crediti(cede, c))
             for cede in offerte:
                 mio = _guadagno_rapido(rosa_s, base_s, cede, [t], valori, tetto, s)
                 if mio < SOGLIA or (migliore is not None and mio <= migliore[3]):
@@ -546,6 +638,7 @@ def tra_computer(squadre, tetto, rnd, massimo=PROPOSTE_MASSIME, esclusi=(), rosa
                 esegui(s, o, cede_s, cede_o)
                 conclusi.update((s.numero, o.numero))
                 fatti.append({"da": s.numero, "a": o.numero, "cede_da": list(cede_s), "cede_a": list(cede_o),
+                              "crediti": crediti(cede_s) + crediti(cede_o),
                               "stima_da": mio, "stima_a": mio_o,
                               "vero_da": undici(s.rosa, veri)[0] - prima[0], "vero_a": undici(o.rosa, veri)[0] - prima[1]})
                 break
@@ -662,6 +755,13 @@ def _candidati_avido(u, s, tetto, rosa_massima, veri, tentate):
     offerte += [([x], [r]) for r in ricevibili for x in u.scelte]            # LEG94: anche le scelte
     offerte += [([c, x], [r]) for r in ricevibili[:5] for c in riserve[:4] for x in u.scelte]
     pubblici = {g.id: stima_pubblica(s, g) for g in valutata(u) + valutata(s)}
+    if cassa_.ATTIVA:   # LEG111: acquisti in crediti, quanto basta al club secondo la stima pubblica
+        vc = valore_credito(s) or VALORE_CREDITO
+        for r in ricevibili:
+            perdita = guadagno(valutata(s), [r], [], pubblici, tetto, s)[0]
+            c = arrotonda_su((SOGLIA - perdita) / vc)
+            if 0 < c <= cassa_.disponibile(u):
+                offerte.append(([Crediti(c)], [r]))
     esito = []
     for cede_u, cede_s in offerte:
         chiave = (frozenset(g.id for g in cede_u), frozenset(g.id for g in cede_s))
