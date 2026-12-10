@@ -58,6 +58,7 @@ from pathlib import Path
 import openpyxl
 
 import allenamento
+import tattica
 
 CARTELLA = Path(__file__).resolve().parent.parent
 VALORI = CARTELLA / "Calciatori_valori.xlsx"
@@ -721,6 +722,8 @@ class InCampo:
         self.stat["xg"] = 0.0
         self.stat["infortuni"] = 0
         self.mod_att = self.mod_def = 0.0
+        self.extra = self.spinta = 0.0   # LEG116-LEG118: morale (logit su attacco e difesa) e approccio
+        self.approccio = None
         self.stile()
 
     def adesione(self, ad, s):
@@ -1235,7 +1238,8 @@ class Partita:
         for S in (self.casa, self.ospite):
             O = self.altra(S)
             diff = S.gol - O.gol
-            att = dif = S.bonus_tecnico
+            att = dif = S.bonus_tecnico + S.extra
+            att, dif = att + S.spinta, dif - S.spinta   # LEG116: approccio della partita
             if m >= 60 and diff < 0:
                 att, dif = att + 0.12, dif - 0.08
             if m >= 70 and diff > 0:
@@ -1435,14 +1439,22 @@ class Partita:
 
 def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_ospite, seme, dati=None,
                   registro=False, salute=None, campo_neutro=False, rigori=False, intesa=None, supplementari=False,
-                  staff=(None, None)):
-    """salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni.
+                  staff=(None, None), tattica_=None):
+    """tattica_: (casa, ospite) piano partita e morale {bonus, spinta, morale} (LEG116, LEG118); None = senza.
+    salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni.
     campo_neutro: nessun vantaggio di casa. supplementari: in parità dopo 90 minuti due tempi da 15 (coppa, LEG83),
     nell'esito "supplementari": True e "gol_90". rigori: in parità alla fine serie di rigori (coppa, LEG59),
     nell'esito come "rigori": (casa, ospite). intesa: intesa.StatoIntesa (LEG68-LEG72), None = senza.
     staff: (casa, ospite) staff medico dei due club (LEG84-LEG85); None = senza."""
     casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute, intesa, staff[0])
     ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute, intesa, staff[1])
+    if tattica_ is not None:
+        for S, x in zip((casa, ospite), tattica_):
+            if x:
+                S.bonus_tecnico += x.get("bonus", 0.0)
+                S.spinta = x.get("spinta", 0.0)
+                S.extra = K * x.get("morale", 0.0)
+                S.approccio = x.get("approccio")
     partita = Partita(casa, ospite, seme, registro)
     esito = partita.gioca(dati, supplementari)
     if rigori and esito["gol"][0] == esito["gol"][1]:
@@ -1813,6 +1825,7 @@ class Campionato:
         self.infortuni, self.indisponibili = [], 0
         self.allenamento = {}            # (id, piano) -> settimane di piano pesate con l'insegnamento (LEG88)
         self.coppa = Coppa(n, coppa, len(self.giornate), rnd) if coppa is not None else None
+        self.tattica = tattica.StatoTattica(n) if tattica.ATTIVA else None   # LEG116-LEG119
         self.segui = set()               # squadre di cui conservare il dettaglio di ogni partita (il gioco: l'utente)
         self.dettagli = {}               # chiave -> dettaglio, per le partite delle squadre seguite
         self.dettagli_settimana = {}     # chiave -> dettaglio, per tutte le partite dell'ultima settimana
@@ -1842,6 +1855,7 @@ class Campionato:
         stato.setdefault("dettagli_settimana", {})
         stato.setdefault("intesa", None)
         stato.setdefault("allenamento", {})   # salvataggi di prima della LEG88
+        stato.setdefault("tattica", None)     # salvataggi di prima della LEG116: senza morale per questa stagione
         self.__dict__.update(stato)
 
     @property
@@ -1902,9 +1916,11 @@ class Campionato:
         if self.intesa is not None:
             self.intesa.allinea(self.squadre)
 
-    def schiera(self, i, squalificati, soglia_riposo):
-        """Formazione della squadra i senza squalificati e infortunati; riposo secondo condizione e rotazione."""
+    def schiera(self, i, squalificati, soglia_riposo, priorita="normale"):
+        """Formazione della squadra i senza squalificati e infortunati; riposo secondo condizione e rotazione.
+        priorita: massima, normale o turnover (LEG117): cambia la soglia di riposo; il turnover favorisce i giovani."""
         sq, salute = self.squadre[i], self.salute
+        soglia_riposo = tattica.soglia_riposo(priorita, soglia_riposo)
         assenti = frozenset(g.id for g, _ in sq["rosa"] if squalificati.get(g.id, 0) > 0
                             or (salute is not None and salute[g.id].fuori > 0))
         riposo, in_gara = None, {}
@@ -1915,6 +1931,12 @@ class Campionato:
                       + round(2 * malus_ritmo(salute[g.id])) / 2
                       for g, _ in sq["rosa"] if g.id not in assenti}
             riposo = {k: v for k, v in riposo.items() if v > 0} or None
+            if priorita == "turnover" and not sq["allenatore"].bonus_giovani:   # LEG117: più minuti ai giovani
+                riposo = dict(riposo or {})
+                for gid in sq.get("giovani", ()):
+                    if gid not in assenti:
+                        riposo[gid] = riposo.get(gid, 0) - tattica.GIOVANI_TURNOVER
+                riposo = {k: v for k, v in riposo.items() if v} or None
             eta = sq.get("eta", {})
             in_gara = {g.id: (PARTENZA * (100 - salute[g.id].condizione), rischio(salute[g.id], g.id, eta.get(g.id, 27)),
                               malus_ritmo(salute[g.id]), salute[g.id].recidiva)
@@ -1952,7 +1974,7 @@ class Campionato:
         nomi = (self.squadre[a]["nome"], self.squadre[b]["nome"])
         voci = ("possesso", "tiri", "in_porta", "xg", "falli", "gialli", "rossi", "corner", "rigori")
         d = {"casa": a, "ospite": b, "gol": tuple(e["gol"]), "rigori": e.get("rigori"),
-             "dts": bool(e.get("supplementari")),
+             "dts": bool(e.get("supplementari")), "approcci": e.get("approcci"), "priorita": e.get("priorita"),
              "stat": [{k: s.get(k, 0) for k in voci} for s in e["stat"]],
              "giocatori": [(gid, 0 if st["squadra"] == nomi[0] else 1, st["posto"], st["minuti"], st["voto"], st["gol"],
                             st["assist"], st["gialli"], st["rosso"], st["infortunio"], st["entrato"])
@@ -1988,6 +2010,86 @@ class Campionato:
                 elif not st["rosso"]:
                     self.sanzioni["per_gialli"] += 1
 
+    # -------------------------------------------- tattica (LEG116-LEG119)
+    @staticmethod
+    def forza(formazione):
+        """Forza dell'undici schierato: valore nel posto più adesione (come valore_formazione)."""
+        return statistics.fmean(s.valore_in(p) + d + ad for s, d, p, _, _, ad in formazione.titolari)
+
+    def priorita(self, i, avversario, posizioni, coppa=False):
+        """LEG117: quella scelta dall'utente, oppure quella del direttore del computer."""
+        sq, T = self.squadre[i], self.tattica
+        if T is None:
+            return "normale"
+        if sq.get("utente"):
+            return (sq.get("priorita_coppa") if coppa else sq.get("priorita")) or "normale"
+        if sq["nome"] in tattica.FORZA_PRIORITA:
+            return tattica.FORZA_PRIORITA[sq["nome"]]
+        forze = getattr(self, "forze", {})
+        diff = forze.get(i, 0.0) - forze.get(avversario, 0.0) if i in forze and avversario in forze else 0.0
+        turno = len(self.coppa.turni) if coppa and self.coppa is not None else 0
+        return tattica.priorita_computer(sq.get("competenza", 50.0), coppa, turno, posizioni.get(i, 0),
+                                         posizioni.get(avversario, 0), self.punti[i], self.punti[avversario],
+                                         self.numero_giornata >= len(self.giornate) // 2, diff, self.rnd)
+
+    def piani(self, a, b, formazioni, neutro=False):
+        """Piano partita dei due tecnici (LEG116) e morale (LEG118); differenza di forza vera per la casa."""
+        T = self.tattica
+        fa, fb = self.forza(formazioni[a]), self.forza(formazioni[b])
+        self.forze = getattr(self, "forze", {})
+        self.forze[a], self.forze[b] = fa, fb
+        diff = fa - fb + (0.0 if neutro else tattica.CASA_PUNTI)
+        if T is None:
+            return None, diff
+        piani = []
+        for i, d in ((a, diff), (b, -diff)):
+            x = tattica.piano_partita(self.squadre[i]["allenatore"], d, self.rnd)
+            x["morale"] = tattica.effetto_morale(T.morale[i])
+            T.approcci[i] = x
+            k = T.conteggi
+            k["partite"] += 1
+            k["giusti"] += x["giusto"]
+            k["approcci"][x["approccio"]] += 1
+            piani.append(x)
+        return tuple(piani), diff
+
+    def contesto_discorso(self, i, posizioni=None):
+        """Girone, distanza dall'obiettivo, giornate che mancano, vicinanza al limite (LEG119)."""
+        posizioni = posizioni or {j: k + 1 for k, j in enumerate(self.ordina())}
+        ng = len(self.giornate)
+        girone = 0 if self.numero_giornata < ng // 2 else 1
+        ob = self.squadre[i].get("obiettivo")
+        pos = posizioni[i]
+        return girone, tattica.distanza_obiettivo(ob, pos), ng - self.numero_giornata, tattica.vicino_al_limite(ob, pos)
+
+    def parla(self, i, tono):
+        """Discorso alla squadra i (l'utente, LEG119). Restituisce (variazione del morale, racconto)."""
+        if self.tattica is None:
+            raise ValueError("In questa stagione i discorsi non ci sono")
+        if self.finito:
+            raise ValueError("La stagione è finita")
+        if tono not in tattica.TONI:
+            raise ValueError("Tono sconosciuto")
+        girone, dist, mancano, vicino = self.contesto_discorso(i)
+        return self.tattica.parla(i, girone, tono, self.squadre[i]["allenatore"], dist, mancano, vicino, self.rnd)
+
+    def discorsi_computer(self, posizioni):
+        T = self.tattica
+        if T is None or not tattica.DISCORSI_COMPUTER:
+            return
+        ng, meta = len(self.giornate), len(self.giornate) // 2
+        girone = 0 if self.numero_giornata < meta else 1
+        if self.numero_giornata - (0 if girone == 0 else meta) < 3:   # a inizio girone non c'è ancora niente da dire
+            return
+        ultime = (meta if girone == 0 else ng) - self.numero_giornata <= 2
+        for i, sq in enumerate(self.squadre):
+            if sq.get("utente") or (i, girone) in T.discorsi:
+                continue
+            _, dist, mancano, vicino = self.contesto_discorso(i, posizioni)
+            if tattica.vuole_parlare(T.morale[i], dist, mancano, vicino, ultime):
+                tono = tattica.tono_computer(sq.get("competenza", 50.0), T.morale[i], dist, mancano, vicino, self.rnd)
+                T.parla(i, girone, tono, sq["allenatore"], dist, mancano, vicino, self.rnd)
+
     def gioca_giornata(self):
         squadre, dati, rnd, salute = self.squadre, self.dati, self.rnd, self.salute
         giocatori, squadra_del_giocatore = self.giocatori, self.squadra_del_giocatore
@@ -2001,8 +2103,17 @@ class Campionato:
         if intesa is not None:
             intesa.allinea_tecnici(squadre)   # un tecnico nuovo: la familiarità riparte (LEG71)
             self.cache.clear()                # tendenze e intesa cambiano ogni settimana (LEG101, LEG102)
+        T = self.tattica
+        posizioni = {i: k + 1 for k, i in enumerate(self.ordina())} if T is not None else {}
+        avversario = {x: y for a, b in giornata for x, y in ((a, b), (b, a))}
+        priorita = {i: self.priorita(i, avversario[i], posizioni) if i in avversario else "normale"
+                    for i in range(self.n)}
+        if T is not None:
+            for p in priorita.values():
+                T.conteggi["priorita"][p] += 1
+            self.discorsi_computer(posizioni)
         for i, sq in enumerate(squadre):
-            formazioni[i], dati_gara = self.schiera(i, self.squalificati, RIPOSO[0])
+            formazioni[i], dati_gara = self.schiera(i, self.squalificati, RIPOSO[0], priorita[i])
             self.titolari_prima[i] = [(s.id, p) for s, _, p, _, _, _ in formazioni[i].titolari]
             in_gara.update(dati_gara)
             if salute is not None:
@@ -2012,11 +2123,15 @@ class Campionato:
         self.ultima = []
         self.dettagli_settimana = {}
         for a, b in giornata:
+            piani, diff = self.piani(a, b, formazioni)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
                               rnd.getrandbits(32), dati, registro=bool(self.segui),
                               salute=in_gara if salute is not None else None, intesa=intesa,
-                              staff=(squadre[a].get("staff"), squadre[b].get("staff")))
+                              staff=(squadre[a].get("staff"), squadre[b].get("staff")), tattica_=piani)
+            if piani is not None:
+                e["approcci"] = (piani[0]["approccio"], piani[1]["approccio"])
+                e["priorita"] = (priorita[a], priorita[b])
             if intesa is not None:
                 intesa.registra(e["giocatori"])
             ga, gb = e["gol"]
@@ -2041,7 +2156,13 @@ class Campionato:
                 self.pari[b] += 1
                 self.scontri[(a, b)] = self.scontri.get((a, b), 0) + 1
                 self.scontri[(b, a)] = self.scontri.get((b, a), 0) + 1
+            if T is not None:   # LEG118: il morale segue il risultato rispetto all'atteso
+                pa = 3 if ga > gb else 1 if ga == gb else 0
+                pb = 3 if gb > ga else 1 if ga == gb else 0
+                T.dopo_partita(a, pa, diff, squadre[b]["nome"])
+                T.dopo_partita(b, pb, -diff, squadre[a]["nome"])
             self.ultima.append({"casa": a, "ospite": b, "gol": (ga, gb), "stat": e["stat"],
+                                "approcci": e.get("approcci"), "priorita": e.get("priorita"),
                                 "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]],
                                 "chiave": self.conserva(f"c{numero_giornata + 1}-{a}-{b}", e, a, b)})
             for gid, st in e["giocatori"].items():
@@ -2109,6 +2230,10 @@ class Campionato:
             for gid, k in piani.items():
                 if gid in in_rosa and (salute is None or salute[gid].fuori == 0):
                     self.allenamento[(gid, k)] = self.allenamento.get((gid, k), 0.0) + peso
+        if T is not None:
+            T.settimana()
+        for sq in squadre:   # LEG117: la priorità dell'utente vale per una partita
+            sq.pop("priorita", None)
         if len(self.cache) > 400:
             self.cache.clear()
         self.numero_giornata += 1
@@ -2122,25 +2247,36 @@ class Campionato:
         rnd.shuffle(lista)
         coppie = [(a, b) if c.posto[a] > c.posto[b] else (b, a) for a, b in zip(lista[::2], lista[1::2])]
         formazioni, in_gara = {}, {}
+        posizioni = {i: k + 1 for k, i in enumerate(self.ordina())} if self.tattica is not None else {}
+        avversario = {x: y for a, b in coppie for x, y in ((a, b), (b, a))}
+        priorita = {i: self.priorita(i, avversario[i], posizioni, coppa=True) for i in lista}
+        if self.tattica is not None:
+            for p in priorita.values():
+                self.tattica.conteggi["priorita"][p] += 1
         for i in lista:
-            formazioni[i], dati_gara = self.schiera(i, self.squalificati_coppa, RIPOSO_COPPA)
+            formazioni[i], dati_gara = self.schiera(i, self.squalificati_coppa, RIPOSO_COPPA, priorita[i])
             in_gara.update(dati_gara)
         sconta(self.squalificati_coppa, {g.id for i in lista for g, _ in squadre[i]["rosa"]})
         finale = nome == "Finale"
         turno = {"nome": nome, "giornata": numero_giornata + 1, "partite": []}
         for a, b in coppie:
+            piani, _ = self.piani(a, b, formazioni, neutro=finale)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
                               rnd.getrandbits(32), self.dati, registro=bool(self.segui),
                               salute=in_gara if salute is not None else None, campo_neutro=finale, rigori=True,
                               intesa=self.intesa, supplementari=SUPPLEMENTARI,
-                              staff=(squadre[a].get("staff"), squadre[b].get("staff")))
+                              staff=(squadre[a].get("staff"), squadre[b].get("staff")), tattica_=piani)
+            if piani is not None:
+                e["approcci"] = (piani[0]["approccio"], piani[1]["approccio"])
+                e["priorita"] = (priorita[a], priorita[b])
             if self.intesa is not None:
                 self.intesa.registra(e["giocatori"])
             ga, gb = e["gol"]
             rigori = e.get("rigori")
             passa = a if (ga, rigori[0] if rigori else 0) > (gb, rigori[1] if rigori else 0) else b
             turno["partite"].append({"casa": a, "ospite": b, "gol": (ga, gb), "dts": bool(e.get("supplementari")),
+                                     "approcci": e.get("approcci"), "priorita": e.get("priorita"),
                                      "gol_90": e.get("gol_90"), "rigori": rigori, "passa": passa,
                                      "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]],
                                      "chiave": self.conserva(f"k{len(c.turni) + 1}-{a}-{b}", e, a, b)})
@@ -2168,7 +2304,9 @@ class Campionato:
                 "intensita": [sq.get("intensita", "normale") for sq in self.squadre],
                 "coppa": coppa, "sanzioni": dict(self.sanzioni), "allenamento": dict(self.allenamento),
                 "allenatori": [sq["allenatore"] for sq in self.squadre],
-                "staff": [sq.get("staff") for sq in self.squadre]}
+                "staff": [sq.get("staff") for sq in self.squadre],
+                "tattica": (None if self.tattica is None else
+                            {"conteggi": self.tattica.conteggi, "morale": list(self.tattica.morale)})}
 
 
 def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None, coppa=None,

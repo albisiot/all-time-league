@@ -555,6 +555,44 @@ function statoCoppa(cp) {
     : `Coppa: entri agli ottavi; prima si gioca il turno preliminare dopo la giornata ${p.dopo}.`;
 }
 
+// Tattica (LEG116-LEG120): morale, priorità della partita, discorsi alla squadra, approccio del tecnico
+const PRIORITA = {
+  massima: ["Massima", "Giocano i titolari anche se stanchi: riposa solo chi è sotto 80 di condizione. Oggi rendi di più, ma la condizione cala e gli infortuni salgono."],
+  normale: ["Normale", "Il tecnico fa riposare chi è sotto 90 di condizione (95 in coppa)."],
+  turnover: ["Turnover", "Riposa già chi è sotto 97 di condizione e i giovani giocano di più: si risparmiano energie per le partite che contano."]};
+const TONI = {
+  incoraggia: "Aiuta molto con il morale basso, poco negli altri casi.",
+  pretendi: "Funziona con il morale medio e la squadra sotto l'obiettivo; con il morale basso o la squadra già nell'obiettivo si ritorce contro.",
+  togli_pressione: "Aiuta con il morale basso o nelle ultime 8 giornate vicino al limite dell'obiettivo; negli altri casi la squadra si rilassa."};
+const APPROCCI = { prudente: "prudente", equilibrato: "equilibrato", propositivo: "propositivo" };
+
+function sceltaPriorita(ora, coppa) {
+  return `<div class="filtri">${Object.entries(PRIORITA).map(([k, [n]]) => `<button class="chip ${k === ora ? "attiva" : ""}"
+      data-azione="priorita" data-priorita="${k}" data-coppa="${coppa ? 1 : ""}">${n}</button>`).join("")}</div>
+    <p class="tenue piccolo">${esc(PRIORITA[ora][1])}</p>`;
+}
+
+function cartaTattica() {
+  const t = stato.tattica;
+  if (!t) return "";
+  const umore = t.morale >= 75 ? "alto" : t.morale >= 55 ? "buono" : t.morale >= 40 ? "basso" : "a terra";
+  const discorso = t.girone == null ? "" : t.discorso_fatto
+    ? `<p class="piccolo">In questo girone hai già parlato alla squadra${t.discorsi.length ? `: ${esc(t.discorsi[t.discorsi.length - 1].tono.toLowerCase())}, effetto sul morale ${Math.abs(t.discorsi[t.discorsi.length - 1].delta) < 0.5 ? "nullo" : segno(t.discorsi[t.discorsi.length - 1].delta, 0)}` : ""}. Il prossimo nel girone di ritorno.</p>`
+    : `<div class="lista">${t.toni.map(([k, n]) => `<div class="voce"><div><b>${esc(n)}</b><div class="dett">${esc(TONI[k])}</div></div>
+        <button class="bottone secondario piccolo" data-azione="discorso" data-tono="${k}">Parla</button></div>`).join("")}</div>
+      <p class="tenue piccolo">Uno per girone. Conta come parla il tecnico: con una buona comunicazione l'effetto è più forte, in bene e in male, e c'è sempre una parte di caso.</p>`;
+  return `<div class="carta"><h2>Squadra</h2>
+      <div class="cifre"><div class="cifra"><b>${t.morale}</b><span>morale (${umore})</span></div>
+        <div class="cifra"><b>${segno(t.effetto)}</b><span>punti in campo</span></div>
+        ${t.approccio_previsto ? `<div class="cifra"><b>${APPROCCI[t.approccio_previsto]}</b><span>approccio probabile</span></div>` : ""}</div>
+      ${t.motivo ? `<p class="piccolo">${esc(t.motivo)}</p>` : ""}
+      <p class="tenue piccolo">Il morale va da 0 a 100: sale e scende con i risultati rispetto alle attese e torna piano verso 60. Vale da −0,4 punti (a 20) a +0,3 (a 90) per tutti i giocatori in campo.
+        L'approccio di ogni partita lo sceglie il tecnico, da come vede la differenza di forza: chi analizza bene gli avversari sbaglia meno${t.ultimo_approccio ? `; nell'ultima partita è stato ${APPROCCI[t.ultimo_approccio]}` : ""}.</p>
+      <h3>Priorità della prossima partita</h3>${sceltaPriorita(t.priorita, false)}
+      ${stato.coppa_viva ? `<h3>Priorità in coppa</h3>${sceltaPriorita(t.priorita_coppa, true)}<p class="tenue piccolo">Vale per tutti i turni di coppa, finché non la cambi.</p>` : ""}
+      <h3>Discorso alla squadra</h3>${discorso}</div>`;
+}
+
 function ufficioStagione() {
   const p = stato.prossima;
   return `<div class="carta evidenza">
@@ -565,7 +603,7 @@ function ufficioStagione() {
       <p class="tenue piccolo">Mandato: ${esc(stato.mandato)}</p>
       <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">Gioca la giornata</button>
         <button class="bottone secondario" data-azione="gioca-tutto">${stato.giornata < stato.giornate / 2 ? "Fino a metà stagione" : "Fino alla fine"}</button></div></div>
-    <div id="ultima-giornata"></div>${cartaAllenamento()}${cartaRapporto()}`;
+    ${cartaTattica()}<div id="ultima-giornata"></div>${cartaAllenamento()}${cartaRapporto()}`;
 }
 
 async function ultimaGiornata() {
@@ -591,7 +629,7 @@ function ufficioMeta() {
       <p>Puoi cambiare tecnico adesso, una sola volta in questa stagione. Il mandato resta lo stesso.
         ${stato.scambi ? "È aperta anche la finestra di scambi di metà stagione: si chiude quando riparte il campionato." : ""}</p>
       <div class="bottoni"><button class="bottone" data-azione="continua-meta">Continua con ${esc(stato.tecnico ? stato.tecnico.nome : "il traghettatore")}</button></div></div>
-    ${cartaRapporto()}${cartaAllenamento()}${cartaCassa()}
+    ${cartaTattica()}${cartaRapporto()}${cartaAllenamento()}${cartaCassa()}
     ${stato.scambi ? `<h2>Scambi di metà stagione</h2>${bloccoScambi()}` : ""}
     <h3>Tecnici liberi</h3><p class="tenue piccolo">Chi arriva ora costa metà stipendio per questa stagione${stato.tecnico && stato.tecnico.uscita ? `; l'esonero di ${esc(stato.tecnico.nome)} costa ${num(stato.tecnico.uscita)} crediti` : ""}.</p>${sceltaDurata()}${elencoTecnici(stato.tecnici)}`;
 }
@@ -936,6 +974,7 @@ async function mostraPartita(chiave) {
     <div class="tabellino"><div class="${utente(A)}">${stemma(A.colori, A.nome)}<span>${esc(A.nome)}</span></div>
       <div class="punteggio">${p.gol[0]}–${p.gol[1]}</div>
       <div class="${utente(B)}">${stemma(B.colori, B.nome)}<span>${esc(B.nome)}</span></div></div>
+    ${p.approcci ? `<p class="centro tenue piccolo">Approccio: ${p.approcci.map((x, k) => `${esc(p.squadre[k].nome)} ${APPROCCI[x]}${p.priorita && p.priorita[k] !== "normale" ? ` (priorità ${PRIORITA[p.priorita[k]][0].toLowerCase()})` : ""}`).join(" · ")}</p>` : ""}
     ${dopo90(p) ? `<p class="centro tenue">${p.dts ? "Dopo i tempi supplementari" + (p.rigori ? ", " : "") : ""}${p.rigori ? `${p.rigori[0]}–${p.rigori[1]} ai rigori` : ""}</p>` : ""}
     <div class="carta">${rigaStat("Possesso", sa.possesso, sb.possesso, (x) => x + "%")}${rigaStat("Tiri", sa.tiri, sb.tiri)}
       ${rigaStat("In porta", sa.in_porta, sb.in_porta)}${rigaStat("Gol attesi", sa.xg, sb.xg, (x) => num(x, 1))}
@@ -1077,6 +1116,8 @@ async function eseguiAzione(nome, el) {
     case "togli-piano": chiudiFoglio(); return azione("togli_piano", { id }, null);
     case "piani-automatici": return azione("piani_automatici", {}, null);
     case "intensita": return azione("scegli_intensita", { intensita: el.dataset.intensita }, null);
+    case "priorita": return azione("priorita", { priorita: el.dataset.priorita, coppa: !!el.dataset.coppa }, null);
+    case "discorso": return azione("discorso", { tono: el.dataset.tono }, null);
     case "scegli": return azione("scegli_giocatore", { id }, "Le altre squadre scelgono…");
     case "scelta-auto": return azione("scelta_automatica", {}, "Le altre squadre scelgono…");
     case "completa-draft": return azione("completa_draft", {}, "Completo il draft…");

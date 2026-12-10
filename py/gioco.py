@@ -32,6 +32,7 @@ import staff
 import allenamento
 import cassa as cassa_
 import simula_draft as sd
+import tattica
 
 VERSIONE_SALVATAGGIO = 1
 SOGLIA_CAPACITA = 60   # conoscenza da cui si vedono le singole capacità, non solo le aree (LEG39, da tarare)
@@ -300,6 +301,9 @@ class Lega:
             self.notizia(f"Arriva lo staff: il tuo medico è {u.medico.nome}, il preparatore atletico "
                          f"{u.preparatore.nome}, il capo osservatore {u.osservatore.nome}, l'analista {u.analista.nome}. "
                          f"In estate puoi cambiarli.", "utente")
+        for sq, s in zip(self.per_motore or [], self.squadre):   # salvataggi di prima della LEG116
+            if "obiettivo" not in sq:
+                self._prepara_tattica(sq, s)
         if self.campionato is not None:
             self.campionato.dati = DATI
             if not self.squalifiche:
@@ -792,6 +796,7 @@ class Lega:
             else:
                 sq["allenatore"] = sd.dai_mandato(s, sq, self.regole, DATI, self.rnd)
             sq["staff"] = staff.profilo(s)   # LEG84-LEG85
+            self._prepara_tattica(sq, s)
             self.per_motore.append(sq)
         self.campionato = self.esito = None
         self.mandato, self.meta_fatta = None, False
@@ -919,6 +924,65 @@ class Lega:
         self._chiudi_finestra()
         self.meta_fatta = True
         self.fase = "stagione"
+
+    # ------------------------------------------------------------ tattica (LEG116-LEG120)
+    def _prepara_tattica(self, sq, s):
+        """Chi decide priorità e discorsi: l'utente, oppure il direttore del computer con la sua competenza."""
+        sq["utente"] = s.numero == self.utente
+        sq["competenza"] = s.direttore.competenza if s.direttore else 50.0
+        sq["obiettivo"] = tuple(s.direttore.obiettivo) if s.direttore else None
+
+    def imposta_priorita(self, priorita, coppa=False):
+        """LEG117: priorità della prossima partita di campionato, oppure di tutte le partite di coppa."""
+        if self.fase not in ("stagione", "meta_stagione") or self.campionato is None:
+            raise ValueError("La priorità si sceglie durante la stagione")
+        if priorita not in tattica.PRIORITA:
+            raise ValueError("Priorità sconosciuta")
+        sq = self.per_motore[self.utente]
+        if coppa:
+            sq["priorita_coppa"] = None if priorita == "normale" else priorita
+        else:
+            sq["priorita"] = None if priorita == "normale" else priorita
+
+    def discorso(self, tono):
+        """LEG119: discorso alla squadra, uno per girone."""
+        if self.fase not in ("stagione", "meta_stagione") or self.campionato is None:
+            raise ValueError("Alla squadra si parla durante la stagione")
+        c = self.campionato
+        _, testo = c.parla(self.utente, tono)
+        self.notizia(f"{testo} (morale {round(c.tattica.morale[self.utente])}).", "utente")
+
+    def vista_tattica(self):
+        c = self.campionato
+        if c is None or c.tattica is None:
+            return None
+        T, i = c.tattica, self.utente
+        sq = self.per_motore[i]
+        m = T.morale[i]
+        d = {"morale": round(m), "effetto": round(tattica.effetto_morale(m), 2), "motivo": T.motivo[i],
+             "priorita": sq.get("priorita") or "normale", "priorita_coppa": sq.get("priorita_coppa") or "normale",
+             "priorita_nomi": list(tattica.PRIORITA),
+             "toni": [[k, tattica.NOMI_TONI[k]] for k in tattica.TONI],
+             "discorsi": [{"girone": g + 1, "tono": tattica.NOMI_TONI[tono], "delta": round(delta, 1)}
+                          for (j, g), (tono, delta) in sorted(T.discorsi.items()) if j == i]}
+        if not c.finito:
+            girone, dist, mancano, vicino = c.contesto_discorso(i)
+            d["girone"] = girone + 1
+            d["discorso_fatto"] = (i, girone) in T.discorsi
+            d["distanza"] = dist
+            d["mancano"] = mancano
+            # approccio probabile del tecnico per la prossima partita, dalla forza degli ultimi undici schierati
+            giornata = c.giornate[c.numero_giornata]
+            coppia = next(((a, b) for a, b in giornata if i in (a, b)), None)
+            forze = getattr(c, "forze", {})
+            if coppia and all(x in forze for x in coppia):
+                a, b = coppia
+                diff = (forze[a] - forze[b] + tattica.CASA_PUNTI) * (1 if a == i else -1)
+                d["approccio_previsto"] = tattica.classe(diff)
+        ultimo = T.approcci.get(i)
+        if ultimo:
+            d["ultimo_approccio"] = ultimo["approccio"]
+        return d
 
     # ------------------------------------------------------------ fine stagione (LEG17, LEG35)
     def _notizia_adattamento(self):
@@ -1853,7 +1917,8 @@ class Lega:
                   for m, lato, (tipo, testo) in ((m, lato, self._evento(x)) for m, lato, x in d["eventi"])]
         return {"chiave": chiave, "titolo": titolo, "squadre": squadre, "gol": list(d["gol"]),
                 "rigori": list(d["rigori"]) if d["rigori"] else None, "dts": bool(d.get("dts")),
-                "stat": stat, "eventi": eventi,
+                "stat": stat, "eventi": eventi, "approcci": list(d["approcci"]) if d.get("approcci") else None,
+                "priorita": list(d["priorita"]) if d.get("priorita") else None,
                 "utente": self.utente}
 
     def elenco(self, filtro=None):
@@ -1936,6 +2001,9 @@ class Lega:
                     d["scambi"] = self._vista_scambi()
             prossima = next((p for p in self.calendario() if not p["giocata"]), None)
             d["prossima"] = prossima
+            d["tattica"] = self.vista_tattica()
+            if self.campionato.coppa is not None and not self.campionato.coppa.finita                     and self.utente in self.campionato.coppa.partecipanti():
+                d["coppa_viva"] = True
         elif fase in ("fine_stagione", "esonerato", "fine_carriera"):
             d["riepilogo"] = self.riepilogo
             if fase == "esonerato":
@@ -2048,6 +2116,8 @@ def api(comando, argomenti="{}", avanzamento=None):
             "togli_piano": lambda: L.togli_piano(a["id"]),
             "scegli_intensita": lambda: L.scegli_intensita(a["intensita"]),
             "piani_automatici": lambda: L.piani_automatici(),
+            "priorita": lambda: L.imposta_priorita(a["priorita"], bool(a.get("coppa"))),
+            "discorso": lambda: L.discorso(a["tono"]),
         }
         if comando == "proponi_scambio":
             accetta, motivo, contro = L.proponi_scambio(a["club"], a.get("dai", []), a.get("ricevi", []))

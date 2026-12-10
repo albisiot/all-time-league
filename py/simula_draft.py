@@ -70,6 +70,7 @@ import conoscenza as cn
 import direttore as dr
 import allenamento
 import cassa as cassa_
+import tattica
 import intesa as intesa_
 import staff
 import mercato
@@ -163,6 +164,7 @@ class Regole:
     adattamento: bool = True   # con l'intesa: tendenze che si adattano, undici e mercato con l'intesa (LEG101-LEG103)
     dettagli_salute: bool = True   # con la salute: tipo e sede, ricadute, intensità, ritmo partita (LEG105-LEG108)
     cassa: bool = True        # cassa uguale per tutti, cartellini e stipendi di tecnici e staff (LEG110-LEG115)
+    tattica: bool = True      # piano partita, priorità, morale e discorsi (LEG116-LEG120)
     allenamento: bool = True   # con il motore: il tecnico nella crescita e piani individuali (LEG87-LEG90)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
@@ -1012,6 +1014,8 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
             s.mandati = []
             sq["allenatore"] = dai_mandato(s, sq, regole, dati, rnd)
             sq["staff"] = staff.profilo(s)   # LEG84-LEG85; None senza staff medico
+            sq["competenza"] = s.direttore.competenza if s.direttore else 50.0   # LEG117, LEG119
+            sq["obiettivo"] = s.direttore.obiettivo if s.direttore else None
 
         def cambi(parziale):
             cambiate = a_meta([squadre[i] for i in parziale])
@@ -1192,6 +1196,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         cn.prepara(giocatori, squadre, bacino, rnd, osserva=False)
     # LEG110: cassa uguale per tutti; i tecnici e lo staff si pagano dalla cassa (LEG113)
     cassa_.ATTIVA = regole.cassa and regole.mercato
+    tattica.ATTIVA = regole.tattica
     cassa_.RIFERIMENTO["tecnici"] = statistics.fmean(t["indice"] for t in catalogo_tecnici)
     cassa_.inizia(squadre)
     # LEG05: i tecnici si scelgono prima del draft, in ordine inverso al primo giro dei giocatori
@@ -1354,6 +1359,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         stagione["ex_calciatori_entrati"] = 0
         if cassa_.ATTIVA:
             stagione["cassa"] = statistiche_cassa(squadre)
+        if esito is not None and esito.get("tattica"):   # LEG116-LEG119
+            stagione["tattica"] = {**esito["tattica"], "punti": esito["punti"], "numeri": [s.numero for s in squadre]}
         cassa_.estate(squadre)   # LEG110: entrata e contratti di tecnico e staff con una stagione in meno
         if not fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_ora, regole, rnd,
                                      stagione, storico_esoneri,
@@ -1951,6 +1958,8 @@ def main():
                         help="con la salute: senza medico e preparatore atletico (LEG84-LEG86)")
     parser.add_argument("--senza-osservatori", action="store_true",
                         help="con lo staff: senza capo osservatore e analista (LEG96-LEG100)")
+    parser.add_argument("--senza-tattica", action="store_true",
+                        help="senza piano partita, priorità, morale e discorsi (LEG116-LEG120)")
     parser.add_argument("--senza-cassa", action="store_true",
                         help="senza cassa, cartellini e stipendi di tecnici e staff (LEG110-LEG115)")
     parser.add_argument("--senza-dettagli-salute", action="store_true",
@@ -2006,7 +2015,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, tattica=not args.senza_tattica, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),
