@@ -1,8 +1,10 @@
 // Service worker: tutto in cache per giocare offline. VERSIONE la aggiorna strumenti/crea_pwa.py.
-const VERSIONE = "c2b7bc125870";
+const VERSIONE = "a5d3919645f1";
 const CACHE = "atl-" + VERSIONE;
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const CACHE_PYODIDE = "atl-pyodide-v314.0.8";  // separata: non si riscarica a ogni versione del gioco
+const CACHE_FONT = "atl-font-manrope-1";        // il font Manrope da Google Fonts, salvato al primo uso
+const FONT = ["fonts.googleapis.com", "fonts.gstatic.com"];
 const LOCALI = [
   "./", "index.html", "style.css", "app.js", "worker.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable.png", "icons/apple-touch-icon.png",
@@ -28,7 +30,7 @@ self.addEventListener("install", (ev) => {
 self.addEventListener("activate", (ev) => {
   ev.waitUntil((async () => {
     for (const nome of await caches.keys()) {
-      if (nome.startsWith("atl-") && nome !== CACHE && nome !== CACHE_PYODIDE) await caches.delete(nome);
+      if (nome.startsWith("atl-") && ![CACHE, CACHE_PYODIDE, CACHE_FONT].includes(nome)) await caches.delete(nome);
     }
     await self.clients.claim();
   })());
@@ -39,14 +41,15 @@ self.addEventListener("fetch", (ev) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   const remoto = req.url.startsWith(PYODIDE);
-  if (!remoto && url.origin !== self.location.origin) return;
+  const font = FONT.includes(url.hostname);
+  if (!remoto && !font && url.origin !== self.location.origin) return;
   ev.respondWith((async () => {
-    const trovata = await caches.match(req, { ignoreSearch: !remoto });
+    const trovata = await caches.match(req, { ignoreSearch: !remoto && !font });
     if (trovata) return trovata;
     try {
       const risposta = await fetch(req);
       if (risposta.ok) {
-        const c = await caches.open(remoto ? CACHE_PYODIDE : CACHE);
+        const c = await caches.open(remoto ? CACHE_PYODIDE : font ? CACHE_FONT : CACHE);
         c.put(req, risposta.clone());
       }
       return risposta;

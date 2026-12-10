@@ -121,7 +121,7 @@ function testata() {
   if (stato.giornata && ["stagione", "meta_stagione"].includes(stato.fase)) sotto += ` · G${stato.giornata}/${stato.giornate}`;
   $("#sottotitolo").textContent = sotto;
   const ob = stato.obiettivo && stato.obiettivo[1] <= stato.squadre ? `obiettivo ${stato.obiettivo[0]}°–${stato.obiettivo[1]}°` : "";
-  $("#fiducia").innerHTML = `<b>${stato.fiducia}</b>fiducia${ob ? "<br>" + ob : ""}`;
+  $("#fiducia").innerHTML = `<span>fiducia${ob ? "<br>" + ob : ""}</span><div class="anello" style="--f:${Number(stato.fiducia) || 0}"><b>${stato.fiducia}</b></div>`;
   document.querySelectorAll("#schede button").forEach((b) => b.classList.toggle("attiva", b.dataset.tab === scheda));
 }
 
