@@ -165,6 +165,8 @@ class Regole:
     dettagli_salute: bool = True   # con la salute: tipo e sede, ricadute, intensità, ritmo partita (LEG105-LEG108)
     cassa: bool = True        # cassa uguale per tutti, cartellini e stipendi di tecnici e staff (LEG110-LEG115)
     tattica: bool = True      # piano partita, priorità, morale e discorsi (LEG116-LEG120)
+    doppi_ruoli: bool = True  # chi ha due schede è calciatore e allenatore nello stesso tempo (LEG121)
+    anticipati: bool = True   # rinnovi anticipati dei club del computer (LEG127)
     allenamento: bool = True   # con il motore: il tecnico nella crescita e piani individuali (LEG87-LEG90)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
@@ -213,6 +215,7 @@ class Giocatore:
     # contratto (mercato.py, DEC11): stipendio in crediti, stagioni rimaste, esordiente con opzione del club
     stipendio: float = 0.0
     anni: int = 0
+    durata: int = 0           # stagioni firmate nel contratto in corso (LEG126); 0 = contratto di prima
     esordiente: bool = False
     opzione: bool = False
     ex_squadra: int | None = None
@@ -418,17 +421,21 @@ def effetto_tecnico(s, regole):
     return regole.peso_tecnico * (indice - CENTRO_TECNICI)
 
 
+DOPPI_RUOLI = True   # LEG121: chi ha due schede è calciatore e allenatore nello stesso tempo (False: regola LEG21)
+
+
 def entra_nel_mercato(t, eta, riserva_per_id, riserva):
-    """Il tecnico diventa disponibile. Se la sua scheda da calciatore non è ancora entrata, non entrerà più (LEG21)."""
+    """Il tecnico diventa disponibile. Con la LEG21 (DOPPI_RUOLI falso) la sua scheda da calciatore, se non è ancora
+    entrata, non entra più; con la LEG121 il calciatore resta nella riserva ed entra come gli altri."""
     t.stato, t.eta = "libero", eta
-    if t.id_calciatore in riserva_per_id:
+    if not DOPPI_RUOLI and t.id_calciatore in riserva_per_id:
         riserva.remove(riserva_per_id.pop(t.id_calciatore))
 
 
 def entrabili(tecnici, riserva_per_id, ritirati_ids):
     """In riserva e liberi di entrare: senza scheda da calciatore, o con il calciatore ancora fuori dalla lega."""
     return [t for t in tecnici if t.stato == "riserva"
-            and (t.id_calciatore is None or t.id_calciatore in riserva_per_id)]
+            and (DOPPI_RUOLI or t.id_calciatore is None or t.id_calciatore in riserva_per_id)]
 
 
 def assumi(squadre_senza, tecnici, regole, rnd):
@@ -492,7 +499,7 @@ def fine_stagione_tecnici(squadre, classifica, tecnici, riserva, ritirati_calcia
                         id_calciatore=g.id, generato=True)
             tecnici.append(t)
             generati += 1
-        if t and t.stato == "riserva":
+        if t and t.stato == "riserva" and (t.generato or not DOPPI_RUOLI):   # LEG121: i tecnici del catalogo no
             t.stato, t.eta, t.ex_calciatore = "attesa", g.eta, True
             t.eta_ingresso = max(g.eta + 1, rnd.randint(40, 45))
     ritiri = 0
@@ -1197,6 +1204,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     # LEG110: cassa uguale per tutti; i tecnici e lo staff si pagano dalla cassa (LEG113)
     cassa_.ATTIVA = regole.cassa and regole.mercato
     tattica.ATTIVA = regole.tattica
+    global DOPPI_RUOLI
+    DOPPI_RUOLI = regole.doppi_ruoli
     cassa_.RIFERIMENTO["tecnici"] = statistics.fmean(t["indice"] for t in catalogo_tecnici)
     cassa_.inizia(squadre)
     # LEG05: i tecnici si scelgono prima del draft, in ordine inverso al primo giro dei giocatori
@@ -1376,6 +1385,9 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
                 mercato.libera(g)
             valore_tetto = mercato.tetto(squadre, regole.margine_tetto)
             mercato.scadenze(squadre, liberi, valore_tetto, regole, contatori)
+            if regole.anticipati:   # LEG127
+                mercato.rinnovi_anticipati(squadre, valore_tetto, rnd, contatori,
+                                           lambda s: s.direttore.competenza if s.direttore else 50.0)
 
         # Draft annuale
         ordine = ordine_annuale(classifica, regole, rnd)
@@ -1424,7 +1436,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             stagione["mercato"] = {**mercato.riepilogo(squadre, valore_tetto),
                                    **{k: contatori[k] - prima_mercato[k] for k in
                                       ("scaduti", "opzioni", "prelazioni", "rinnovi", "cambi_forti", "firme_mercato",
-                                       "tagli")}}
+                                       "tagli", "anticipati")}}
         stagione["riserva"] = Counter(g.fascia for g in riserva)
         stagione["liberi"] = len(liberi)
         stagione["firme_libere_max"] = contatori.pop("firme_libere_max", 0)
@@ -1958,6 +1970,9 @@ def main():
                         help="con la salute: senza medico e preparatore atletico (LEG84-LEG86)")
     parser.add_argument("--senza-osservatori", action="store_true",
                         help="con lo staff: senza capo osservatore e analista (LEG96-LEG100)")
+    parser.add_argument("--prima-calciatori", action="store_true",
+                        help="regola LEG21: chi ha due schede entra come tecnico solo se il calciatore non c'è")
+    parser.add_argument("--senza-anticipati", action="store_true", help="senza rinnovi anticipati del computer (LEG127)")
     parser.add_argument("--senza-tattica", action="store_true",
                         help="senza piano partita, priorità, morale e discorsi (LEG116-LEG120)")
     parser.add_argument("--senza-cassa", action="store_true",
@@ -2015,7 +2030,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, tattica=not args.senza_tattica, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, tattica=not args.senza_tattica, doppi_ruoli=not args.prima_calciatori, anticipati=not args.senza_anticipati, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

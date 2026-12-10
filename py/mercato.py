@@ -72,6 +72,7 @@ def monte(s):
 
 def firma(g, s, stipendio, anni, esordiente=False):
     g.squadra, g.stipendio, g.anni, g.esordiente = s.numero, stipendio, anni, esordiente
+    g.durata = anni   # LEG126: durata firmata, per il rinnovo anticipato
     g.opzione = esordiente
     g.ex_squadra = None
     g.bloccato = True  # firmato quest'estate: niente scambi fino alla prossima (LEG78)
@@ -119,6 +120,7 @@ def scadenze(squadre, liberi, valore_tetto, regole, contatori):
         for g in in_scadenza:
             if g.esordiente and g.opzione and nei_piani(g, s, regole):
                 g.anni, g.stipendio, g.opzione = OPZIONE_ESORDIENTE, g.stipendio * AUMENTO_OPZIONE, False
+                g.durata = OPZIONE_ESORDIENTE
                 g.bloccato = True
                 contatori["opzioni"] += 1
                 continue
@@ -133,6 +135,47 @@ def scadenze(squadre, liberi, valore_tetto, regole, contatori):
             g.ex_squadra = s.numero
             liberi.append(g)
             contatori["scaduti"] += 1
+
+
+# ------------------------------------------------------------------ rinnovi anticipati (LEG126-LEG127)
+ETA_ANTICIPATO_IA = 29        # il computer rinnova in anticipo fino a questa età
+
+
+def rinnovabile_in_anticipo(g, restano):
+    """LEG126: contratto firmato per almeno 2 stagioni (contratti di prima senza durata: almeno 2 stagioni rimaste) e
+    almeno `restano` stagioni ancora da giocare (1 in estate dopo le scadenze, 2 durante la stagione)."""
+    durata_firmata = getattr(g, "durata", 0)
+    return g.anni >= restano and (durata_firmata >= 2 or (durata_firmata == 0 and g.anni >= 2))
+
+
+def condizioni_anticipato(g):
+    """Stipendio di mercato del momento, mai meno di quello attuale; durata secondo l'età (LEG26)."""
+    return max(stipendio_di_mercato(g), g.stipendio), durata(g)
+
+
+def rinnova_anticipato(g, stipendio, anni):
+    """Il nuovo contratto sostituisce il vecchio da subito; l'esordiente perde opzione e prelazione (LEG27)."""
+    g.stipendio, g.anni, g.durata = stipendio, anni, anni
+    g.esordiente = g.opzione = False
+
+
+def rinnovi_anticipati(squadre, valore_tetto, rnd, contatori, competenza=None):
+    """LEG127: in estate, dopo le scadenze, i club del computer rinnovano in anticipo i titolari fino a 29 anni con una
+    sola stagione rimasta, se il nuovo stipendio entra nel tetto; con probabilità pari alla competenza del direttore.
+    competenza(s): da 0 a 100 (predefinito 50)."""
+    for s in squadre:
+        p = (competenza(s) if competenza else 50.0) / 100
+        s.forza()
+        for g in sorted(s.rosa, key=lambda g: -valore_atteso(g)):
+            if (g.anni != 1 or g.esordiente or g.eta > ETA_ANTICIPATO_IA or g.id not in s.titolari
+                    or not rinnovabile_in_anticipo(g, 1)):
+                continue
+            stipendio, anni = condizioni_anticipato(g)
+            aumento = stipendio > g.stipendio + 1e-9
+            if anni < 2 or (aumento and monte(s) - g.stipendio + stipendio > valore_tetto + 1e-9) or rnd.random() >= p:
+                continue
+            rinnova_anticipato(g, stipendio, anni)
+            contatori["anticipati"] = contatori.get("anticipati", 0) + 1
 
 
 def _soglie(s):

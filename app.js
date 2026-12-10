@@ -129,7 +129,7 @@ function disegna() {
   testata();
   const v = $("#vista");
   if (!stato) return;
-  ({ ufficio: vistaUfficio, rosa: vistaRosa, lega: vistaLega, notizie: vistaNotizie }[scheda])(v);
+  ({ ufficio: vistaUfficio, rosa: vistaRosa, mercato: vistaMercato, lega: vistaLega, notizie: vistaNotizie }[scheda])(v);
 }
 
 document.querySelectorAll("#schede button").forEach((b) => b.addEventListener("click", () => {
@@ -243,6 +243,7 @@ function vistaUfficio(v) {
   };
   v.innerHTML = (viste[f] || (() => `<p>Fase ${esc(f)}</p>`))();
   if (["draft_iniziale", "draft", "svincolati", "completamento"].includes(f)) caricaElenco();
+  if (["draft_iniziale", "draft"].includes(f) && !stato.draft.avviato) caricaTabellone().catch((e) => avviso(e.message));
   if (f === "stagione") ultimaGiornata().catch((e) => avviso(e.message));
   if (f === "scambi" || (f === "meta_stagione" && stato.scambi)) caricaScambio().catch((e) => avviso(e.message));
 }
@@ -476,7 +477,30 @@ async function caricaElenco() {
 function ufficioDraft() {
   const d = stato.draft;
   const annuale = d.tipo === "annuale";
-  return `<div class="carta evidenza"><h2>${annuale ? "Draft annuale" : "Draft iniziale"}: tocca a te</h2>
+  const titolo = annuale ? "Draft annuale" : "Draft iniziale";
+  const ultime = `<h3>Ultime scelte</h3><div class="carta">${d.ultime.map(([k, club, nome, pos]) => `<div class="piccolo">${k}. ${esc(club)} — ${nome ? `${esc(nome)} <span class="tenue">${pos}</span>` : "passa"}</div>`).join("") || '<span class="tenue">Nessuna</span>'}
+      <div class="bottoni"><button class="bottone secondario piccolo" data-azione="tabellone">Tabellone di tutte le scelte</button></div></div>`;
+  const mie = d.mie.length ? `Le tue prossime scelte: n. ${d.mie.join(", ")}.` : "Non hai altre scelte.";
+  if (!d.avviato) {
+    return `<div class="carta evidenza"><h2>${titolo}: l'ordine delle scelte</h2>
+        <p>${d.totale} scelte in ${Math.ceil(d.totale / stato.club_tutti.length)} giri. ${mie}</p>
+        ${contaRuoli(d.ruoli, d.minimi, d.obiettivo)}
+        <p class="tenue piccolo">${annuale ? "Le scelte segnate con «da» sono passate di mano con uno scambio. " : ""}Quando cominci, il draft va avanti una scelta alla volta e si ferma sempre al tuo turno.</p>
+        <div class="bottoni"><button class="bottone" data-azione="avvia-draft">Inizia il draft</button>
+          <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button></div></div>
+      <div id="tabellone"><div class="vuoto">Carico l'ordine…</div></div>`;
+  }
+  if (!d.tocca) {
+    return `<div class="carta evidenza"><h2>${titolo}: sceglie ${esc(d.turno_di)}</h2>
+        <p>Scelta <b>${d.scelta}</b> di ${d.totale} · giro ${d.giro}. ${mie}</p>
+        <div class="bottoni">${draftInCorso ? `<button class="bottone" data-azione="pausa-draft">Pausa</button>`
+          : `<button class="bottone" data-azione="avanza-draft" data-modo="una">Prossima scelta</button>
+          <button class="bottone secondario" data-azione="avanza-draft" data-modo="fino_a_me">${d.mie.length ? "Fino alla mia scelta" : "Fino alla fine"}</button>
+          <button class="bottone secondario" data-azione="avanza-calma">Avanza tutto con calma</button>
+          <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button>`}</div></div>
+      ${ultime}`;
+  }
+  return `<div class="carta evidenza"><h2>${titolo}: tocca a te</h2>
       <p>Scelta <b>${d.scelta}</b> di ${d.totale} · giro ${d.giro}${d.posti != null ? ` · ti mancano ${d.posti} giocatori` : ""}</p>
       ${contaRuoli(d.ruoli, d.minimi, d.obiettivo)}
       <p class="tenue piccolo">Ruoli che puoi scegliere ora: ${d.ammessi.map((r) => RUOLI_BREVI[r]).join(", ")}.
@@ -484,8 +508,59 @@ function ufficioDraft() {
       <div class="bottoni"><button class="bottone secondario" data-azione="scelta-auto">Scegli per me</button>
         <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button></div></div>
     ${filtriElenco(d.ammessi)}
-    <h3>Ultime scelte</h3><div class="carta">${d.ultime.map(([k, club, nome, pos]) => `<div class="piccolo">${k}. ${esc(club)} — ${nome ? `${esc(nome)} <span class="tenue">${pos}</span>` : "passa"}</div>`).join("") || '<span class="tenue">Nessuna</span>'}
-      <p class="tenue piccolo">Dopo di te: ${d.prossime.slice(1).map(esc).join(", ")}</p></div>`;
+    ${ultime}`;
+}
+
+// Tabellone del draft: ordine per giri, scelte fatte, le tue in evidenza (LEG122-LEG123)
+let draftInCorso = false;   // «Avanza tutto con calma» in corso
+let clubTabellone = "";
+function htmlTabellone(tb, club = "") {
+  const n = tb.squadre;
+  const righe = tb.scelte.filter((r) => club === "" || r.club === Number(club));
+  const giri = new Map();
+  for (const r of righe) {
+    const g = Math.floor((r.k - 1) / n) + 1;
+    if (!giri.has(g)) giri.set(g, []);
+    giri.get(g).push(r);
+  }
+  const voce = (r) => `<div class="piccolo ${r.club === tb.utente ? "t-verde" : ""} ${r.k === tb.indice + 1 && tb.avviato && !r.fatta ? "evidenza-riga" : ""}" ${r.id ? `data-giocatore="${esc(r.id)}"` : ""}>
+      <b>${r.k}.</b> ${esc(tb.club[r.club])}${r.origine != null ? ` <span class="tenue">(da ${esc(tb.club[r.origine])})</span>` : ""}
+      ${r.fatta ? (r.nome ? ` — ${esc(r.nome)} <span class="tenue">${r.pos} · ${r.eta} anni</span>` : " — passa") : ""}</div>`;
+  return `<div class="riga-form"><label>Club</label><select id="tb-club"><option value="">Tutti i club</option>
+      ${tb.club.map((nome, i) => `<option value="${i}" ${String(club) === String(i) ? "selected" : ""}>${esc(nome)}${i === tb.utente ? " (tu)" : ""}</option>`).join("")}</select></div>
+    ${club !== "" ? `<div class="carta">${[...giri.entries()].map(([g, rr]) => `<div class="tenue piccolo">Giro ${g}</div>${rr.map(voce).join("")}`).join("")}</div>`
+      : [...giri.entries()].map(([g, rr]) => `<h3>Giro ${g}</h3><div class="carta">${rr.map(voce).join("")}</div>`).join("") || '<div class="vuoto">Nessuna scelta</div>'}`;
+}
+function legaTabellone(box, tb) {
+  box.innerHTML = htmlTabellone(tb, clubTabellone);
+  $("#tb-club", box).addEventListener("change", (e) => { clubTabellone = e.target.value; legaTabellone(box, tb); });
+}
+async function caricaTabellone() {
+  const box = $("#tabellone");
+  if (!box) return;
+  const tb = await chiama("tabellone_draft");
+  if ($("#tabellone") === box && tb) legaTabellone(box, tb);
+}
+async function apriTabellone() {
+  const tb = await chiama("tabellone_draft");
+  if (!tb) return avviso("Nessun draft da mostrare");
+  apriFoglio(`<h2>Tabellone del draft ${tb.tipo === "iniziale" ? "iniziale" : `della stagione ${tb.stagione}`}</h2><div id="tabellone-foglio"></div>`);
+  legaTabellone($("#tabellone-foglio"), tb);
+}
+const pausa = (ms) => new Promise((ok) => setTimeout(ok, ms));
+async function avanzaConCalma() {
+  draftInCorso = true;
+  if (scheda === "ufficio") disegna();
+  try {
+    while (draftInCorso && stato && ["draft", "draft_iniziale"].includes(stato.fase) && !stato.draft.tocca) {
+      const s = await chiama("avanza_draft", { modo: "una" });
+      if (s && s.fase) stato = s;
+      if (scheda === "ufficio") disegna();
+      await pausa(900);
+    }
+  } catch (e) { avviso(e.message); }
+  draftInCorso = false;
+  if (scheda === "ufficio") disegna();
 }
 
 function ufficioPreStagione() {
@@ -879,7 +954,7 @@ async function vistaRosa(v) {
 }
 
 // La lega è divisa in sezioni (una alla volta) invece di una pagina lunga otto schermate.
-const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["calendario", "Calendario"], ["club", "Club"]];
+const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["calendario", "Calendario"], ["draft", "Draft"], ["club", "Club"]];
 let sezioneLega = "classifica";
 async function vistaLega(v) {
   v.innerHTML = `<div class="vuoto">Carico…</div>`;
@@ -914,8 +989,131 @@ async function vistaLega(v) {
     },
     club: () => `<div class="lista">${stato.club_tutti.map((k) => `<button class="voce ${k.n === stato.utente ? "mia" : ""}" data-club="${k.n}">${stemma(k.colori, k.nome)}<div class="corpo"><div class="nome">${esc(k.nome)}</div></div></button>`).join("")}</div>`,
   };
+  const corpo = sezioneLega === "draft" ? await legaDraft() : sezioni[sezioneLega]();
   v.innerHTML = `<div class="filtri">${SEZIONI_LEGA.map(([k, t]) => `<button class="chip ${sezioneLega === k ? "attiva" : ""}" data-azione="sezione-lega" data-sezione="${k}">${t}</button>`).join("")}</div>
-    ${sezioni[sezioneLega]()}`;
+    ${corpo}`;
+  if (sezioneLega === "draft") caricaTabellone().catch((e) => avviso(e.message));
+}
+
+// ------------------------------------------------------------ mercato (LEG125-LEG128)
+const SEZIONI_MERCATO = [["cerca", "Cerca"], ["trattative", "Le mie trattative"], ["contratti", "Contratti"], ["movimenti", "Movimenti della lega"]];
+let sezioneMercato = "cerca";
+let filtroMercato = { ruolo: "", pos: "", eta_max: "", stima_min: "", club: "", prezzo_max: "", testo: "", ordine: "stima" };
+let filtroMovimenti = { club: "", stagione: "", tipo: "" };
+const RUOLI_TUTTI = ["Portiere", "Difensore", "Centrocampista", "Attaccante"];
+
+function testaMercato() {
+  const aperta = stato.finestra;
+  return `<div class="carta ${aperta ? "evidenza" : ""}"><h2 style="margin-top:0">Mercato</h2>
+      <p class="piccolo">${aperta ? `La finestra degli scambi è aperta${stato.fase === "meta_stagione" ? " (metà stagione)" : " (estate)"}: puoi trattare con gli altri club.`
+        : "La finestra degli scambi è chiusa: si tratta in estate dopo il draft e a metà stagione. Ora puoi guardare e preparare."}</p></div>
+    <div class="filtri">${SEZIONI_MERCATO.map(([k, n]) => `<button class="chip ${sezioneMercato === k ? "attiva" : ""}" data-azione="sezione-mercato" data-sezione="${k}">${n}</button>`).join("")}</div>`;
+}
+
+async function vistaMercato(v) {
+  const sezioni = { cerca: mercatoCerca, trattative: mercatoTrattative, contratti: mercatoContratti, movimenti: mercatoMovimenti };
+  v.innerHTML = testaMercato() + `<div id="mercato-corpo"><div class="vuoto">Carico…</div></div>`;
+  try { await sezioni[sezioneMercato]($("#mercato-corpo")); } catch (e) { avviso(e.message); }
+}
+
+function mercatoCerca(box) {
+  const f = filtroMercato;
+  const opz = (valori, scelto, vuoto) => `<option value="">${vuoto}</option>` + valori.map(([v, n]) => `<option value="${v}" ${String(scelto) === String(v) ? "selected" : ""}>${esc(n)}</option>`).join("");
+  box.innerHTML = `<div class="carta">
+      <div class="riga-form"><label>Ruolo</label><select data-f="ruolo">${opz(RUOLI_TUTTI.map((r) => [r, r]), f.ruolo, "Tutti i ruoli")}</select></div>
+      <div class="riga-form"><label>Posizione</label><select data-f="pos">${opz(POSIZIONI.map((p) => [p, p]), f.pos, "Tutte le posizioni")}</select></div>
+      <div class="riga-form"><label>Club</label><select data-f="club">${opz(stato.club_tutti.filter((k) => k.n !== stato.utente).map((k) => [k.n, k.nome]), f.club, "Tutti gli altri club")}</select></div>
+      <div class="riga-form"><label>Età massima</label><input data-f="eta_max" type="number" min="16" max="45" value="${esc(f.eta_max)}" placeholder="qualsiasi"></div>
+      <div class="riga-form"><label>Stima minima</label><input data-f="stima_min" type="number" min="40" max="99" value="${esc(f.stima_min)}" placeholder="qualsiasi"></div>
+      <div class="riga-form"><label>Prezzo massimo (crediti)</label><input data-f="prezzo_max" type="number" min="0" step="0.5" value="${esc(f.prezzo_max)}" placeholder="qualsiasi"></div>
+      <div class="cerca"><input data-f="testo" placeholder="Cerca per nome" value="${esc(f.testo)}">
+        <select data-f="ordine"><option value="stima" ${f.ordine === "stima" ? "selected" : ""}>Stima</option>
+        <option value="prezzo" ${f.ordine === "prezzo" ? "selected" : ""}>Prezzo</option>
+        <option value="eta" ${f.ordine === "eta" ? "selected" : ""}>Età</option></select></div>
+      <p class="tenue piccolo">Stima secondo la tua conoscenza. Il prezzo di riferimento è indicativo: il club decide secondo le sue stime e i suoi bisogni.</p></div>
+    <div id="mercato-elenco" class="lista"><div class="vuoto">Cerco…</div></div>`;
+  let attesaTesto;
+  box.querySelectorAll("[data-f]").forEach((el) => el.addEventListener(el.dataset.f === "testo" ? "input" : "change", () => {
+    clearTimeout(attesaTesto);
+    attesaTesto = setTimeout(() => { filtroMercato[el.dataset.f] = el.value; caricaMercato(); }, el.dataset.f === "testo" ? 250 : 0);
+  }));
+  return caricaMercato();
+}
+
+let richiestaMercato = 0;
+async function caricaMercato() {
+  const mia = ++richiestaMercato;
+  const args = Object.fromEntries(Object.entries(filtroMercato).filter(([, x]) => x !== ""));
+  const r = await chiama("mercato_cerca", args);
+  const el = $("#mercato-elenco");
+  if (mia !== richiestaMercato || !el) return;
+  el.innerHTML = r.giocatori.length ? aPezzi(r.giocatori.map((g) => `<div class="voce toccabile" data-giocatore="${esc(g.id)}">${posB(g.pos)}
+      <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${g.bloc ? '<span class="etichetta">non scambiabile ora</span>' : ""}</div>
+        <div class="dett">${esc(g.nome_club)} · ${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${stagioni(g.anni)} · prezzo ~${num(g.prezzo, 1)} cr</div></div>
+      <div class="valore">${g.min}–${g.max}<small>stima</small>
+        ${r.finestra && !g.bloc ? `<button class="bottone piccolo" data-azione="tratta" data-n="${g.club}" data-id="${esc(g.id)}">Tratta</button>` : ""}</div></div>`), 25)
+    + (r.totale > r.giocatori.length ? `<p class="tenue piccolo centro">Primi ${r.giocatori.length} di ${r.totale}: usa i filtri.</p>` : "")
+    : `<div class="vuoto">Nessun giocatore con questi filtri</div>`;
+}
+
+async function mercatoTrattative(box) {
+  if (!stato.finestra || !stato.scambi) {
+    box.innerHTML = `<div class="vuoto">Nessuna finestra aperta: le trattative si fanno in estate dopo il draft e a metà stagione.
+      Intanto puoi cercare i giocatori e vedere i movimenti della lega.</div>`;
+    return;
+  }
+  box.innerHTML = bloccoScambi();
+  return caricaScambio();
+}
+
+async function mercatoContratti(box) {
+  const c = await chiama("contratti");
+  box.innerHTML = `<div class="carta"><h3 style="margin-top:0">Rinnovi anticipati</h3>
+      <p class="piccolo">Monte ingaggi ${num(c.monte)}${c.tetto == null ? " · nessun tetto" : ` · tetto ${num(c.tetto)}`}</p>
+      <p class="tenue piccolo">${c.aperto ? "Puoi rinnovare adesso" : "Si rinnova in anticipo in estate e a metà stagione"} chi ha firmato un contratto di almeno 2 stagioni e non è in scadenza.
+      Il nuovo contratto vale da subito: stipendio di mercato (mai meno di quello attuale) e durata secondo l'età. Deve entrare nel tetto.
+      Un esordiente che rinnova perde opzione e prelazione.</p></div>
+    <div class="lista">${c.giocatori.map((g) => `<div class="voce" data-giocatore="${esc(g.id)}">${posB(g.pos)}
+      <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${g.esord ? '<span class="etichetta">esordiente</span>' : ""}</div>
+        <div class="dett">${g.eta} anni · ${num(g.stip)} × ${stagioni(g.anni)}${g.durata ? ` (firmato per ${g.durata})` : ""}
+          ${g.nuovo ? ` · nuovo: <b>${num(g.nuovo.stipendio)} × ${stagioni(g.nuovo.anni)}</b>${g.nuovo.entra ? "" : ' <span class="t-rossa">fuori dal tetto</span>'}` : g.motivo ? ` · <span class="tenue">${esc(g.motivo)}</span>` : ""}</div></div>
+      <div class="valore">${g.min}–${g.max}<small>stima</small>
+        ${c.aperto && g.nuovo && g.nuovo.entra ? `<button class="bottone piccolo" data-azione="rinnova-anticipato" data-id="${esc(g.id)}">Rinnova</button>` : ""}</div></div>`).join("")}</div>`;
+}
+
+const NOMI_MOVIMENTI = { scambio: "Scambio", acquisto: "Acquisto", firma: "Firma da svincolato", rinnovo: "Rinnovo anticipato" };
+async function mercatoMovimenti(box) {
+  const f = filtroMovimenti;
+  const args = Object.fromEntries(Object.entries(f).filter(([, x]) => x !== ""));
+  const m = await chiama("movimenti", args);
+  const opz = (valori, scelto, vuoto) => `<option value="">${vuoto}</option>` + valori.map(([v, n]) => `<option value="${v}" ${String(scelto) === String(v) ? "selected" : ""}>${esc(n)}</option>`).join("");
+  const riga = (x) => {
+    const testa = `<span class="tenue">S${x.s} · ${x.f} ·</span> <b>${NOMI_MOVIMENTI[x.tipo]}</b>`;
+    if (x.tipo === "scambio" || x.tipo === "acquisto") {
+      return `<div class="piccolo movimento">${testa}<br>${esc(x.club[0])} cede ${esc(x.cede[0])}; ${esc(x.club[1])} cede ${esc(x.cede[1])}.</div>`;
+    }
+    return `<div class="piccolo movimento">${testa} · ${esc(x.club[0])}<br>${esc(x.testo)}${x.da ? ` <span class="tenue">(prima: ${esc(x.da)})</span>` : ""}.</div>`;
+  };
+  box.innerHTML = `<div class="carta">
+      <div class="riga-form"><label>Club</label><select data-m="club">${opz(stato.club_tutti.map((k) => [k.n, k.nome]), f.club, "Tutti i club")}</select></div>
+      <div class="riga-form"><label>Stagione</label><select data-m="stagione">${opz(m.stagioni.map((s) => [s, `Stagione ${s}`]), f.stagione, "Tutte le stagioni")}</select></div>
+      <div class="riga-form"><label>Tipo</label><select data-m="tipo">${opz(Object.entries(NOMI_MOVIMENTI), f.tipo, "Tutti")}</select></div>
+      <p class="tenue piccolo">Scambi e acquisti tra club, firme degli svincolati e rinnovi anticipati. La stagione è quella in cui il movimento vale: le operazioni d'estate contano per la stagione che comincia.</p></div>
+    <div class="carta">${m.movimenti.length ? aPezzi(m.movimenti.map(riga), 40, "Movimenti precedenti") : '<span class="tenue">Nessun movimento</span>'}</div>`;
+  box.querySelectorAll("[data-m]").forEach((el) => el.addEventListener("change", () => {
+    filtroMovimenti[el.dataset.m] = el.value;
+    mercatoMovimenti(box).catch((e) => avviso(e.message));
+  }));
+}
+
+// La classe del prossimo draft e l'ultimo tabellone (LEG124, LEG123)
+async function legaDraft() {
+  const [pc, tb] = await Promise.all([chiama("prossima_classe"), chiama("tabellone_draft")]);
+  return `<div class="carta"><h3 style="margin-top:0">Prossimo draft</h3>
+      <p class="tenue piccolo">${pc.totale ? `${pc.totale} giocatori: la classe si forma a inizio stagione, con l'età che avranno al draft.
+        Le stime sono larghe: al draft gli osservatori le restringono. Gli altri club ne sanno quanto te.` : "La classe del prossimo draft si conosce a inizio stagione."}</p></div>
+    ${pc.totale ? `<div class="lista">${aPezzi(pc.giocatori.map((g) => voceGiocatore(g)), 20)}</div>` : ""}
+    ${tb ? `<h3>Tabellone ${tb.tipo === "iniziale" ? "del draft iniziale" : `del draft della stagione ${tb.stagione}`}</h3><div id="tabellone"></div>` : ""}`;
 }
 
 let vistaStoria = false;
@@ -1120,7 +1318,20 @@ async function eseguiAzione(nome, el) {
     case "discorso": return azione("discorso", { tono: el.dataset.tono }, null);
     case "scegli": return azione("scegli_giocatore", { id }, "Le altre squadre scelgono…");
     case "scelta-auto": return azione("scelta_automatica", {}, "Le altre squadre scelgono…");
-    case "completa-draft": return azione("completa_draft", {}, "Completo il draft…");
+    case "completa-draft": draftInCorso = false; return azione("completa_draft", {}, "Completo il draft…");
+    case "avvia-draft": return azione("avvia_draft", {}, null);
+    case "avanza-draft": return azione("avanza_draft", { modo: el.dataset.modo }, el.dataset.modo === "una" ? null : "Le altre squadre scelgono…");
+    case "avanza-calma": return avanzaConCalma();
+    case "pausa-draft": draftInCorso = false; return disegna();
+    case "tabellone": return apriTabellone().catch((e) => avviso(e.message));
+    case "sezione-mercato": sezioneMercato = el.dataset.sezione; return disegna();
+    case "tratta": scambio = { club: Number(el.dataset.n), dai: [], ricevi: [id], crDai: 0, crRicevi: 0 };
+      sezioneMercato = "trattative"; scheda = "mercato"; window.scrollTo(0, 0); return disegna();
+    case "rinnova-anticipato": {
+      const s = await azione("rinnova_anticipato", { id }, null);
+      if (s) avviso(s.notizie_ultima || "Rinnovo firmato", true);
+      return;
+    }
     case "osserva": {
       const s = await azione("osserva", { id }, "Gli osservatori lavorano…");
       if (s) mostraGiocatore(id);
@@ -1141,7 +1352,9 @@ async function eseguiAzione(nome, el) {
     case "taglia": if (!confirm("Tagliare il giocatore? Metà dello stipendio resta nel monte di questa stagione.")) return; return azione("taglia", { id });
     case "offri": return azione("offri", { id, stipendio: Number($("#offerta").value) }, null).then((s) => s && avviso("Offerta registrata", true));
     case "ritira": return azione("ritira_offerta", { id }, null);
-    case "scambio-club": scambio = { club: Number(el.dataset.n), dai: [], ricevi: [], crDai: 0, crRicevi: 0 }; scheda = "ufficio"; window.scrollTo(0, 0); return disegna();
+    case "scambio-club": scambio = { club: Number(el.dataset.n), dai: [], ricevi: [], crDai: 0, crRicevi: 0 };
+      if (stato.fase === "scambi" || stato.fase === "meta_stagione") scheda = "ufficio"; else { scheda = "mercato"; sezioneMercato = "trattative"; }
+      window.scrollTo(0, 0); return disegna();
     case "scambio-tocca": {
       const lista = scambio[el.dataset.lato];
       const i = lista.indexOf(id);

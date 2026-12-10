@@ -228,3 +228,9 @@ tr.riserva td { color: var(--tenue); }
 .intesa.discreta { background: var(--giallo); } .intesa.scarsa { background: var(--rosso); }
 .maglia .intesa { margin-right: 4px; }
 .legenda { margin-bottom: 0; }
+
+/* draft e mercato (LEG122-LEG128) */
+.evidenza-riga { background: rgba(250, 204, 21, .12); border-radius: 6px; }
+.movimento { padding: 5px 0; border-bottom: 1px solid var(--bordo); }
+.movimento:last-child { border-bottom: 0; }
+.valore .bottone.piccolo { margin-top: 4px; display: block; }

@@ -334,6 +334,9 @@ def ostacoli(a, b, cede_a, cede_b, tetto, rosa_massima_a, rosa_massima_b, nome=N
     return problemi
 
 
+AL_ESEGUI = None   # funzione(a, b, cede_a, cede_b) chiamata dopo ogni scambio (gioco.py, LEG128)
+
+
 def esegui(a, b, cede_a, cede_b):
     """Il contratto passa com'è; chi arriva con uno scambio non si scambia fino alla finestra dopo."""
     for da, verso, cede in ((a, b, cede_a), (b, a, cede_b)):
@@ -356,6 +359,8 @@ def esegui(a, b, cede_a, cede_b):
             g.bloccato = True
     a.forza()
     b.forza()
+    if AL_ESEGUI is not None:   # LEG128: il gioco registra i movimenti della lega
+        AL_ESEGUI(a, b, cede_a, cede_b)
 
 
 def _calo_reparto(rosa, t0, nuova, t1, valori):
