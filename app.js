@@ -112,7 +112,7 @@ const POSIZIONI = ["POR", "DC", "TER", "MED", "CC", "TRQ", "ALA", "ATT"];
 const RUOLO_POS = { POR: "Portiere", DC: "Difensore", TER: "Difensore", MED: "Centrocampista", CC: "Centrocampista", TRQ: "Centrocampista", ALA: "Attaccante", ATT: "Attaccante" };
 // Tetto ingaggi a scelta (LEG67): margine sul monte ingaggi medio della lega
 const TETTI = [["Stretto", "Stretto: pari al monte medio"], ["Normale", "Normale: monte medio + 3%"],
-  ["Largo", "Largo: monte medio + 15%"], ["Nessuno", "Nessun tetto"]];
+  ["Largo", "Largo: monte medio + 15%"], ["Nessuno", "Nessun tetto"], ["Personalizzato", "Scelgo io la cifra"]];
 const tettoT = (x) => (x == null ? "nessuno" : num(x));
 const RUOLI_BREVI = { Portiere: "POR", Difensore: "DIF", Centrocampista: "CEN", Attaccante: "ATT" };
 
@@ -280,7 +280,12 @@ function vistaIniziale(lista) {
       </div>
       <div class="riga-form"><label>Posizione nel draft iniziale</label><select id="n-posizione"><option value="">Sorteggio</option>${Array.from({ length: 30 }, (_, i) => `<option value="${i + 1}">${i + 1}ª scelta</option>`).join("")}</select></div>
       <div class="riga-form"><label>Tetto ingaggi</label><select id="n-tetto">${TETTI.map(([k, t]) => `<option value="${k}" ${k === "Normale" ? "selected" : ""}>${t}</option>`).join("")}</select>
+        <div id="n-tetto-libero" class="tetto-libero" hidden><label for="n-tetto-valore">Cifra del tetto, in crediti (da 15 a 60)</label>
+          <input id="n-tetto-valore" type="number" inputmode="decimal" min="15" max="60" step="0.5" value="25">
+          <div class="tenue piccolo">Resta la stessa per tutta la carriera. Come riferimento, a inizio lega il monte ingaggi medio è circa 20,5:
+            stretto ≈ 20,5, normale ≈ 21, largo ≈ 23,5. Da 23 in su la cassa del club è 3 volte più grande, come con il tetto largo.</div></div>
         <div class="tenue piccolo" style="margin-top:4px">Uguale per tutti i club, ricalcolato ogni estate sul monte ingaggi medio della lega. Senza tetto conta di più il ruolo promesso e la forza della squadra.
+          Con il tetto normale circa 4 club su 10 non riescono a rifirmare tutti i giocatori in scadenza dopo la prima stagione; con il largo quasi tutti.
           Con il tetto largo la cassa del club è 3 volte più grande (senza tetto 4 volte): basta per qualunque tecnico e il miglior staff.</div></div>
       <label class="riga-form"><input type="checkbox" id="n-esonero" checked> La proprietà può esonerarti</label>
       ${salvataggi.length ? `<div class="riga-form"><label>Dove salvarla</label><select id="n-slot">${salvataggi.map(({ slot, info }) => `<option value="${slot}" ${slot === predefinito ? "selected" : ""}>Carriera ${slot} · ${info ? `${esc(info.club)}, stagione ${info.stagione} (la sostituisce)` : "libera"}</option>`).join("")}</select></div>` : ""}
@@ -297,6 +302,11 @@ async function nuovaCarriera() {
     livello: $("#n-livello").value, posizione: $("#n-posizione").value ? Number($("#n-posizione").value) : null,
     esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value, slot,
   };
+  if (args.tetto === "Personalizzato") {
+    const valore = Number(String($("#n-tetto-valore").value).replace(",", "."));
+    if (!$("#n-tetto-valore").value || !Number.isFinite(valore) || valore < 15 || valore > 60) return avviso("Il tetto ingaggi va da 15 a 60 crediti");
+    args.tetto_valore = valore;
+  }
   if (args.posizione && args.posizione > args.squadre) return avviso(`Con ${args.squadre} squadre la posizione va da 1 a ${args.squadre}`);
   if (!confermaSostituzione("Creare una nuova carriera?", slot)) return;
   scheda = "ufficio";
@@ -401,7 +411,7 @@ function cartaCassa() {
       <div class="cifra"><b>${num(c.disponibile, 1)}</b><span>da spendere</span></div>
       ${c.impegni ? `<div class="cifra"><b>${num(c.impegni, 1)}</b><span>stipendi da pagare</span></div>` : ""}</div>
     <p class="tenue piccolo">Ogni estate entrano ${num(c.entrata, 1)} crediti, uguali per tutti i club; la cassa arriva al massimo a ${num(c.massimo, 0)} e il resto si perde.
-      ${c.volte > 1 ? `Con ${stato.tipo_tetto === "Nessuno" ? "nessun tetto ingaggi" : "il tetto ingaggi largo"} la cassa è ${c.volte} volte più grande: basta per qualunque tecnico e il miglior staff, e i prezzi dei giocatori in crediti crescono allo stesso modo.` : ""}
+      ${c.volte > 1 ? `Con ${stato.tipo_tetto === "Nessuno" ? "nessun tetto ingaggi" : stato.tipo_tetto === "Personalizzato" ? `il tetto ingaggi a ${String(stato.tetto_fisso).replace(".", ",")}` : "il tetto ingaggi largo"} la cassa è ${c.volte} volte più grande: basta per qualunque tecnico e il miglior staff, e i prezzi dei giocatori in crediti crescono allo stesso modo.` : ""}
       Paga gli stipendi di tecnico e staff, a inizio stagione, e i cartellini negli scambi. Non paga i giocatori, che restano nel tetto ingaggi.
       Chi esce prima della scadenza costa metà degli stipendi che restano.</p>
     ${c.contratti.length ? `<div class="lista">${c.contratti.map(([ruolo, nome, st, anni, chi, oggi]) => `<div class="voce"><div class="corpo"><div class="nome">${esc(nome)}</div>
@@ -729,7 +739,10 @@ function aggiornaVerso() {
   const [, , basso, alto] = stato.dimensioni.find((d) => d[0] === k);
   $("#m-verso").innerHTML = `<option value="1">Più ${esc(alto)}</option><option value="-1">Più ${esc(basso)}</option>`;
 }
-document.addEventListener("change", (ev) => { if (ev.target.id === "m-dim") aggiornaVerso(); });
+document.addEventListener("change", (ev) => {
+  if (ev.target.id === "m-dim") aggiornaVerso();
+  if (ev.target.id === "n-tetto") $("#n-tetto-libero").hidden = ev.target.value !== "Personalizzato";   // la cifra scelta a mano
+});
 
 function partite(ultima) {
   const tua = (m) => m.casa === stato.utente || m.ospite === stato.utente;

@@ -156,15 +156,28 @@ class Lega:
     """Una carriera dell'utente. Lo stato si salva con pickle (salva/ripristina) senza i dati statici."""
 
     def __init__(self, nome_club="", colori=None, squadre=24, livello="Normale", posizione=None, seme=None,
-                 esonero=True, tetto="Normale"):
+                 esonero=True, tetto="Normale", tetto_valore=None):
         self.seme = seme if seme is not None else random.randrange(2 ** 31)
         self.rnd = rnd = random.Random(self.seme)
         self.livello, self.esonero = livello, esonero
-        if tetto not in mercato.TETTI:
+        self.tetto_fisso = None
+        if tetto == "Personalizzato":   # la cifra la sceglie l'utente e resta la stessa per tutta la carriera
+            try:
+                valore = float(tetto_valore)
+            except (TypeError, ValueError):
+                raise ValueError("Scrivi la cifra del tetto ingaggi") from None
+            basso, alto = mercato.TETTO_LIBERO
+            if not basso <= valore <= alto:
+                raise ValueError(f"Il tetto ingaggi va da {basso:g} a {alto:g} crediti")
+            self.tetto_fisso = round(valore, 2)
+            margine = self.tetto_fisso / mercato.MONTE_MEDIO_TIPICO   # equivalente, per la cassa del club
+        elif tetto in mercato.TETTI:
+            margine = mercato.TETTI[tetto]
+        else:
             raise ValueError("Tetto ingaggi sconosciuto")
-        self.tipo_tetto = tetto     # LEG67: Stretto, Normale, Largo o Nessuno
+        self.tipo_tetto = tetto     # LEG67: Stretto, Normale, Largo, Nessuno o Personalizzato
         self.regole = sd.Regole(nome="gioco", squadre=squadre, limite_svincolati=None,
-                                livello_ia=dr.LIVELLI[livello], margine_tetto=mercato.TETTI[tetto],
+                                livello_ia=dr.LIVELLI[livello], margine_tetto=margine,
                                 soglie_fasce=sd.soglie_fasce_tecnici(CATALOGO_TECNICI))
         self.giocatori = sd.crea_giocatori(CATALOGO, rnd)
         self.per_id = {g.id: g for g in self.giocatori}
@@ -261,6 +274,7 @@ class Lega:
         stato.setdefault("squalifiche", {})   # salvataggi di prima della DEC12
         stato.setdefault("ordine_coppa", [])
         stato.setdefault("tipo_tetto", "Normale")   # salvataggi di prima della LEG67
+        stato.setdefault("tetto_fisso", None)       # tetto scelto come cifra dall'utente
         stato.setdefault("finestra_scambi", None)   # salvataggi di prima della LEG78
         for s in stato["squadre"]:                   # salvataggi di prima della LEG94: le scelte del prossimo draft
             if "scelte" not in s.__dict__:
@@ -298,6 +312,7 @@ class Lega:
             for s in self.squadre:
                 cassa_.muovi(s, min(extra, max(0.0, cassa_.MASSIMO - cassa_.cassa(s))), "Cassa adeguata")
             tetto = ("" if volte == 1 else " senza tetto ingaggi" if self.tipo_tetto == "Nessuno"
+                     else " con il tetto ingaggi più alto" if self.tipo_tetto == "Personalizzato"
                      else f" con il tetto ingaggi {self.tipo_tetto.lower()}")
             self.notizia(f"La cassa dei club cresce{tetto}: entrano {_crediti(cassa_.ENTRATA)} crediti a stagione, fino a "
                          f"{_crediti(cassa_.MASSIMO)}, e i prezzi dei giocatori in crediti crescono in proporzione. "
@@ -848,7 +863,7 @@ class Lega:
         if self.draft["tipo"] == "iniziale":
             self.liberi = self.candidati.rimasti()
             mercato.contratti_iniziali(self.squadre, self.rnd)
-            self.tetto = mercato.tetto(self.squadre, self.regole.margine_tetto)
+            self.tetto = self._nuovo_tetto()
             self.candidati = None
             for s in self.squadre:   # LEG94: le scelte del primo draft annuale
                 s.scelte = scambi.nuove_scelte(s.numero, self.regole.giri_annuali)
@@ -1259,13 +1274,19 @@ class Lega:
         self.notizia(f"Riparti da {self.nome(numero)}.", "utente")
         self.fase = "fine_stagione"
 
+    def _nuovo_tetto(self):
+        """Tetto ingaggi dell'estate: margine × monte medio, oppure la cifra fissa scelta dall'utente (mercato.tetto
+        aggiorna comunque il riferimento degli stipendi e i tagli della stagione)."""
+        tetto = mercato.tetto(self.squadre, self.regole.margine_tetto)
+        return tetto if self.tetto_fisso is None else self.tetto_fisso
+
     def continua(self):
         """Dal riepilogo della stagione all'estate: tetto, scadenze dei club del computer, contratti dell'utente."""
         if self.fase != "fine_stagione":
             raise ValueError("Fase sbagliata")
         for g in self.liberi:
             mercato.libera(g)
-        self.tetto = mercato.tetto(self.squadre, self.regole.margine_tetto)
+        self.tetto = self._nuovo_tetto()
         mercato.scadenze(self.ai(), self.liberi, self.tetto, self.regole, self.contatori)
         prima = {g.id: (g.stipendio, g.anni) for s in self.ai() for g in s.rosa}
         mercato.rinnovi_anticipati(self.ai(), self.tetto, self.rnd, self.contatori,
@@ -2408,7 +2429,7 @@ class Lega:
         u, fase = self.u, self.fase
         d = {"fase": fase, "stagione": self.stagione, "utente": self.utente, "club": self.club[self.utente],
              "fiducia": round(u.direttore.fiducia), "obiettivo": list(u.direttore.obiettivo),
-             "tetto": self._cifra_tetto(self.tetto), "tipo_tetto": self.tipo_tetto,
+             "tetto": self._cifra_tetto(self.tetto), "tipo_tetto": self.tipo_tetto, "tetto_fisso": self.tetto_fisso,
              "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
              "tecnico": self.vista_tecnico(u.tecnico), "rosa": len(u.rosa), "livello": self.livello,
              "staff": self.staff_club(self.utente), "rapporto": self.vista_rapporto(), "cassa": self.vista_cassa(),
@@ -2515,7 +2536,8 @@ def api(comando, argomenti="{}", avanzamento=None):
         if comando == "nuova":
             LEGA = Lega(nome_club=a.get("nome", ""), colori=a.get("colori"), squadre=int(a.get("squadre", 24)),
                         livello=a.get("livello", "Normale"), posizione=a.get("posizione"),
-                        seme=a.get("seme"), esonero=a.get("esonero", True), tetto=a.get("tetto", "Normale"))
+                        seme=a.get("seme"), esonero=a.get("esonero", True), tetto=a.get("tetto", "Normale"),
+                        tetto_valore=a.get("tetto_valore"))
             return _risposta(LEGA.stato(), True)
         if LEGA is None:
             raise ValueError("Nessuna partita in corso")

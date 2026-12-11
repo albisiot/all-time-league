@@ -33,6 +33,10 @@ RADDOPPIO = 6.0             # punti di valore per raddoppiare lo stipendio
 MINIMO = 0.3                # stipendio minimo in crediti
 MARGINE_TETTO = 1.03        # tetto = margine × monte ingaggi medio della lega
 TETTI = {"Stretto": 1.00, "Normale": MARGINE_TETTO, "Largo": 1.15, "Nessuno": math.inf}  # scelta a inizio partita
+# Tetto scelto dall'utente come cifra fissa (gioco.py, "Personalizzato"): limiti e monte ingaggi medio tipico della lega
+# dopo il draft iniziale (20,0-21,1 con 20-30 squadre), che dà il margine equivalente per la cassa del club
+TETTO_LIBERO = (15.0, 60.0)
+MONTE_MEDIO_TIPICO = 20.5
 DURATA_INIZIALE = (1, 4)    # contratti del draft iniziale: scadenze sfalsate
 DURATA_ESORDIENTE = 3
 OPZIONE_ESORDIENTE = 2      # stagioni in più a scelta del club
