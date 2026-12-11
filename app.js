@@ -19,8 +19,8 @@ const pronto = new Promise((ok) => (avvioPronto = ok));
 
 worker.onmessage = (ev) => {
   const m = ev.data;
-  if (m.tipo === "avvio") return attesa(m.testo);
-  if (m.tipo === "errore_avvio") return attesa("Errore all'avvio: " + m.errore + ". Serve la connessione la prima volta.");
+  if (m.tipo === "avvio") return;   // all'avvio c'è il logo al posto delle scritte di caricamento
+  if (m.tipo === "errore_avvio") return notaAvvio("Errore all'avvio: " + m.errore + ". Serve la connessione la prima volta.", true);
   if (m.tipo === "pronto") return avvioPronto(m.salvataggi);
   if (m.tipo === "avanzamento") return barra(m.n / m.tot, `Giornata ${m.n} di ${m.tot}`);
   const p = attese.get(m.id);
@@ -56,6 +56,22 @@ async function azione(cmd, args = {}, messaggio = "Un momento…") {
 }
 
 // ------------------------------------------------------------ attesa, avvisi
+// Schermata d'avvio: il logo e una barra che scorre; una nota solo se tarda (la prima volta scarica Python) o se c'è un errore
+function notaAvvio(testo, errore = false) {
+  const nota = $("#avvio-nota");
+  if (!nota) return attesa(testo);
+  nota.textContent = testo;
+  nota.classList.toggle("errore", errore);
+  nota.hidden = false;
+  if (errore) $("#avvio").classList.add("fermo");
+}
+function chiudiAvvio() {
+  const el = $("#avvio");
+  if (!el) return;
+  el.classList.add("via");
+  setTimeout(() => el.remove(), 400);
+}
+
 function attesa(testo) {
   $("#attesa").hidden = false;
   $("#attesa-testo").textContent = testo;
@@ -1672,8 +1688,10 @@ if ("serviceWorker" in navigator) {
 }
 
 (async () => {
-  attesa("Avvio…");
+  const lento = setTimeout(() => notaAvvio("La prima volta può volerci un minuto."), 10000);
   const lista = await pronto;
+  clearTimeout(lento);
   fineAttesa();
   vistaIniziale(lista);
+  chiudiAvvio();
 })();

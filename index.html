@@ -16,6 +16,13 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- avvio: il logo dell'app mentre si caricano Python, calciatori e tecnici (toglie le scritte di caricamento) -->
+  <div id="avvio" class="avvio" role="status" aria-label="All-Time League, caricamento">
+    <img src="icons/icon-512.png" alt="All-Time League">
+    <div class="avvio-barra"><div></div></div>
+    <p id="avvio-nota" class="avvio-nota" hidden></p>
+  </div>
+
   <header id="testata" hidden>
     <div class="stemma" id="stemma"></div>
     <div class="titolo">
@@ -43,7 +50,7 @@
     </div>
   </div>
 
-  <div id="attesa" class="attesa">
+  <div id="attesa" class="attesa" hidden>
     <div class="attesa-box">
       <div class="palla"></div>
       <div id="attesa-testo">Avvio…</div>
