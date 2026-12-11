@@ -44,7 +44,7 @@ async function azione(cmd, args = {}, messaggio = "Un momento…") {
   try {
     const prima = stato && stato.fase;
     const s = await chiama(cmd, args, messaggio);
-    if (s && s.fase) stato = s;
+    if (s && s.fase) { stato = s; chiediConservazione(); }
     chiudiFoglio();
     disegna();
     if (stato && stato.fase !== prima) window.scrollTo(0, 0);
@@ -161,8 +161,45 @@ document.addEventListener("click", (ev) => {
 });
 
 // ------------------------------------------------------------ schermata iniziale
+// ------------------------------------------------------------ salvataggio al sicuro
+let salvataggioIniziale = null;   // la carriera salvata mostrata nel menu iniziale
+let conservazioneChiesta = false;
+
+// Chiede al browser di non cancellare i dati della carriera quando manca spazio (una volta per avvio)
+async function chiediConservazione() {
+  if (conservazioneChiesta) return;
+  conservazioneChiesta = true;
+  try {
+    if (navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) await navigator.storage.persist();
+  } catch (e) { /* non supportato: resta il salvataggio normale */ }
+}
+
+// iPhone o iPad con l'app aperta da Safari invece che dall'icona sulla schermata Home
+function iosDaSafari() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return ios && !navigator.standalone && !matchMedia("(display-mode: standalone)").matches;
+}
+
+function testoCopia() {
+  let c = null;
+  try { c = JSON.parse(localStorage.getItem("atl-ultima-copia")); } catch (e) { /* nessuna */ }
+  return c ? `Ultima copia esportata il ${new Date(c.quando).toLocaleDateString("it-IT")} (${esc(c.club)}, stagione ${c.stagione}).` : "Non hai ancora esportato nessuna copia.";
+}
+
+function cartaCopia() {
+  return `<div class="carta"><h3 style="margin-top:0">Copia di sicurezza</h3>
+    <p class="tenue piccolo">La carriera si salva da sola sul dispositivo. Una copia esportata la protegge se i dati del telefono si cancellano o se cambi telefono: con «Importa» riparti da lì. <span class="ultima-copia">${testoCopia()}</span></p>
+    <div class="bottoni"><button class="bottone secondario" data-azione="esporta">Esporta una copia</button></div></div>`;
+}
+
+const AVVISO_IOS = `<div class="carta" style="border-color:#b45309"><h3 style="margin-top:0">Aggiungi l'app alla schermata Home</h3>
+  <p class="piccolo">Stai usando l'app da Safari: se non la apri per 7 giorni, l'iPhone può cancellare la carriera salvata.
+  Tocca <b>Condividi</b> e poi <b>Aggiungi alla schermata Home</b>, e da lì in poi aprila dall'icona: i dati restano.
+  La carriera salvata in Safari non passa da sola all'icona: esportala qui e importala nell'app aperta dall'icona.</p></div>`;
+
 function vistaIniziale(salvataggio) {
   stato = null;
+  salvataggioIniziale = salvataggio;
   testata();
   const quando = salvataggio ? new Date(salvataggio.quando).toLocaleString("it-IT") : "";
   $("#vista").innerHTML = `
@@ -172,6 +209,7 @@ function vistaIniziale(salvataggio) {
       <p>${esc(salvataggio.club)} · stagione ${salvataggio.stagione} · ${esc(NOMI_FASI[salvataggio.fase] || salvataggio.fase)}</p>
       <p class="tenue piccolo">Salvata il ${esc(quando)}</p>
       <div class="bottoni"><button class="bottone" data-azione="carica">Continua</button></div></div>` : ""}
+    ${iosDaSafari() ? AVVISO_IOS : ""}
     <div class="carta"><h2>Nuova carriera</h2>
       <div class="riga-form"><label>Nome del tuo club</label><input id="n-nome" maxlength="40" placeholder="Lascia vuoto per un nome a caso"></div>
       <div class="due">
@@ -191,7 +229,8 @@ function vistaIniziale(salvataggio) {
       <div class="bottoni"><button class="bottone" data-azione="nuova">Crea la lega</button></div>
     </div>
     <div class="carta"><h3 style="margin-top:0">Salvataggio</h3>
-      <p class="tenue piccolo">La carriera si salva da sola sul dispositivo. Puoi esportarla in un file e importarla su un altro.</p>
+      <p class="tenue piccolo">La carriera si salva da sola sul dispositivo. Puoi esportarla in un file, come copia di sicurezza o per importarla su un altro.
+        ${salvataggio ? `<span class="ultima-copia">${testoCopia()}</span>` : ""}</p>
       <div class="bottoni">
         <button class="bottone secondario" data-azione="esporta" ${salvataggio ? "" : "disabled"}>Esporta</button>
         <button class="bottone secondario" data-azione="importa">Importa</button>
@@ -206,17 +245,31 @@ async function nuovaCarriera() {
     esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value,
   };
   if (args.posizione && args.posizione > args.squadre) return avviso(`Con ${args.squadre} squadre la posizione va da 1 a ${args.squadre}`);
+  if (!confermaSostituzione("Creare una nuova carriera?")) return;
   scheda = "ufficio";
   await azione("nuova", args, "Creo la lega: estraggo calciatori, tecnici e direttori…");
+}
+
+// La carriera è una sola: chi ne crea o importa un'altra perde quella salvata, quindi si chiede prima
+function confermaSostituzione(domanda) {
+  const s = salvataggioIniziale;
+  if (!s) return true;
+  return confirm(`${domanda}\n\nLa carriera salvata (${s.club}, stagione ${s.stagione}) verrà sostituita e non si potrà più recuperare. `
+    + "Se vuoi tenerla, annulla e tocca prima «Esporta».");
 }
 
 async function esporta() {
   try {
     const dati = await chiama("esporta");
+    const chi = stato ? { club: stato.club.nome, stagione: stato.stagione } : salvataggioIniziale;
     const url = URL.createObjectURL(new Blob([dati], { type: "application/octet-stream" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `all-time-league-${new Date().toISOString().slice(0, 10)}.atl` });
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+    try {
+      localStorage.setItem("atl-ultima-copia", JSON.stringify({ quando: Date.now(), club: chi ? chi.club : "", stagione: chi ? chi.stagione : "" }));
+      document.querySelectorAll(".ultima-copia").forEach((el) => (el.innerHTML = testoCopia()));
+    } catch (e) { /* senza localStorage non si ricorda la data */ }
   } catch (e) { avviso(e.message); }
 }
 
@@ -224,7 +277,8 @@ function importa() {
   const input = $("#file-importa");
   input.onchange = async () => {
     const file = input.files[0];
-    if (!file) return;
+    input.value = "";
+    if (!file || !confermaSostituzione(`Importare la carriera dal file «${file.name}»?`)) return;
     const dati = new Uint8Array(await file.arrayBuffer());
     scheda = "ufficio";
     await azione("importa", { dati }, "Importo la carriera…");
@@ -268,7 +322,7 @@ function cartaCassa() {
       <div class="cifra"><b>${num(c.disponibile, 1)}</b><span>da spendere</span></div>
       ${c.impegni ? `<div class="cifra"><b>${num(c.impegni, 1)}</b><span>stipendi da pagare</span></div>` : ""}</div>
     <p class="tenue piccolo">Ogni estate entrano ${num(c.entrata, 1)} crediti, uguali per tutti i club; la cassa arriva al massimo a ${num(c.massimo, 0)} e il resto si perde.
-      ${c.scala > 1 ? `Con ${stato.tipo_tetto === "Nessuno" ? "nessun tetto ingaggi" : "il tetto ingaggi largo"} la cassa è ${c.scala} volte più grande: basta per qualunque tecnico e il miglior staff, e i prezzi dei giocatori in crediti crescono allo stesso modo.` : ""}
+      ${c.volte > 1 ? `Con ${stato.tipo_tetto === "Nessuno" ? "nessun tetto ingaggi" : "il tetto ingaggi largo"} la cassa è ${c.volte} volte più grande: basta per qualunque tecnico e il miglior staff, e i prezzi dei giocatori in crediti crescono allo stesso modo.` : ""}
       Paga gli stipendi di tecnico e staff, a inizio stagione, e i cartellini negli scambi. Non paga i giocatori, che restano nel tetto ingaggi.
       Chi esce prima della scadenza costa metà degli stipendi che restano.</p>
     ${c.contratti.length ? `<div class="lista">${c.contratti.map(([ruolo, nome, st, anni, chi, oggi]) => `<div class="voce"><div class="corpo"><div class="nome">${esc(nome)}</div>
@@ -727,7 +781,7 @@ function riepilogo(r) {
 }
 
 function ufficioFineStagione() {
-  return riepilogo(stato.riepilogo) + `<div class="bottoni"><button class="bottone" data-azione="continua">Avanti: l'estate</button></div>` + cartaRapporto();
+  return riepilogo(stato.riepilogo) + `<div class="bottoni"><button class="bottone" data-azione="continua">Avanti: l'estate</button></div>` + cartaCopia() + cartaRapporto();
 }
 
 function ufficioEsonerato() {

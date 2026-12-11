@@ -10,23 +10,29 @@
 - Uscita prima della scadenza (esonero o cambio): metà degli stipendi non ancora pagati, subito dalla cassa.
 - disponibile(s): quello che il club può spendere senza mancare gli stipendi della stagione in arrivo.
 - ATTIVA False: niente cassa né stipendi (prove senza, come prima della LEG110).
-- La cassa cresce con il tetto ingaggi (imposta_scala): con Largo o senza tetto entrata e massimo sono SCALA volte
-  più grandi, così l'entrata di una stagione paga qualunque tecnico più il migliore di ogni ruolo dello staff. Gli
-  stipendi di tecnici e staff restano gli stessi; i crediti negli scambi valgono SCALA volte meno (scambi.valore_credito,
-  prezzo_riferimento, peso_credito), così i cartellini dei giocatori costano come prima in proporzione alla cassa.
+- La cassa cresce con il tetto ingaggi (imposta_scala): con Largo o senza tetto entrata e massimo sono VOLTE volte
+  più grandi, così l'entrata di una stagione paga qualunque tecnico più il migliore di ogni ruolo dello staff.
+- Gli stipendi di tecnici e staff non dipendono dalla cassa; i prezzi in crediti sì. I prezzi dei cartellini sono
+  tarati su un'entrata di ENTRATA_PREZZI: con un'entrata più grande ogni credito vale SCALA = ENTRATA / ENTRATA_PREZZI
+  volte meno (scambi.valore_credito, prezzo_riferimento, peso_credito), così gli scambi restano in proporzione e la
+  cassa più grande serve a pagare tecnici e staff.
 """
 import math
 
 ATTIVA = True
-ENTRATA_BASE = 6.5            # crediti a ogni club ogni estate (con 24 squadre), tetto Stretto o Normale
-MASSIMO_BASE = 13.0           # la cassa non supera questo valore all'arrivo dell'entrata
-# scala della cassa secondo il margine del tetto ingaggi (mercato.TETTI): fino a 1,10 (Stretto, Normale) com'era;
-# Largo 3 (entrata 19,5: il tecnico più caro, 6,55, più quattro figure dello staff al massimo, 3,2 l'una); senza tetto 4
-SCALE_TETTO = ((1.10, 1.0), (math.inf, 3.0))
-SCALA_SENZA_TETTO = 4.0
-SCALA = 1.0
+# Entrata con tetto Stretto o Normale: 7,5 perché si possa prendere anche il tecnico più caro (6,55) tenendo da parte
+# lo stipendio minimo dei quattro ruoli dello staff ancora da scegliere (0,5-0,65)
+ENTRATA_BASE = 7.5            # crediti a ogni club ogni estate (con 24 squadre)
+MASSIMO_BASE = 15.0           # la cassa non supera questo valore all'arrivo dell'entrata
+ENTRATA_PREZZI = 6.5          # entrata su cui sono tarati i prezzi in crediti (LEG110-LEG112)
+# volte della cassa secondo il margine del tetto ingaggi (mercato.TETTI): fino a 1,10 (Stretto, Normale) 1;
+# Largo 3 (entrata 22,5: il tecnico più caro, 6,55, più quattro figure dello staff al massimo, 3,2 l'una); senza tetto 4
+VOLTE_TETTO = ((1.10, 1.0), (math.inf, 3.0))
+VOLTE_SENZA_TETTO = 4.0
+VOLTE = 1.0
 ENTRATA = ENTRATA_BASE
 MASSIMO = MASSIMO_BASE
+SCALA = ENTRATA / ENTRATA_PREZZI
 TECNICO = (2.0, 8.0)          # stipendio di un tecnico all'indice medio e punti di indice per raddoppiarlo
 STAFF = (0.5, 15.0)           # lo stesso per una figura dello staff
 RIFERIMENTO = {"tecnici": 70.0, "staff": 55.0}   # indice medio (i tecnici dal catalogo: lo imposta simula_draft)
@@ -37,16 +43,18 @@ RUOLI_STAFF = ("medico", "preparatore", "osservatore", "analista")
 
 
 def imposta_scala(margine):
-    """Scala della cassa per il tetto ingaggi della lega: margine come in mercato.TETTI (None = il predefinito,
-    math.inf = senza tetto). Da chiamare prima di inizia e a ogni ripresa di una partita salvata."""
-    global SCALA, ENTRATA, MASSIMO
+    """Cassa per il tetto ingaggi della lega: margine come in mercato.TETTI (None = il predefinito, math.inf = senza
+    tetto). Imposta VOLTE, ENTRATA, MASSIMO e SCALA (valore dei crediti). Da chiamare prima di inizia e a ogni
+    ripresa di una partita salvata. Restituisce VOLTE."""
+    global VOLTE, ENTRATA, MASSIMO, SCALA
     if margine is not None and math.isinf(margine):
-        SCALA = SCALA_SENZA_TETTO
+        VOLTE = VOLTE_SENZA_TETTO
     else:
         m = 1.03 if margine is None else margine
-        SCALA = next(s for limite, s in SCALE_TETTO if m <= limite)
-    ENTRATA, MASSIMO = ENTRATA_BASE * SCALA, MASSIMO_BASE * SCALA
-    return SCALA
+        VOLTE = next(v for limite, v in VOLTE_TETTO if m <= limite)
+    ENTRATA, MASSIMO = ENTRATA_BASE * VOLTE, MASSIMO_BASE * VOLTE
+    SCALA = ENTRATA / ENTRATA_PREZZI
+    return VOLTE
 
 
 def stipendio_tecnico(t):
