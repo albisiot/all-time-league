@@ -1,5 +1,5 @@
 // Service worker: tutto in cache per giocare offline. VERSIONE la aggiorna strumenti/crea_pwa.py.
-const VERSIONE = "c38368d3eef8";
+const VERSIONE = "fee6d0b08033";
 const CACHE = "atl-" + VERSIONE;
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
 const CACHE_PYODIDE = "atl-pyodide-v314.0.8";  // separata: non si riscarica a ogni versione del gioco
@@ -10,7 +10,7 @@ const LOCALI = [
   "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable.png", "icons/apple-touch-icon.png",
   "dati/pacchetto.bin",
   "py/avvio.py", "py/conoscenza.py", "py/direttore.py", "py/mercato.py", "py/motore_partita.py",
-  "py/simula_draft.py", "py/intesa.py", "py/scambi.py", "py/staff.py", "py/allenamento.py", "py/cassa.py", "py/tattica.py", "py/gioco.py",
+  "py/simula_draft.py", "py/intesa.py", "py/scambi.py", "py/staff.py", "py/allenamento.py", "py/cassa.py", "py/tattica.py", "py/nomi.py", "py/inventati.py", "py/gioco.py",
 ];
 const REMOTI = ["pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"]
   .map((f) => PYODIDE + f);

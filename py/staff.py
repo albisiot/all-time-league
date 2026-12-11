@@ -17,6 +17,7 @@ Le scelte usano un generatore a parte (caso), così lo staff non sposta il resto
 from dataclasses import dataclass, field
 
 import cassa as cassa_
+import nomi as nomi_
 
 RUOLI = ("medico", "preparatore", "osservatore", "analista")
 MEDICI = ("medico", "preparatore")
@@ -40,23 +41,7 @@ RITIRO = (65, 72)
 ERRORE = (12.0, 6.0)       # errore di giudizio: direttore con competenza zero; club senza direttore
 CAMBIO = 10.0              # i club del computer cambiano solo per almeno tanti punti stimati in più
 
-NOMI = ("Adrián", "Alberto", "Aleksandr", "Alessandro", "Anders", "András", "Andrea", "António", "Bruno", "Carlos",
-        "Christian", "Claudio", "Dario", "Daniel", "David", "Diego", "Dmitri", "Emil", "Enrico", "Erik", "Fabio",
-        "Felipe", "Filippo", "Francesco", "Frank", "Gábor", "Georg", "Gianluca", "Giorgio", "Guillaume", "Hans",
-        "Henrik", "Hugo", "Ivan", "Jakub", "Jan", "Javier", "Jean", "Jens", "João", "Jorge", "José", "Julien", "Karel",
-        "Klaus", "Lars", "Laurent", "Leonardo", "Lorenzo", "Luca", "Luis", "Marco", "Marek", "Mario", "Martin",
-        "Massimo", "Matteo", "Michael", "Miguel", "Mikkel", "Nicola", "Niklas", "Olivier", "Paolo", "Patrick", "Paul",
-        "Pedro", "Peter", "Philippe", "Pierre", "Piotr", "Rafael", "Raúl", "Ricardo", "Roberto", "Rui", "Sergio",
-        "Simone", "Stefan", "Stefano", "Sven", "Thomas", "Tomás", "Vincenzo", "Walter", "Yannick")
-COGNOMI = ("Almeida", "Andersen", "Bauer", "Benedetti", "Bernard", "Bianchi", "Brandt", "Carvalho", "Castro",
-           "Conti", "Costa", "De Luca", "Dubois", "Dvořák", "Eriksson", "Esposito", "Fabbri", "Fernández", "Ferrari",
-           "Fischer", "Fontana", "Galli", "García", "Gomes", "Greco", "Hansen", "Hartmann", "Horváth", "Jansen",
-           "Jensen", "Keller", "Kovács", "Kowalski", "Krause", "Lambert", "Larsen", "Leclerc", "Lombardi", "López",
-           "Lorenz", "Mancini", "Marchetti", "Marino", "Martín", "Martini", "Meyer", "Molina", "Moreau", "Moretti",
-           "Navarro", "Neumann", "Nielsen", "Nowak", "Novák", "Olsen", "Pellegrini", "Pereira", "Petrov", "Raimondi",
-           "Ramos", "Ricci", "Rinaldi", "Rizzo", "Romano", "Rossi", "Russo", "Santos", "Schmidt", "Schneider",
-           "Serra", "Silva", "Sousa", "Svoboda", "Testa", "Vidal", "Villa", "Vitale", "Vogel", "Wagner", "Weber",
-           "Wiśniewski", "Zanetti", "Zimmermann")
+NOMI_VIETATI = frozenset()   # nomi dei calciatori veri (normalizzati): lo staff non si chiama come loro
 
 
 @dataclass
@@ -97,7 +82,7 @@ def nuova(mercato, ruolo, eta, caso):
     base = caso.gauss(VALORE[0], VALORE[1])
     valori = {k: _limita(base + (caso.gauss(0, VALORE[2]) if len(COMPETENZE[ruolo]) > 1 else 0.0))
               for k in COMPETENZE[ruolo]}
-    p = Persona(id=f"ST{mercato.contatore:04d}", nome=f"{caso.choice(NOMI)} {caso.choice(COGNOMI)}", ruolo=ruolo,
+    p = Persona(id=f"ST{mercato.contatore:04d}", nome=nomi_.genera(caso, vietati=NOMI_VIETATI)[0], ruolo=ruolo,
                 eta=eta, valori=valori, ritiro=caso.randint(*RITIRO))
     if ruolo == "osservatore":
         p.specialita = caso.choice(REPARTI)

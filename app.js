@@ -22,7 +22,7 @@ worker.onmessage = (ev) => {
   if (m.tipo === "avvio") return;   // all'avvio c'è il logo al posto delle scritte di caricamento
   if (m.tipo === "errore_avvio") return notaAvvio("Errore all'avvio: " + m.errore + ". Serve la connessione la prima volta.", true);
   if (m.tipo === "pronto") return avvioPronto(m.salvataggi);
-  if (m.tipo === "avanzamento") return barra(m.n / m.tot, `Giornata ${m.n} di ${m.tot}`);
+  if (m.tipo === "avanzamento") return barra(m.n / m.tot, m.testo || `Giornata ${m.n} di ${m.tot}`);
   const p = attese.get(m.id);
   if (!p) return;
   attese.delete(m.id);
@@ -236,7 +236,7 @@ function cartaCarriere() {
   const voci = salvataggi.map(({ slot, info }) => (info
     ? `<div class="voce carriera-salvata ${info.quando === recente ? "mia" : ""}">${stemma(info.colori || ["#1d4ed8", "#f8fafc"], info.club)}
       <div class="corpo"><div class="nome">${esc(info.club)}</div>
-        <div class="dett">Carriera ${slot} · stagione ${info.stagione} · ${esc(NOMI_FASI[info.fase] || info.fase)}</div>
+        <div class="dett">Carriera ${slot} · stagione ${info.stagione} · ${esc(NOMI_FASI[info.fase] || info.fase)}${info.origine === "inventati" ? " · giocatori inventati" : ""}</div>
         <div class="dett">Salvata il ${dataOra(info.quando)}${info.quando === recente ? " · l'ultima giocata" : ""}</div>
         <div class="dett ultima-copia" data-slot="${slot}">${testoCopia(slot)}</div>
         <div class="bottoni"><button class="bottone piccolo" data-azione="carica" data-slot="${slot}">Continua</button>
@@ -274,6 +274,11 @@ function vistaIniziale(lista) {
         <div class="riga-form"><label>Colore principale</label><input id="n-c1" type="color" value="#1d4ed8"></div>
         <div class="riga-form"><label>Secondo colore</label><input id="n-c2" type="color" value="#f8fafc"></div>
       </div>
+      <div class="riga-form"><label>Calciatori e tecnici</label><select id="n-giocatori">
+          <option value="storici" selected>Storici: i calciatori veri</option>
+          <option value="inventati">Inventati: tutti nuovi</option></select>
+        <div class="tenue piccolo" style="margin-top:4px">Con gli inventati calciatori e tecnici hanno nomi, nazionalità e caratteristiche create dal gioco, diverse in ogni carriera;
+          fasce, ruoli e livelli sono distribuiti come tra i calciatori veri.</div></div>
       <div class="due">
         <div class="riga-form"><label>Squadre</label><select id="n-squadre">${[20, 22, 24, 26, 28, 30].map((n) => `<option ${n === 24 ? "selected" : ""}>${n}</option>`).join("")}</select></div>
         <div class="riga-form"><label>Difficoltà</label><select id="n-livello">${["Facile", "Normale", "Difficile", "Esperto"].map((l) => `<option ${l === "Normale" ? "selected" : ""}>${l}</option>`).join("")}</select></div>
@@ -300,7 +305,7 @@ async function nuovaCarriera() {
   const args = {
     nome: $("#n-nome").value, colori: [$("#n-c1").value, $("#n-c2").value], squadre: Number($("#n-squadre").value),
     livello: $("#n-livello").value, posizione: $("#n-posizione").value ? Number($("#n-posizione").value) : null,
-    esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value, slot,
+    esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value, giocatori: $("#n-giocatori").value, slot,
   };
   if (args.tetto === "Personalizzato") {
     const valore = Number(String($("#n-tetto-valore").value).replace(",", "."));
@@ -312,7 +317,9 @@ async function nuovaCarriera() {
   scheda = "ufficio";
   const prima = slotAttivo;
   slotAttivo = slot;
-  if (await azione("nuova", args, "Creo la lega: estraggo calciatori, tecnici e direttori…")) dimenticaCopia(slot);
+  const messaggio = args.giocatori === "inventati" ? "Creo calciatori e tecnici inventati, poi la lega…"
+    : "Creo la lega: estraggo calciatori, tecnici e direttori…";
+  if (await azione("nuova", args, messaggio)) dimenticaCopia(slot);
   else slotAttivo = prima;
 }
 

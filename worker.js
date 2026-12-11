@@ -4,7 +4,7 @@
 // come quando la carriera era una sola), "carriera-2", "carriera-3".
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 
-const MODULI = ["avvio.py", "conoscenza.py", "direttore.py", "mercato.py", "motore_partita.py", "simula_draft.py", "intesa.py", "scambi.py", "staff.py", "allenamento.py", "cassa.py", "tattica.py", "gioco.py"];
+const MODULI = ["avvio.py", "conoscenza.py", "direttore.py", "mercato.py", "motore_partita.py", "simula_draft.py", "intesa.py", "scambi.py", "staff.py", "allenamento.py", "cassa.py", "tattica.py", "nomi.py", "inventati.py", "gioco.py"];
 let pyodide = null;
 let gioco = null;
 
@@ -89,7 +89,8 @@ async function salva(stato) {
   const dati = pyodide.FS.readFile("/salvataggio.bin");
   await scrivi(chiave(slot), {
     dati, quando: Date.now(),
-    info: { club: stato.club.nome, colori: stato.club.colori, stagione: stato.stagione, fase: stato.fase, quando: Date.now() },
+    info: { club: stato.club.nome, colori: stato.club.colori, stagione: stato.stagione, fase: stato.fase, quando: Date.now(),
+      origine: stato.origine },
   });
 }
 
@@ -128,7 +129,7 @@ async function esegui(id, cmd, args) {
     return r;
   }
   if (cmd === "nuova") slot = numeroSlot(args.slot || 1);   // la nuova carriera va nello slot scelto
-  const avanzamento = (n, tot) => post({ tipo: "avanzamento", id, n, tot });
+  const avanzamento = (n, tot, testo) => post({ tipo: "avanzamento", id, n, tot, testo });
   const risposta = JSON.parse(gioco.api(cmd, JSON.stringify(args || {}), avanzamento));
   if (risposta.ok && risposta.salva) await salva(risposta.dati);
   return risposta;

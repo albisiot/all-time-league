@@ -25,12 +25,14 @@ from collections import Counter
 import conoscenza as cn
 import direttore as dr
 import intesa as intesa_
+import inventati
 import mercato
 import motore_partita as mp
 import scambi
 import staff
 import allenamento
 import cassa as cassa_
+import nomi as nomi_
 import simula_draft as sd
 import tattica
 
@@ -102,10 +104,34 @@ def _crediti(x):
 INFO, INFO_TECNICI, COMPITI, CAPACITA = {}, {}, {}, {}
 NAZIONI = {}   # id -> nazionalità principale, per l'intesa di partenza (LEG68)
 LEGA = None
+STORICI = None              # pacchetto con i calciatori e i tecnici veri
+_INVENTATI = (None, None)   # (chiave, pacchetto) dell'ultima carriera con giocatori inventati, per non rifarlo
 
 
 def carica_dati_gioco(pacchetto):
     """pacchetto: dict scritto da crea_pwa.py (catalogo, tecnici, dati del motore, informazioni pubbliche)."""
+    global STORICI
+    STORICI = pacchetto
+    staff.NOMI_VIETATI = frozenset(nomi_.normalizza(g["nome"]) for g in pacchetto["catalogo"])
+    _usa(pacchetto)
+
+
+def _dati_di(compatto):
+    """Pacchetto di una carriera: quello dei calciatori veri, o quello dei giocatori inventati della carriera
+    (espanso una volta sola anche se la carriera si ricarica)."""
+    global _INVENTATI
+    if compatto is None:
+        return STORICI
+    G = compatto["giocatori"]
+    chiave = (compatto["seme"], compatto["versione"], len(G["nomi"]), zlib.crc32(G["valori"]))
+    if _INVENTATI[0] != chiave:
+        _INVENTATI = (chiave, inventati.espandi(compatto, STORICI))
+    return _INVENTATI[1]
+
+
+def _usa(pacchetto):
+    """Dati statici della carriera aperta. INFO, NAZIONI e gli altri dizionari si aggiornano sul posto: l'intesa
+    tiene un riferimento a NAZIONI."""
     global CATALOGO, CATALOGO_TECNICI, DATI
     CATALOGO, CATALOGO_TECNICI, DATI = pacchetto["catalogo"], pacchetto["tecnici"], pacchetto["dati"]
     cassa_.RIFERIMENTO["tecnici"] = statistics.fmean(t["indice"] for t in CATALOGO_TECNICI)   # LEG113
@@ -153,10 +179,11 @@ def direttore_utente():
 
 
 class Lega:
-    """Una carriera dell'utente. Lo stato si salva con pickle (salva/ripristina) senza i dati statici."""
+    """Una carriera dell'utente. Lo stato si salva con pickle (salva/ripristina) senza i dati statici, tranne i
+    calciatori e i tecnici inventati (self.inventati, in forma compatta), che sono di questa carriera soltanto."""
 
     def __init__(self, nome_club="", colori=None, squadre=24, livello="Normale", posizione=None, seme=None,
-                 esonero=True, tetto="Normale", tetto_valore=None):
+                 esonero=True, tetto="Normale", tetto_valore=None, giocatori="storici", avanzamento=None):
         self.seme = seme if seme is not None else random.randrange(2 ** 31)
         self.rnd = rnd = random.Random(self.seme)
         self.livello, self.esonero = livello, esonero
@@ -176,6 +203,14 @@ class Lega:
         else:
             raise ValueError("Tetto ingaggi sconosciuto")
         self.tipo_tetto = tetto     # LEG67: Stretto, Normale, Largo, Nessuno o Personalizzato
+        if giocatori not in ("storici", "inventati"):
+            raise ValueError("Scegli calciatori storici o inventati")
+        # calciatori e tecnici inventati: generati per questa carriera e salvati con lei (inventati.py)
+        self.inventati = None
+        if giocatori == "inventati":
+            fatto = (lambda x: avanzamento(round(100 * x), 100, "Creo calciatori e tecnici inventati…")) if avanzamento else None
+            self.inventati = inventati.genera(self.seme, STORICI, fatto)
+        _usa(_dati_di(self.inventati))
         self.regole = sd.Regole(nome="gioco", squadre=squadre, limite_svincolati=None,
                                 livello_ia=dr.LIVELLI[livello], margine_tetto=margine,
                                 soglie_fasce=sd.soglie_fasce_tecnici(CATALOGO_TECNICI))
@@ -271,6 +306,8 @@ class Lega:
         return stato
 
     def __setstate__(self, stato):
+        stato.setdefault("inventati", None)   # carriere con i calciatori veri (e salvataggi di prima)
+        _usa(_dati_di(stato["inventati"]))     # prima di tutto: l'intesa e il campionato usano i dati della carriera
         stato.setdefault("squalifiche", {})   # salvataggi di prima della DEC12
         stato.setdefault("ordine_coppa", [])
         stato.setdefault("tipo_tetto", "Normale")   # salvataggi di prima della LEG67
@@ -2449,6 +2486,7 @@ class Lega:
     def stato(self):
         u, fase = self.u, self.fase
         d = {"fase": fase, "stagione": self.stagione, "utente": self.utente, "club": self.club[self.utente],
+             "origine": "inventati" if self.inventati else "storici",
              "fiducia": round(u.direttore.fiducia), "obiettivo": list(u.direttore.obiettivo),
              "tetto": self._cifra_tetto(self.tetto), "tipo_tetto": self.tipo_tetto, "tetto_fisso": self.tetto_fisso,
              "monte": round(mercato.monte(u), 2), "incarichi": self.incarichi,
@@ -2535,11 +2573,21 @@ def salva():
     return zlib.compress(pickle.dumps({"versione": VERSIONE_SALVATAGGIO, "lega": LEGA}, protocol=5), 6)
 
 
+def _torna_ai_dati(lega):
+    """Dopo un errore: di nuovo i dati della carriera aperta (caricare o creare una carriera li cambia)."""
+    if STORICI is not None:
+        _usa(_dati_di(getattr(lega, "inventati", None)))
+
+
 def ripristina(dati):
     global LEGA
-    contenuto = pickle.loads(zlib.decompress(bytes(dati)))
-    if contenuto.get("versione") != VERSIONE_SALVATAGGIO:
-        raise ValueError("Salvataggio di una versione diversa del gioco")
+    try:
+        contenuto = pickle.loads(zlib.decompress(bytes(dati)))
+        if contenuto.get("versione") != VERSIONE_SALVATAGGIO:
+            raise ValueError("Salvataggio di una versione diversa del gioco")
+    except Exception:
+        _torna_ai_dati(LEGA)
+        raise
     LEGA = contenuto["lega"]
     return LEGA
 
@@ -2556,10 +2604,16 @@ def api(comando, argomenti="{}", avanzamento=None):
     a = json.loads(argomenti) if isinstance(argomenti, str) else dict(argomenti or {})
     try:
         if comando == "nuova":
-            LEGA = Lega(nome_club=a.get("nome", ""), colori=a.get("colori"), squadre=int(a.get("squadre", 24)),
-                        livello=a.get("livello", "Normale"), posizione=a.get("posizione"),
-                        seme=a.get("seme"), esonero=a.get("esonero", True), tetto=a.get("tetto", "Normale"),
-                        tetto_valore=a.get("tetto_valore"))
+            try:
+                nuova = Lega(nome_club=a.get("nome", ""), colori=a.get("colori"), squadre=int(a.get("squadre", 24)),
+                             livello=a.get("livello", "Normale"), posizione=a.get("posizione"),
+                             seme=a.get("seme"), esonero=a.get("esonero", True), tetto=a.get("tetto", "Normale"),
+                             tetto_valore=a.get("tetto_valore"), giocatori=a.get("giocatori", "storici"),
+                             avanzamento=avanzamento)
+            except Exception:
+                _torna_ai_dati(LEGA)
+                raise
+            LEGA = nuova
             return _risposta(LEGA.stato(), True)
         if LEGA is None:
             raise ValueError("Nessuna partita in corso")
