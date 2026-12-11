@@ -445,8 +445,9 @@ function voceGiocatore(g, destra = null) {
     g.offerta ? `<span class="etichetta verde">offerta ${num(g.offerta)}</span>` : "",
     g.piano ? `<span class="etichetta">${esc(g.piano)}</span>` : ""].join("");
   return `<button class="voce" data-giocatore="${esc(g.id)}">${posB(g.pos)}
-    <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${inf}${extra}</div>
-      <div class="dett">${g.intesa != null ? `${intesaB(g.intesa)} ` : ""}${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${esc(g.naz || "—")} · conoscenza ${g.con}</div></div>
+    <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}</div>
+      <div class="dett">${g.intesa != null ? `${intesaB(g.intesa)} ` : ""}${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${esc(g.naz || "—")} · conoscenza ${g.con}</div>
+      ${inf || extra ? `<div class="etichette-voce">${inf}${extra}</div>` : ""}</div>
     <div class="valore">${destra ?? `${g.min}–${g.max}<small>stima</small>`}</div></button>`;
 }
 
@@ -653,13 +654,13 @@ function cartaTattica() {
   const umore = t.morale >= 75 ? "alto" : t.morale >= 55 ? "buono" : t.morale >= 40 ? "basso" : "a terra";
   const discorso = t.girone == null ? "" : t.discorso_fatto
     ? `<p class="piccolo">In questo girone hai già parlato alla squadra${t.discorsi.length ? `: ${esc(t.discorsi[t.discorsi.length - 1].tono.toLowerCase())}, effetto sul morale ${Math.abs(t.discorsi[t.discorsi.length - 1].delta) < 0.5 ? "nullo" : segno(t.discorsi[t.discorsi.length - 1].delta, 0)}` : ""}. Il prossimo nel girone di ritorno.</p>`
-    : `<div class="lista">${t.toni.map(([k, n]) => `<div class="voce"><div><b>${esc(n)}</b><div class="dett">${esc(TONI[k])}</div></div>
+    : `<div class="lista">${t.toni.map(([k, n]) => `<div class="voce"><div class="corpo"><b>${esc(n)}</b><div class="dett a-capo">${esc(TONI[k])}</div></div>
         <button class="bottone secondario piccolo" data-azione="discorso" data-tono="${k}">Parla</button></div>`).join("")}</div>
       <p class="tenue piccolo">Uno per girone. Conta come parla il tecnico: con una buona comunicazione l'effetto è più forte, in bene e in male, e c'è sempre una parte di caso.</p>`;
   return `<div class="carta"><h2>Squadra</h2>
-      <div class="cifre"><div class="cifra"><b>${t.morale}</b><span>morale (${umore})</span></div>
+      <div class="cifre ${t.approccio_previsto ? "squadra" : ""}"><div class="cifra"><b>${t.morale}</b><span>morale (${umore})</span></div>
         <div class="cifra"><b>${segno(t.effetto)}</b><span>punti in campo</span></div>
-        ${t.approccio_previsto ? `<div class="cifra"><b>${APPROCCI[t.approccio_previsto]}</b><span>approccio probabile</span></div>` : ""}</div>
+        ${t.approccio_previsto ? `<div class="cifra parola"><b>${APPROCCI[t.approccio_previsto]}</b><span>approccio probabile</span></div>` : ""}</div>
       ${t.motivo ? `<p class="piccolo">${esc(t.motivo)}</p>` : ""}
       <p class="tenue piccolo">Il morale va da 0 a 100: sale e scende con i risultati rispetto alle attese e torna piano verso 60. Vale da −0,4 punti (a 20) a +0,3 (a 90) per tutti i giocatori in campo.
         L'approccio di ogni partita lo sceglie il tecnico, da come vede la differenza di forza: chi analizza bene gli avversari sbaglia meno${t.ultimo_approccio ? `; nell'ultima partita è stato ${APPROCCI[t.ultimo_approccio]}` : ""}.</p>
@@ -830,8 +831,9 @@ function voceScambio(g, lato) {
   const scelto = scambio[lato].includes(g.id);
   const estate = stato.fase === "scambi";
   return `<button class="voce ${scelto ? "scelta" : ""}" data-azione="scambio-tocca" data-lato="${lato}" data-id="${esc(g.id)}" ${g.bloc || !(g.anni > 0) ? "disabled" : ""}>${posB(g.pos)}
-    <div class="corpo"><div class="nome">${scelto ? "✓ " : ""}${esc(g.nome)} ${fasciaB(g.fascia)}${g.bloc ? `<span class="etichetta">${estate ? "firmato quest'estate" : "appena arrivato"}</span>` : ""}${g.inf ? `<span class="etichetta rossa">infortunio: ${g.inf[1] === g.inf[2] ? g.inf[1] : g.inf[1] + "–" + g.inf[2]} giornate</span>` : ""}</div>
-      <div class="dett">${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${g.anni}${lato === "ricevi" && (window._prezzi || {})[g.id] != null ? ` · prezzo ~${num(window._prezzi[g.id], 1)} cr` : ""}</div></div>
+    <div class="corpo"><div class="nome">${scelto ? "✓ " : ""}${esc(g.nome)} ${fasciaB(g.fascia)}</div>
+      <div class="dett">${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${g.anni}${lato === "ricevi" && (window._prezzi || {})[g.id] != null ? ` · prezzo ~${num(window._prezzi[g.id], 1)} cr` : ""}</div>
+      ${g.bloc || g.inf ? `<div class="etichette-voce">${g.bloc ? `<span class="etichetta">${estate ? "firmato quest'estate" : "appena arrivato"}</span>` : ""}${g.inf ? `<span class="etichetta rossa">infortunio: ${g.inf[1] === g.inf[2] ? g.inf[1] : g.inf[1] + "–" + g.inf[2]} giornate</span>` : ""}</div>` : ""}</div>
     <div class="valore">${g.min}–${g.max}<small>stima</small></div></button>`;
 }
 
@@ -1048,8 +1050,9 @@ async function caricaMercato() {
   const el = $("#mercato-elenco");
   if (mia !== richiestaMercato || !el) return;
   el.innerHTML = r.giocatori.length ? aPezzi(r.giocatori.map((g) => `<div class="voce toccabile" data-giocatore="${esc(g.id)}">${posB(g.pos)}
-      <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${g.bloc ? '<span class="etichetta">non scambiabile ora</span>' : ""}</div>
-        <div class="dett">${esc(g.nome_club)} · ${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${stagioni(g.anni)} · prezzo ~${num(g.prezzo, 1)} cr</div></div>
+      <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}</div>
+        <div class="dett">${esc(g.nome_club)} · ${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${stagioni(g.anni)} · prezzo ~${num(g.prezzo, 1)} cr</div>
+        ${g.bloc ? '<div class="etichette-voce"><span class="etichetta">non scambiabile ora</span></div>' : ""}</div>
       <div class="valore">${g.min}–${g.max}<small>stima</small>
         ${r.finestra && !g.bloc ? `<button class="bottone piccolo" data-azione="tratta" data-n="${g.club}" data-id="${esc(g.id)}">Tratta</button>` : ""}</div></div>`), 25)
     + (r.totale > r.giocatori.length ? `<p class="tenue piccolo centro">Primi ${r.giocatori.length} di ${r.totale}: usa i filtri.</p>` : "")
@@ -1211,6 +1214,31 @@ function schedaCompagni(c, mio) {
     <p class="tenue piccolo" style="margin:6px 0 0">L'intesa cresce ogni settimana passata insieme, di più giocando vicini in campo; parte da 20 (30 tra connazionali). In partita conta quella con i compagni vicini: fino a ±1,5 punti nel gioco di squadra.</p></div>`;
 }
 
+// Posizione in campo (come nel mockup "Campo chiaro"): campo orizzontale, la squadra attacca verso destra,
+// quindi la fascia sinistra sta in alto. Pallino pieno = ruolo principale, cerchio vuoto = ruoli secondari.
+// Terzini e ali stanno sulla fascia del piede (sinistro in alto, destro in basso); ambidestri o piede ignoto: tutte e due.
+const PUNTI_CAMPO = { POR: [10], DC: [25], TER: [29, true], MED: [41], CC: [52], TRQ: [65], ALA: [77, true], ATT: [86] };
+const PIEDI = { D: "destro", S: "sinistro", A: "ambidestro" };
+function campoPosizione(pos, sec, piede) {
+  const punti = (p) => {
+    const [x, fascia] = PUNTI_CAMPO[p] || [];
+    if (x == null) return [];
+    if (!fascia) return [[x, 32]];
+    return piede === "S" ? [[x, 12]] : piede === "D" ? [[x, 52]] : [[x, 12], [x, 52]];
+  };
+  const pallini = [
+    ...sec.flatMap(punti).map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4.6" fill="none" stroke="#fff" stroke-width="1.6"/>`),
+    ...punti(pos).map(([x, y]) => `<circle cx="${x}" cy="${y}" r="6" fill="#fff"/>`),
+  ].join("");
+  const nomi = [pos, ...sec].map((p) => (RUOLI_ESTESI[p] || p).toLowerCase());
+  const titolo = `Posizione in campo: ${nomi[0]}${nomi.length > 1 ? ", anche " + nomi.slice(1).join(", ") : ""}`;
+  return `<svg class="campo-mini" viewBox="0 0 100 64" role="img" aria-label="${esc(titolo)}"><title>${esc(titolo)}</title>
+    <g fill="none" stroke="rgba(255,255,255,.45)" stroke-width="1.2"><rect x="3" y="3" width="94" height="58" rx="2"/>
+    <path d="M50 3v58"/><circle cx="50" cy="32" r="9"/><path d="M97 18h-14v28h14M3 18h14v28H3"/></g>${pallini}</svg>`;
+}
+const RUOLI_ESTESI = { POR: "Portiere", DC: "Difensore centrale", TER: "Terzino", MED: "Mediano", CC: "Centrocampista",
+  TRQ: "Trequartista", ALA: "Ala", ATT: "Attaccante" };
+
 async function mostraGiocatore(id) {
   let g;
   try { g = await chiama("scheda", { id }); } catch (e) { return avviso(e.message); }
@@ -1237,10 +1265,12 @@ async function mostraGiocatore(id) {
     + (g.squal ? `<span class="etichetta rossa">squalificato in campionato: ${giornate(g.squal)}</span>` : "")
     + (g.squal_coppa ? `<span class="etichetta rossa">squalificato in coppa: ${giornate(g.squal_coppa)}</span>` : "")
     + (g.diff ? `<span class="etichetta gialla">diffidato: al prossimo giallo salta una giornata</span>` : "");
-  apriFoglio(`<h2>${esc(g.nome)} ${fasciaB(g.fascia)}</h2>
-    <p class="tenue">${posB(g.pos)} ${esc(g.nome_pos)}${g.sec.length ? " · anche " + g.sec.join(", ") : ""} · ${g.eta} anni · ${esc(g.naz || "—")}
-      ${g.anno ? " · nato nel " + g.anno : ""}${g.piede ? " · piede " + esc(g.piede) : ""}${g.altezza ? " · " + g.altezza + " cm" : ""} ${sal}
-      ${g.piano ? `<span class="etichetta">piano: ${esc(g.piano)}</span>` : ""}</p>
+  const fisico = [g.piede ? "piede " + esc(PIEDI[g.piede] || g.piede) : "", g.altezza ? g.altezza + " cm" : ""].filter(Boolean).join(" · ");
+  apriFoglio(`<div class="testa-giocatore">${campoPosizione(g.pos, g.sec, g.piede)}
+    <h2>${esc(g.nome)} ${fasciaB(g.fascia)}</h2>
+    <div class="ruoli">${posB(g.pos)} <b>${esc(g.nome_pos)}</b>${g.sec.length ? ` <span class="tenue">anche</span> ${g.sec.map(posB).join(" ")}` : ""}</div>
+    <p class="tenue piccolo">${g.eta} anni · ${esc(g.naz || "—")}${g.anno ? " · nato nel " + g.anno : ""}${fisico ? "<br>" + fisico : ""}</p>
+    ${sal || g.piano ? `<p class="etichette">${sal}${g.piano ? `<span class="etichetta">piano: ${esc(g.piano)}</span>` : ""}</p>` : ""}</div>
     <div class="carta"><div style="display:flex;justify-content:space-between;align-items:end"><div>
         <div class="stima-grande">${g.min}–${g.max}</div><div class="tenue piccolo">valore stimato oggi</div></div>
         <div class="destra piccolo">tra 3 stagioni<br><b>${g.futuro.prudente} · ${g.futuro.probabile} · ${g.futuro.ottimista}</b><br><span class="tenue">prudente · probabile · ottimista</span></div></div>

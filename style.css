@@ -103,6 +103,11 @@ div.oltre { display: contents; }
 .voce .corpo { flex: 1; min-width: 0; }
 .voce .nome { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .voce .dett { font-size: 12px; color: var(--tenue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* descrizioni lunghe (es. i discorsi alla squadra): vanno a capo invece di allargare la pagina */
+.voce .dett.a-capo { white-space: normal; }
+/* etichette (infortunio, titolare, offerta…) su una riga loro: accanto al nome finivano tagliate dai puntini */
+.etichette-voce { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.etichette-voce .etichetta { margin-left: 0; }
 .voce .valore { text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; }
 .voce .valore small { display: block; font-weight: 500; font-size: 11px; color: var(--tenue); }
 .voce.mia { border-color: #b9dcc6; }
@@ -124,8 +129,8 @@ div.oltre { display: contents; }
 .etichetta.gialla { color: #7a4f00; background: #fdf6e3; border-color: #f1d48a; }
 
 /* filtri */
-.filtri { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none; overscroll-behavior-x: contain; }
-.filtri::-webkit-scrollbar { display: none; }
+/* vanno a capo invece di scorrere di lato: su iPhone si vedono tutte le voci */
+.filtri { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 10px; }
 .chip { flex: none; border: 1px solid var(--bordo-forte); background: var(--carta); border-radius: 999px; padding: 6px 13px;
   font-size: 13px; font-weight: 600; }
 .chip.attiva { background: var(--verde); color: #fff; border-color: var(--verde); font-weight: 700; }
@@ -156,11 +161,14 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 .estremi { display: flex; justify-content: space-between; font-size: 11px; color: var(--tenue); margin: -3px 0 4px 140px; padding-right: 44px; }
 
 /* numeri grandi */
-.cifre { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+.cifre { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: 8px; }
 .cifra { background: #eef2f0; border-radius: 12px; padding: 8px 10px; min-width: 0; }
 /* le parole lunghe (es. "propositivo") vanno a capo dentro il riquadro invece di uscirne */
 .cifra b { display: block; font-size: 20px; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; hyphens: auto; }
 .cifra span { font-size: 12px; color: var(--tenue); }
+/* la carta Squadra ha una parola (l'approccio) al posto di un numero: riquadro più largo, così non va spezzata */
+.cifre.squadra { grid-template-columns: 1fr 1fr 1.4fr; }
+.cifra.parola b { font-size: 17px; line-height: 1.4; }
 
 /* partite */
 .partita { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; padding: 7px 0;
@@ -173,11 +181,14 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 .marcatori { grid-column: 1 / -1; font-size: 12px; color: var(--tenue); text-align: center; margin-top: -4px; }
 
 /* foglio (schede di giocatori e tecnici) */
-.foglio { position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; justify-content: center; }
+/* iPhone: con una scheda aperta la pagina sotto non deve scorrere. Trascinando lo sfondo scuro non succede nulla;
+   dentro la scheda si scorre solo in verticale e, arrivati in fondo, il movimento non passa alla pagina. */
+.foglio { position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; justify-content: center;
+  touch-action: none; overscroll-behavior: contain; }
 .foglio-sfondo { position: absolute; inset: 0; background: rgba(15, 26, 20, .42); }
 .foglio-corpo { position: relative; width: 100%; max-width: 760px; max-height: 90vh; max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   background: #fff; border-radius: 24px 24px 0 0; box-shadow: 0 -8px 30px rgba(15, 26, 20, .12);
-  padding: 18px 16px calc(20px + var(--basso)); animation: sale .18s ease-out; }
+  padding: 18px 16px calc(20px + var(--basso)); animation: sale .18s ease-out; touch-action: pan-y; }
 .foglio-corpo .carta { background: #fbfcfb; box-shadow: none; }
 @keyframes sale { from { transform: translateY(30px); opacity: .5; } }
 .foglio-chiudi { position: sticky; top: 0; float: right; background: var(--carta2); border: 0;
@@ -221,9 +232,13 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
     linear-gradient(0deg, transparent calc(50% - 1px), rgba(255, 255, 255, .25) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)),
     repeating-linear-gradient(0deg, rgba(0, 0, 0, .08) 0 34px, transparent 34px 68px); }
 .campo .tenue { color: rgba(255, 255, 255, .9); }
-.linea-campo { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
-.maglia { background: #fff; color: var(--testo); border: 0; border-radius: 10px; padding: 4px 8px; font-size: 12px; font-weight: 700;
-  text-align: center; min-width: 74px; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
+/* ogni linea del modulo resta su una riga sola anche su iPhone: le maglie si stringono e il cognome si accorcia */
+.linea-campo { display: flex; justify-content: center; gap: 4px; }
+/* cinque maglie in fila (difesa a 5, centrocampo a 5): carattere un po' più piccolo perché il cognome ci stia */
+.linea-campo:has(> :nth-child(5)) .maglia { font-size: 11px; padding: 4px 3px; }
+.maglia { position: relative; flex: 0 1 96px; min-width: 0; background: #fff; color: var(--testo); border: 0; border-radius: 10px; padding: 4px 4px;
+  font-size: 12px; font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
 .maglia b { display: block; font-size: 10px; color: var(--tenue); font-weight: 700; }
 .vuoto { text-align: center; color: var(--tenue); padding: 30px 0; }
 
@@ -257,7 +272,9 @@ tr.riserva td { color: var(--tenue); }
   box-shadow: 0 0 0 1.5px #fff; }
 .intesa.ottima { background: #16a34a; } .intesa.buona { background: #84cc16; }
 .intesa.discreta { background: #eab308; } .intesa.scarsa { background: #dc2626; }
-.maglia .intesa { margin-right: 4px; }
+/* il pallino dell'intesa sta nell'angolo della maglia: il cognome ha tutta la larghezza */
+.maglia .intesa { position: absolute; top: 4px; left: 4px; width: 7px; height: 7px; margin: 0; }
+.campo { padding-left: 8px; padding-right: 8px; }
 .legenda { margin-bottom: 0; }
 
 /* draft e mercato (LEG122-LEG128) */
@@ -265,3 +282,14 @@ tr.riserva td { color: var(--tenue); }
 .movimento { padding: 6px 0; border-bottom: 1px solid var(--bordo); }
 .movimento:last-child { border-bottom: 0; }
 .valore .bottone.piccolo { margin-top: 4px; display: block; }
+
+/* scheda giocatore: testata con il campo e la posizione (mockup "Campo chiaro").
+   Il campo galleggia a destra sotto il bottone di chiusura; il testo gli scorre accanto. */
+.testa-giocatore { margin-bottom: 12px; }
+.testa-giocatore::after { content: ""; display: block; clear: both; }
+.testa-giocatore h2 { font-size: 22px; margin-bottom: 6px; }
+.testa-giocatore p { margin: 0 0 4px; }
+.campo-mini { float: right; clear: right; width: 112px; height: 72px; margin: 8px 0 6px 12px; border-radius: 8px;
+  background-color: var(--verde); background-image: repeating-linear-gradient(90deg, rgba(0, 0, 0, .09) 0 12.5%, transparent 12.5% 25%); }
+.ruoli { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 6px; font-size: 14px; }
+.etichette .etichetta { margin: 0 4px 4px 0; }
