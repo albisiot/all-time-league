@@ -25,9 +25,10 @@ ATTIVA = True
 ENTRATA_BASE = 7.5            # crediti a ogni club ogni estate (con 24 squadre)
 MASSIMO_BASE = 15.0           # la cassa non supera questo valore all'arrivo dell'entrata
 ENTRATA_PREZZI = 6.5          # entrata su cui sono tarati i prezzi in crediti (LEG110-LEG112)
-# volte della cassa secondo il margine del tetto ingaggi (mercato.TETTI): fino a 1,10 (Stretto, Normale) 1;
-# Largo 3 (entrata 22,5: il tecnico più caro, 6,55, più quattro figure dello staff al massimo, 3,2 l'una); senza tetto 4
-VOLTE_TETTO = ((1.10, 1.0), (math.inf, 3.0))
+# volte della cassa secondo il margine del tetto ingaggi (mercato.TETTI e il tetto scelto come cifra): crescono in
+# linea retta tra questi punti, senza salti. Stretto e Normale 1; Largo 3 (entrata 22,5: il tecnico più caro, 6,55,
+# più quattro figure dello staff al massimo, 3,2 l'una); da 1,50 in su 4, come senza tetto
+VOLTE_TETTO = ((1.03, 1.0), (1.15, 3.0), (1.50, 4.0))
 VOLTE_SENZA_TETTO = 4.0
 VOLTE = 1.0
 ENTRATA = ENTRATA_BASE
@@ -51,7 +52,11 @@ def imposta_scala(margine):
         VOLTE = VOLTE_SENZA_TETTO
     else:
         m = 1.03 if margine is None else margine
-        VOLTE = next(v for limite, v in VOLTE_TETTO if m <= limite)
+        VOLTE = VOLTE_TETTO[-1][1]
+        for (m0, v0), (m1, v1) in zip(((0.0, VOLTE_TETTO[0][1]),) + VOLTE_TETTO, VOLTE_TETTO):
+            if m <= m1:
+                VOLTE = round(v0 + (v1 - v0) * (m - m0) / (m1 - m0), 2)
+                break
     ENTRATA, MASSIMO = ENTRATA_BASE * VOLTE, MASSIMO_BASE * VOLTE
     SCALA = ENTRATA / ENTRATA_PREZZI
     return VOLTE

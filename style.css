@@ -323,3 +323,55 @@ tr.riserva td { color: var(--tenue); }
 .tetto-libero { margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: var(--carta2); }
 .tetto-libero label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
 .tetto-libero input { width: 100%; margin-bottom: 6px; }
+
+/* tema scuro: segue l'impostazione dell'iPhone (Impostazioni → Schermo e luminosità → Scuro) */
+:root { color-scheme: light dark; }
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sfondo: #0d1310;
+    --carta: #151d19;
+    --carta2: #1c2621;
+    --bordo: #25302a;
+    --bordo-forte: #34413a;
+    --testo: #e6eee9;
+    --tenue: #93a59b;
+    --verde: #1d8f52;
+    --verde-scuro: #7ed6a4;
+    --verde-chiaro: #17321f;
+    --giallo: #e0b43a;
+    --rosso: #f26b6b;
+    --blu: #7aa7ff;
+    --ombra: 0 1px 2px rgba(0, 0, 0, .35), 0 6px 18px rgba(0, 0, 0, .25);
+  }
+  header { background: rgba(13, 19, 16, .94); }
+  nav { background: rgba(13, 19, 16, .96); }
+  .stemma { box-shadow: 0 0 0 2px var(--sfondo), 0 0 0 3px var(--bordo-forte); }
+  .fiducia .anello b { background: var(--sfondo); }
+  .carta.evidenza, .voce.mia, .etichetta.verde, .avviso.ok { border-color: #2c5a3f; }
+  .bottone.pericolo { background: #3a1717; color: #ff9b9b; }
+  .t-verde { color: #5cc98b; } .t-rossa, .voto.basso { color: #f28b82; }
+  .pos { background: #26302b; color: #c3cfc8; }
+  .pos.POR { background: #3d2f0c; color: #f3c969; } .pos.DC, .pos.TER { background: #1b2647; color: #a9c1ff; }
+  .pos.ALA, .pos.ATT { background: #3d1a1a; color: #ffaaaa; }
+  .fascia, .fascia.C { background: #2a3440; color: #cbd5e1; } .fascia.B { background: #0c3b57; color: #bae6fd; }
+  .etichetta.rossa { color: #ff9b9b; background: #3a1717; border-color: #5c2626; }
+  .etichetta.gialla { color: #f3c969; background: #3a2e10; border-color: #5c4a1a; }
+  .barra-v .traccia, .conoscenza { background: #26302b; }
+  .barra-v.filo .traccia { background: linear-gradient(90deg, #2b3a66, #26302b 50%, #5a3a1a); }
+  .cifra { background: var(--carta2); }
+  .foglio-sfondo { background: rgba(0, 0, 0, .6); }
+  .foglio-corpo { background: var(--carta); box-shadow: 0 -8px 30px rgba(0, 0, 0, .4); }
+  .foglio-corpo .carta { background: var(--carta2); }
+  .foglio-corpo .foglio-chiudi { background: var(--bordo); }
+  .attesa { background: rgba(13, 19, 16, .92); }
+  .avviso { background: #3a1717; border-color: #5c2626; color: #ffb4b4; }
+  .aggiorna { background: var(--carta); border-color: #2c5a3f; }
+  /* le maglie restano chiare sul prato: si leggono meglio */
+  .maglia { background: #f4f6f5; color: #0f1a14; }
+  .maglia b { color: #5b6b63; }
+  .intesa { box-shadow: 0 0 0 1.5px var(--carta); } .maglia .intesa { box-shadow: 0 0 0 1.5px #f4f6f5; }
+  .pallino { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25); }
+  .evidenza-riga { background: rgba(224, 180, 58, .16); }
+  .avvio img { box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
+  .avvio-barra { background: rgba(126, 214, 164, .16); }
+}

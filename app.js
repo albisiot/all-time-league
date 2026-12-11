@@ -283,9 +283,9 @@ function vistaIniziale(lista) {
         <div id="n-tetto-libero" class="tetto-libero" hidden><label for="n-tetto-valore">Cifra del tetto, in crediti (da 15 a 60)</label>
           <input id="n-tetto-valore" type="number" inputmode="decimal" min="15" max="60" step="0.5" value="25">
           <div class="tenue piccolo">Resta la stessa per tutta la carriera. Come riferimento, a inizio lega il monte ingaggi medio è circa 20,5:
-            stretto ≈ 20,5, normale ≈ 21, largo ≈ 23,5. Da 23 in su la cassa del club è 3 volte più grande, come con il tetto largo.</div></div>
+            stretto ≈ 20,5, normale ≈ 21, largo ≈ 23,5. La cassa del club cresce con la cifra, senza salti: normale fino a 21, 3 volte più grande a 23,5 (come con il tetto largo), 4 volte da 31 in su.</div></div>
         <div class="tenue piccolo" style="margin-top:4px">Uguale per tutti i club, ricalcolato ogni estate sul monte ingaggi medio della lega. Senza tetto conta di più il ruolo promesso e la forza della squadra.
-          Con il tetto normale circa 4 club su 10 non riescono a rifirmare tutti i giocatori in scadenza dopo la prima stagione; con il largo quasi tutti.
+          Con il tetto normale circa 4 club su 10 non hanno spazio per rinnovare tutti i giocatori in scadenza dopo la prima stagione; con il largo quasi tutti.
           Con il tetto largo la cassa del club è 3 volte più grande (senza tetto 4 volte): basta per qualunque tecnico e il miglior staff.</div></div>
       <label class="riga-form"><input type="checkbox" id="n-esonero" checked> La proprietà può esonerarti</label>
       ${salvataggi.length ? `<div class="riga-form"><label>Dove salvarla</label><select id="n-slot">${salvataggi.map(({ slot, info }) => `<option value="${slot}" ${slot === predefinito ? "selected" : ""}>Carriera ${slot} · ${info ? `${esc(info.club)}, stagione ${info.stagione} (la sostituisce)` : "libera"}</option>`).join("")}</select></div>` : ""}
@@ -411,7 +411,7 @@ function cartaCassa() {
       <div class="cifra"><b>${num(c.disponibile, 1)}</b><span>da spendere</span></div>
       ${c.impegni ? `<div class="cifra"><b>${num(c.impegni, 1)}</b><span>stipendi da pagare</span></div>` : ""}</div>
     <p class="tenue piccolo">Ogni estate entrano ${num(c.entrata, 1)} crediti, uguali per tutti i club; la cassa arriva al massimo a ${num(c.massimo, 0)} e il resto si perde.
-      ${c.volte > 1 ? `Con ${stato.tipo_tetto === "Nessuno" ? "nessun tetto ingaggi" : stato.tipo_tetto === "Personalizzato" ? `il tetto ingaggi a ${String(stato.tetto_fisso).replace(".", ",")}` : "il tetto ingaggi largo"} la cassa è ${c.volte} volte più grande: basta per qualunque tecnico e il miglior staff, e i prezzi dei giocatori in crediti crescono allo stesso modo.` : ""}
+      ${c.volte > 1 ? `Con ${stato.tipo_tetto === "Nessuno" ? "nessun tetto ingaggi" : stato.tipo_tetto === "Personalizzato" ? `il tetto ingaggi a ${String(stato.tetto_fisso).replace(".", ",")}` : "il tetto ingaggi largo"} la cassa è ${String(Math.round(c.volte * 10) / 10).replace(".", ",")} volte più grande${c.volte >= 3 ? ": basta per qualunque tecnico e il miglior staff, e" : ";"} i prezzi dei giocatori in crediti crescono allo stesso modo.` : ""}
       Paga gli stipendi di tecnico e staff, a inizio stagione, e i cartellini negli scambi. Non paga i giocatori, che restano nel tetto ingaggi.
       Chi esce prima della scadenza costa metà degli stipendi che restano.</p>
     ${c.contratti.length ? `<div class="lista">${c.contratti.map(([ruolo, nome, st, anni, chi, oggi]) => `<div class="voce"><div class="corpo"><div class="nome">${esc(nome)}</div>
@@ -906,11 +906,12 @@ function ufficioTecnico() {
 
 function ufficioRinnovi() {
   const sc = stato.scadenze;
-  const nomi = { opzione: "Esercita l'opzione", prelazione: "Prelazione", libera: "Lascia andare" };
+  const nomi = { opzione: "Esercita l'opzione", prelazione: "Prelazione", rinnovo: "Rinnova", libera: "Lascia andare" };
+  const resta = stato.tetto == null ? null : stato.tetto - stato.monte_rinnovi;
   return `<div class="carta evidenza"><h2>Contratti in scadenza</h2>
-      <p>Tetto ingaggi <b>${tettoT(stato.tetto)}</b> · monte attuale <b>${num(stato.monte)}</b></p>
-      <p class="tenue piccolo">Gli esordienti hanno l'opzione del club (2 stagioni a stipendio doppio) e, fino a 24 anni, la prelazione allo stipendio di mercato.
-      Gli altri diventano svincolati: potrai fare loro un'offerta, e preferiscono un poco il club di prima.</p></div>
+      <p>Tetto ingaggi <b>${tettoT(stato.tetto)}</b> · monte con le tue scelte <b>${num(stato.monte_rinnovi)}</b>${resta == null ? "" : ` · resta <b>${num(resta)}</b>`}</p>
+      <p class="tenue piccolo">Puoi rinnovare chiunque allo stipendio di mercato, per 1–4 stagioni secondo l'età, se entra nel tetto insieme agli altri rinnovi che scegli: un bottone spento non entra.
+      Gli esordienti hanno anche l'opzione del club (2 stagioni a stipendio doppio). Chi lasci andare diventa svincolato: potrai fargli un'offerta sul mercato, e preferisce un poco il club di prima.</p></div>
     ${sc.length ? sc.map((g) => `<div class="carta">${voceGiocatore(g, `${num(g.stip)}<small>stipendio</small>`)}
       <div class="bottoni">${[...g.scelte, { tipo: "libera" }].map((s) => `<button class="bottone piccolo ${g.decisione === s.tipo ? "" : "secondario"}"
         data-azione="rinnova" data-id="${esc(g.id)}" data-tipo="${s.tipo}" ${s.entra === false ? "disabled" : ""}>${nomi[s.tipo]}${s.stipendio ? ` · ${num(s.stipendio)} × ${s.anni}` : ""}</button>`).join("")}</div></div>`).join("")

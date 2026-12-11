@@ -167,6 +167,7 @@ class Regole:
     tattica: bool = True      # piano partita, priorità, morale e discorsi (LEG116-LEG120)
     doppi_ruoli: bool = True  # chi ha due schede è calciatore e allenatore nello stesso tempo (LEG121)
     anticipati: bool = True   # rinnovi anticipati dei club del computer (LEG127)
+    rinnovi_scadenza: bool = True   # alla scadenza il club può tenere chiunque allo stipendio di mercato
     allenamento: bool = True   # con il motore: il tecnico nella crescita e piani individuali (LEG87-LEG90)
     bonus_bisogno: float = 6.0
     # Copertura desiderata per posizione (una posizione secondaria copre a metà)
@@ -1385,10 +1386,10 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             for g in liberi:
                 mercato.libera(g)
             valore_tetto = mercato.tetto(squadre, regole.margine_tetto)
-            mercato.scadenze(squadre, liberi, valore_tetto, regole, contatori)
+            competenza = lambda s: s.direttore.competenza if s.direttore else 50.0
+            mercato.scadenze(squadre, liberi, valore_tetto, regole, contatori, rnd, competenza)
             if regole.anticipati:   # LEG127
-                mercato.rinnovi_anticipati(squadre, valore_tetto, rnd, contatori,
-                                           lambda s: s.direttore.competenza if s.direttore else 50.0)
+                mercato.rinnovi_anticipati(squadre, valore_tetto, rnd, contatori, competenza)
 
         # Draft annuale
         ordine = ordine_annuale(classifica, regole, rnd)
@@ -1436,8 +1437,8 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             mercato.completa_contratti(squadre)
             stagione["mercato"] = {**mercato.riepilogo(squadre, valore_tetto),
                                    **{k: contatori[k] - prima_mercato[k] for k in
-                                      ("scaduti", "opzioni", "prelazioni", "rinnovi", "cambi_forti", "firme_mercato",
-                                       "tagli", "anticipati")}}
+                                      ("scaduti", "opzioni", "prelazioni", "rinnovi_scadenza", "rinnovi",
+                                       "cambi_forti", "firme_mercato", "tagli", "anticipati")}}
         stagione["riserva"] = Counter(g.fascia for g in riserva)
         stagione["liberi"] = len(liberi)
         stagione["firme_libere_max"] = contatori.pop("firme_libere_max", 0)
@@ -1600,6 +1601,7 @@ def analizza(risultati, regole):
             riga["Contratti scaduti (media)"] = mm("scaduti")
             riga["Opzioni sugli esordienti (media)"] = mm("opzioni")
             riga["Prelazioni (media)"] = mm("prelazioni")
+            riga["Rinnovi alla scadenza (media)"] = mm("rinnovi_scadenza")
             riga["Svincolati rimasti al loro club (media)"] = mm("rinnovi")
             riga["Firme nel mercato degli svincolati (media)"] = mm("firme_mercato")
             riga["Giocatori da 75 in su che cambiano club (media)"] = mm("cambi_forti")
@@ -1974,6 +1976,8 @@ def main():
     parser.add_argument("--prima-calciatori", action="store_true",
                         help="regola LEG21: chi ha due schede entra come tecnico solo se il calciatore non c'è")
     parser.add_argument("--senza-anticipati", action="store_true", help="senza rinnovi anticipati del computer (LEG127)")
+    parser.add_argument("--senza-rinnovi-scadenza", action="store_true",
+                        help="alla scadenza restano solo gli esordienti (opzione e prelazione)")
     parser.add_argument("--senza-tattica", action="store_true",
                         help="senza piano partita, priorità, morale e discorsi (LEG116-LEG120)")
     parser.add_argument("--senza-cassa", action="store_true",
@@ -2031,7 +2035,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, tattica=not args.senza_tattica, doppi_ruoli=not args.prima_calciatori, anticipati=not args.senza_anticipati, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, tattica=not args.senza_tattica, doppi_ruoli=not args.prima_calciatori, anticipati=not args.senza_anticipati, rinnovi_scadenza=not args.senza_rinnovi_scadenza, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

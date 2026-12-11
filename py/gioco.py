@@ -1287,10 +1287,10 @@ class Lega:
         for g in self.liberi:
             mercato.libera(g)
         self.tetto = self._nuovo_tetto()
-        mercato.scadenze(self.ai(), self.liberi, self.tetto, self.regole, self.contatori)
+        competenza = lambda s: s.direttore.competenza if s.direttore else 50.0
+        mercato.scadenze(self.ai(), self.liberi, self.tetto, self.regole, self.contatori, self.rnd, competenza)
         prima = {g.id: (g.stipendio, g.anni) for s in self.ai() for g in s.rosa}
-        mercato.rinnovi_anticipati(self.ai(), self.tetto, self.rnd, self.contatori,
-                                   lambda s: s.direttore.competenza if s.direttore else 50.0)
+        mercato.rinnovi_anticipati(self.ai(), self.tetto, self.rnd, self.contatori, competenza)
         for s in self.ai():
             for g in s.rosa:
                 if g.id in prima and prima[g.id][1] == 1 and g.anni > 1:
@@ -1305,16 +1305,32 @@ class Lega:
         self.fase = "tecnico"
 
     # ------------------------------------------------------------ contratti (LEG24-LEG29)
+    @staticmethod
+    def _stipendio_rinnovo(g, tipo):
+        return g.stipendio * mercato.AUMENTO_OPZIONE if tipo == "opzione" else mercato.stipendio_di_mercato(g)
+
+    def _monte_rinnovi(self, escludi=None):
+        """Monte del club dell'utente senza i contratti in scadenza, più i rinnovi già scelti (tranne `escludi`)."""
+        monte = mercato.monte(self.u)
+        for id_ in self.in_scadenza:
+            g, tipo = self.per_id[id_], self.decisioni.get(id_, "libera")
+            monte -= g.stipendio
+            if tipo != "libera" and id_ != escludi:
+                monte += self._stipendio_rinnovo(g, tipo)
+        return monte
+
     def scelte_rinnovo(self, g):
-        """Che cosa può fare l'utente con un giocatore in scadenza: opzione, prelazione o lasciarlo andare."""
-        u, scelte = self.u, []
+        """Che cosa può fare l'utente con un giocatore in scadenza: opzione, prelazione, rinnovo o lasciarlo andare.
+        Il rinnovo entra se entra nel tetto insieme agli altri rinnovi già scelti."""
+        scelte, base = [], self._monte_rinnovi(escludi=g.id)
         if g.esordiente and g.opzione:
             scelte.append({"tipo": "opzione", "stipendio": round(g.stipendio * mercato.AUMENTO_OPZIONE, 2),
                            "anni": mercato.OPZIONE_ESORDIENTE})
-        if g.esordiente and g.eta <= mercato.ETA_PRELAZIONE:
+        prelazione = g.esordiente and g.eta <= mercato.ETA_PRELAZIONE
+        if prelazione or getattr(self.regole, "rinnovi_scadenza", True):
             nuovo = mercato.stipendio_di_mercato(g)
-            scelte.append({"tipo": "prelazione", "stipendio": round(nuovo, 2), "anni": mercato.durata(g),
-                           "entra": mercato.monte(u) - g.stipendio + nuovo <= self.tetto + 1e-9})
+            scelte.append({"tipo": "prelazione" if prelazione else "rinnovo", "stipendio": round(nuovo, 2),
+                           "anni": mercato.durata(g), "entra": base + nuovo <= self.tetto + 1e-9})
         return scelte
 
     def rinnova(self, id_, tipo):
@@ -1332,19 +1348,24 @@ class Lega:
         if self.fase != "rinnovi":
             raise ValueError("Fase sbagliata")
         u = self.u
+        monte = mercato.monte(u) - sum(self.per_id[i].stipendio for i in self.in_scadenza)
         for id_ in self.in_scadenza:
             g = self.per_id[id_]
             tipo = self.decisioni.get(id_, "libera")
             if tipo == "opzione":
                 g.anni, g.stipendio, g.opzione = mercato.OPZIONE_ESORDIENTE, g.stipendio * mercato.AUMENTO_OPZIONE, False
+                monte += g.stipendio
                 self.notizia(f"Opzione esercitata su {g.nome}.", "utente")
                 continue
-            if tipo == "prelazione":
+            if tipo in ("prelazione", "rinnovo"):
                 nuovo = mercato.stipendio_di_mercato(g)
-                if mercato.monte(u) - g.stipendio + nuovo <= self.tetto + 1e-9:
+                if monte + nuovo <= self.tetto + 1e-9:
                     mercato.firma(g, u, nuovo, mercato.durata(g))
-                    self.notizia(f"Prelazione: {g.nome} resta per {g.anni} stagioni.", "utente")
+                    monte += nuovo
+                    self.notizia(f"{'Prelazione' if tipo == 'prelazione' else 'Rinnovo'}: {g.nome} resta per "
+                                 f"{g.anni} {'stagione' if g.anni == 1 else 'stagioni'} a {_crediti(nuovo)} crediti.", "utente")
                     continue
+                self.notizia(f"{g.nome} non entra più nel tetto ingaggi.", "utente")
             u.rosa.remove(g)
             g.squadra, g.stipendio, g.anni, g.esordiente, g.opzione = None, 0.0, 0, False, False
             g.ex_squadra = u.numero
@@ -2495,6 +2516,7 @@ class Lega:
                 g = self.per_id[id_]
                 d["scadenze"].append({**self.breve(g), "scelte": self.scelte_rinnovo(g),
                                       "decisione": self.decisioni.get(id_, "libera")})
+            d["monte_rinnovi"] = round(self._monte_rinnovi(), 2)
         elif fase == "scambi":
             d["scambi"] = self._vista_scambi()
         elif fase == "svincolati":

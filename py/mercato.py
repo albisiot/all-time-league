@@ -8,7 +8,10 @@ Lega chiusa con le stesse risorse per tutti:
 - contratti da 1 a 5 stagioni: nel draft iniziale scadenze sfalsate da 1 a 4; dal draft annuale contratto da
   esordiente di 3 stagioni, stipendio basso secondo la posizione della scelta, opzione del club per altre 2;
 - alla scadenza l'esordiente fino a ETA_PRELAZIONE anni resta al club se il club lo vuole e lo stipendio di
-  mercato entra nel tetto (prelazione); tutti gli altri diventano svincolati;
+  mercato entra nel tetto (prelazione); con il rinnovo alla scadenza (Regole.rinnovi_scadenza) il club può tenere
+  allo stesso modo anche tutti gli altri, allo stipendio di mercato e per la durata secondo l'età, se entra nel
+  tetto: l'utente chi vuole, il computer solo i titolari e con probabilità pari alla competenza del direttore
+  (come i rinnovi anticipati); chi non resta diventa svincolato;
 - mercato degli svincolati: ogni svincolato sceglie tra i club che lo vogliono e hanno spazio nel tetto. Conta lo
   stipendio offerto (chi ha più spazio offre fino al 30% in più), il ruolo promesso (titolare, e quanto più forte
   dei titolari del suo ruolo), poi un poco il club di prima e la forza della squadra; senza tetto lo stipendio
@@ -115,13 +118,20 @@ def nei_piani(g, s, regole):
     return g in stessi[:regole.obiettivo[g.ruolo]]
 
 
-def scadenze(squadre, liberi, valore_tetto, regole, contatori):
-    """Fine dei contratti: opzione e prelazione sugli esordienti, gli altri diventano svincolati."""
+def scadenze(squadre, liberi, valore_tetto, regole, contatori, rnd=None, competenza=None):
+    """Fine dei contratti: opzione e prelazione sugli esordienti; con il rinnovo alla scadenza (e rnd) il club tiene
+    i titolari allo stipendio di mercato, se entra nel tetto, con probabilità pari alla competenza del direttore
+    (competenza(s) da 0 a 100, predefinito 50). Gli altri diventano svincolati."""
+    rinnovo = rnd is not None and getattr(regole, "rinnovi_scadenza", True)
     for s in squadre:
         for g in list(s.rosa):
             g.anni -= 1
+        p = (competenza(s) if competenza else 50.0) / 100
+        s.forza()
         in_scadenza = sorted((g for g in s.rosa if g.anni <= 0), key=lambda g: -valore_atteso(g))
+        pendenti = sum(g.stipendio for g in in_scadenza)   # stipendi di chi scade e non è ancora deciso
         for g in in_scadenza:
+            pendenti -= g.stipendio
             if g.esordiente and g.opzione and nei_piani(g, s, regole):
                 g.anni, g.stipendio, g.opzione = OPZIONE_ESORDIENTE, g.stipendio * AUMENTO_OPZIONE, False
                 g.durata = OPZIONE_ESORDIENTE
@@ -133,6 +143,12 @@ def scadenze(squadre, liberi, valore_tetto, regole, contatori):
                 if monte(s) - g.stipendio + nuovo <= valore_tetto:
                     firma(g, s, nuovo, durata(g))
                     contatori["prelazioni"] += 1
+                    continue
+            if rinnovo and g.id in s.titolari and rnd.random() < p:
+                nuovo = stipendio_di_mercato(g)
+                if monte(s) - pendenti - g.stipendio + nuovo <= valore_tetto + 1e-9:
+                    firma(g, s, nuovo, durata(g))
+                    contatori["rinnovi_scadenza"] += 1
                     continue
             s.rosa.remove(g)
             g.squadra, g.stipendio, g.anni, g.esordiente, g.opzione = None, 0.0, 0, False, False
