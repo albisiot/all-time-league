@@ -184,7 +184,8 @@ function vistaIniziale(salvataggio) {
       </div>
       <div class="riga-form"><label>Posizione nel draft iniziale</label><select id="n-posizione"><option value="">Sorteggio</option>${Array.from({ length: 30 }, (_, i) => `<option value="${i + 1}">${i + 1}ª scelta</option>`).join("")}</select></div>
       <div class="riga-form"><label>Tetto ingaggi</label><select id="n-tetto">${TETTI.map(([k, t]) => `<option value="${k}" ${k === "Normale" ? "selected" : ""}>${t}</option>`).join("")}</select>
-        <div class="tenue piccolo" style="margin-top:4px">Uguale per tutti i club, ricalcolato ogni estate sul monte ingaggi medio della lega. Senza tetto conta di più il ruolo promesso e la forza della squadra.</div></div>
+        <div class="tenue piccolo" style="margin-top:4px">Uguale per tutti i club, ricalcolato ogni estate sul monte ingaggi medio della lega. Senza tetto conta di più il ruolo promesso e la forza della squadra.
+          Con il tetto largo la cassa del club è 3 volte più grande (senza tetto 4 volte): basta per qualunque tecnico e il miglior staff.</div></div>
       <label class="riga-form"><input type="checkbox" id="n-esonero" checked> La proprietà può esonerarti</label>
       ${salvataggio ? `<p class="tenue piccolo">La nuova carriera sostituisce quella salvata.</p>` : ""}
       <div class="bottoni"><button class="bottone" data-azione="nuova">Crea la lega</button></div>
@@ -267,6 +268,7 @@ function cartaCassa() {
       <div class="cifra"><b>${num(c.disponibile, 1)}</b><span>da spendere</span></div>
       ${c.impegni ? `<div class="cifra"><b>${num(c.impegni, 1)}</b><span>stipendi da pagare</span></div>` : ""}</div>
     <p class="tenue piccolo">Ogni estate entrano ${num(c.entrata, 1)} crediti, uguali per tutti i club; la cassa arriva al massimo a ${num(c.massimo, 0)} e il resto si perde.
+      ${c.scala > 1 ? `Con ${stato.tipo_tetto === "Nessuno" ? "nessun tetto ingaggi" : "il tetto ingaggi largo"} la cassa è ${c.scala} volte più grande: basta per qualunque tecnico e il miglior staff, e i prezzi dei giocatori in crediti crescono allo stesso modo.` : ""}
       Paga gli stipendi di tecnico e staff, a inizio stagione, e i cartellini negli scambi. Non paga i giocatori, che restano nel tetto ingaggi.
       Chi esce prima della scadenza costa metà degli stipendi che restano.</p>
     ${c.contratti.length ? `<div class="lista">${c.contratti.map(([ruolo, nome, st, anni, chi, oggi]) => `<div class="voce"><div class="corpo"><div class="nome">${esc(nome)}</div>
@@ -597,8 +599,9 @@ function aggiornaVerso() {
 document.addEventListener("change", (ev) => { if (ev.target.id === "m-dim") aggiornaVerso(); });
 
 function partite(ultima) {
-  return ultima.map((m) => {
-    const mia = m.casa === stato.utente || m.ospite === stato.utente;
+  const tua = (m) => m.casa === stato.utente || m.ospite === stato.utente;
+  return ultima.slice().sort((a, b) => tua(b) - tua(a)).map((m) => {
+    const mia = tua(m);
     const lista = (lato) => m.marcatori.filter((x) => x[2] === lato).map(([n, g]) => `${esc(n)}${g > 1 ? " ×" + g : ""}`).join(", ") || "—";
     const marc = m.marcatori.length ? `${esc(m.nc)}: ${lista(true)} · ${esc(m.no)}: ${lista(false)}` : "";
     return `<div class="partita ${mia ? "mia" : ""} ${m.chiave ? "toccabile" : ""}" ${m.chiave ? `data-partita="${esc(m.chiave)}"` : ""}><span class="casa">${esc(m.nc)}</span><span class="ris">${m.gol[0]}–${m.gol[1]}</span><span>${esc(m.no)}</span>
@@ -679,7 +682,7 @@ function ufficioStagione() {
       <p class="tenue piccolo">Mandato: ${esc(stato.mandato)}</p>
       <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">Gioca la giornata</button>
         <button class="bottone secondario" data-azione="gioca-tutto">${stato.giornata < stato.giornate / 2 ? "Fino a metà stagione" : "Fino alla fine"}</button></div></div>
-    ${cartaTattica()}<div id="ultima-giornata"></div>${cartaAllenamento()}${cartaRapporto()}`;
+    <div id="ultima-giornata"></div>${cartaTattica()}${cartaAllenamento()}${cartaRapporto()}`;
 }
 
 async function ultimaGiornata() {
@@ -1371,8 +1374,8 @@ async function eseguiAzione(nome, el) {
       modulo: $("#m-modulo").value || null, dimensione: $("#m-dim").value || null,
       verso: Number($("#m-verso")?.value || 1), giovani: $("#m-giovani").checked,
     }, "Il tecnico valuta le richieste…");
-    case "gioca-giornata": return azione("gioca", { fino: "giornata" }, "Si gioca…");
-    case "gioca-tutto": return azione("gioca", { fino: "tutto" }, "Si gioca…");
+    case "gioca-giornata": return azione("gioca", { fino: "giornata" }, "Si gioca…").then(() => window.scrollTo(0, 0));
+    case "gioca-tutto": return azione("gioca", { fino: "tutto" }, "Si gioca…").then(() => window.scrollTo(0, 0));
     case "continua-meta": return azione("continua_meta");
     case "continua": return azione("continua", {}, "Comincia l'estate…");
     case "nuovo-club": return azione("nuovo_club", { club: Number(el.dataset.n) });

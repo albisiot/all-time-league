@@ -218,7 +218,7 @@ def fine_stagione(squadre, classifica, mercato, caso, utente=None, ruoli=None):
                         eventi[i] = ("ritiro", s.numero, ruolo, e[3], migliore)
             elif (cassa_.utilita_staff(s, migliore, stimato(s, migliore, caso))
                   > cassa_.utilita_staff(s, vecchio, stimato(s, vecchio, caso)) + CAMBIO
-                  + cassa_.PREZZO_STAFF * cassa_.costo_uscita(s, vecchio)) and cassa_.puo_uscire(s, vecchio):
+                  + cassa_.PREZZO_STAFF * cassa_.costo_uscita(s, vecchio) / cassa_.SCALA) and cassa_.puo_uscire(s, vecchio):
                 prendi(s, migliore)
                 eventi.append(("cambio", s.numero, ruolo, vecchio, migliore))
     return eventi

@@ -1207,6 +1207,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     global DOPPI_RUOLI
     DOPPI_RUOLI = regole.doppi_ruoli
     cassa_.RIFERIMENTO["tecnici"] = statistics.fmean(t["indice"] for t in catalogo_tecnici)
+    cassa_.imposta_scala(regole.margine_tetto)   # cassa più grande con il tetto Largo o senza tetto
     cassa_.inizia(squadre)
     # LEG05: i tecnici si scelgono prima del draft, in ordine inverso al primo giro dei giocatori
     tecnici = tecnici_iniziali(catalogo_tecnici, riserva, regole, rnd)

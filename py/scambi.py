@@ -101,11 +101,12 @@ def arrotonda_su(x, passo=PASSO_CREDITI):
 
 def valore_credito(s):
     """LEG112: punti di undici previsto per credito secondo il club s: 1,5 volte VALORE_CREDITO con la cassa vuota,
-    VALORE_CREDITO a metà del massimo, metà con la cassa piena. Senza cassa: zero."""
+    VALORE_CREDITO a metà del massimo, metà con la cassa piena. Senza cassa: zero. Con la cassa più grande per il
+    tetto ingaggi (cassa_.SCALA) ogni credito vale altrettanto meno: i cartellini restano in proporzione alla cassa."""
     if not cassa_.ATTIVA:
         return 0.0
     libera = cassa_.disponibile(s) if s is not None else cassa_.MASSIMO / 2
-    return VALORE_CREDITO * (1.5 - min(1.0, libera / cassa_.MASSIMO))
+    return VALORE_CREDITO * (1.5 - min(1.0, libera / cassa_.MASSIMO)) / cassa_.SCALA
 
 
 def tetto_corrente(squadre, margine=None):

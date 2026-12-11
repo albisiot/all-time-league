@@ -191,6 +191,7 @@ class Lega:
         self.iniziali_osservati = False
         self.incarichi = cn.INCARICHI                      # osservatori dell'utente (LEG41)
         cassa_.ATTIVA = True
+        self.scala_cassa = cassa_.imposta_scala(self.regole.margine_tetto)   # più grande con il tetto Largo o senza
         cassa_.inizia(self.squadre)   # LEG110: un'entrata a ogni club
         self.tecnici = sd.tecnici_iniziali(CATALOGO_TECNICI, self.riserva, self.regole, rnd)
         self.caso_staff = _caso(self.seme, "staff")              # staff medico (LEG84-LEG86), generatore a parte
@@ -281,6 +282,19 @@ class Lega:
             if self.per_motore:
                 self.per_motore[self.utente].update(intensita="normale", intensita_auto=False)
         self.__dict__.setdefault("rapporto", None)
+        scala = cassa_.imposta_scala(self.regole.margine_tetto)   # la cassa segue il tetto ingaggi della lega
+        prima = self.__dict__.get("scala_cassa", 1.0)
+        if scala > prima and hasattr(self.u, "cassa"):
+            # partite salvate quando la cassa non dipendeva dal tetto: ogni club riceve subito la differenza
+            # di un'entrata (entro il nuovo massimo), così si può già prendere chiunque
+            extra = cassa_.ENTRATA_BASE * (scala - prima)
+            for s in self.squadre:
+                cassa_.muovi(s, min(extra, max(0.0, cassa_.MASSIMO - cassa_.cassa(s))), "Cassa adeguata al tetto ingaggi")
+            tetto = "Senza tetto ingaggi" if self.tipo_tetto == "Nessuno" else f"Con il tetto ingaggi {self.tipo_tetto.lower()}"
+            self.notizia(f"{tetto} la cassa dei club è più grande: entrano "
+                         f"{_crediti(cassa_.ENTRATA)} crediti a stagione, fino a {_crediti(cassa_.MASSIMO)}. Ogni club "
+                         f"riceve subito {_crediti(extra)} crediti in più.", "utente")
+        self.scala_cassa = scala
         if not hasattr(self.u, "cassa"):   # salvataggi di prima della LEG110: un'entrata e contratti di 2 stagioni
             c = self.campionato
             cassa_.adegua(self.squadre, pagata=c is not None and not c.finito)
@@ -541,7 +555,7 @@ class Lega:
         u = self.u
         return {"cassa": round(cassa_.cassa(u), 2), "disponibile": round(cassa_.disponibile(u), 2),
                 "impegni": round(cassa_.impegni(u), 2), "pagata": getattr(u, "pagata", False),
-                "entrata": cassa_.ENTRATA, "massimo": cassa_.MASSIMO,
+                "entrata": cassa_.ENTRATA, "massimo": cassa_.MASSIMO, "scala": cassa_.SCALA,
                 "movimenti": [[v, i] for v, i in getattr(u, "movimenti", [])],
                 "contratti": [[("Tecnico" if x is u.tecnico else staff.NOMI_RUOLI[x.ruolo]), x.nome,
                                round(getattr(x, "stipendio", 0.0), 2), getattr(x, "anni", 0),
