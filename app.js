@@ -21,7 +21,7 @@ worker.onmessage = (ev) => {
   const m = ev.data;
   if (m.tipo === "avvio") return attesa(m.testo);
   if (m.tipo === "errore_avvio") return attesa("Errore all'avvio: " + m.errore + ". Serve la connessione la prima volta.");
-  if (m.tipo === "pronto") return avvioPronto(m.salvataggio);
+  if (m.tipo === "pronto") return avvioPronto(m.salvataggi);
   if (m.tipo === "avanzamento") return barra(m.n / m.tot, `Giornata ${m.n} di ${m.tot}`);
   const p = attese.get(m.id);
   if (!p) return;
@@ -119,9 +119,10 @@ function testata() {
   $("#nome-club").textContent = stato.club.nome;
   let sotto = `Stagione ${stato.stagione} · ${NOMI_FASI[stato.fase] || stato.fase}`;
   if (stato.giornata && ["stagione", "meta_stagione"].includes(stato.fase)) sotto += ` · G${stato.giornata}/${stato.giornate}`;
-  $("#sottotitolo").textContent = sotto;
-  const ob = stato.obiettivo && stato.obiettivo[1] <= stato.squadre ? `obiettivo ${stato.obiettivo[0]}°–${stato.obiettivo[1]}°` : "";
-  $("#fiducia").innerHTML = `<span>fiducia${ob ? "<br>" + ob : ""}</span><div class="anello" style="--f:${Number(stato.fiducia) || 0}"><b>${stato.fiducia}</b></div>`;
+  // l'obiettivo va sotto la stagione: così il nome del club ha tutta la riga (prima stava accanto alla fiducia)
+  const ob = stato.obiettivo && stato.obiettivo[1] <= stato.squadre ? `Obiettivo ${stato.obiettivo[0]}°–${stato.obiettivo[1]}°` : "";
+  $("#sottotitolo").innerHTML = esc(sotto) + (ob ? `<span class="obiettivo-testata">${ob}</span>` : "");
+  $("#fiducia").innerHTML = `<div class="anello" style="--f:${Number(stato.fiducia) || 0}"><b>${stato.fiducia}</b></div><span>fiducia</span>`;
   document.querySelectorAll("#schede button").forEach((b) => b.classList.toggle("attiva", b.dataset.tab === scheda));
 }
 
@@ -161,8 +162,9 @@ document.addEventListener("click", (ev) => {
 });
 
 // ------------------------------------------------------------ schermata iniziale
-// ------------------------------------------------------------ salvataggio al sicuro
-let salvataggioIniziale = null;   // la carriera salvata mostrata nel menu iniziale
+// ------------------------------------------------------------ carriere salvate (fino a 3) e salvataggio al sicuro
+let salvataggi = [];      // [{slot, info | null}]: le carriere del menu iniziale
+let slotAttivo = 1;       // la carriera aperta, dove si salva
 let conservazioneChiesta = false;
 
 // Chiede al browser di non cancellare i dati della carriera quando manca spazio (una volta per avvio)
@@ -180,36 +182,76 @@ function iosDaSafari() {
   return ios && !navigator.standalone && !matchMedia("(display-mode: standalone)").matches;
 }
 
-function testoCopia() {
-  let c = null;
-  try { c = JSON.parse(localStorage.getItem("atl-ultima-copia")); } catch (e) { /* nessuna */ }
+const infoSlot = (slot) => (salvataggi.find((x) => x.slot === slot) || {}).info || null;
+
+// Data dell'ultima copia esportata di ogni carriera (la prima versione la teneva in una sola chiave, per la carriera 1)
+function leggiCopia(slot) {
+  try {
+    return JSON.parse(localStorage.getItem(`atl-ultima-copia-${slot}`) || (slot === 1 ? localStorage.getItem("atl-ultima-copia") : null));
+  } catch (e) { return null; }
+}
+function dimenticaCopia(slot) {
+  try {
+    localStorage.removeItem(`atl-ultima-copia-${slot}`);
+    if (slot === 1) localStorage.removeItem("atl-ultima-copia");
+  } catch (e) { /* niente localStorage */ }
+}
+function testoCopia(slot = slotAttivo) {
+  const c = leggiCopia(slot);
   return c ? `Ultima copia esportata il ${new Date(c.quando).toLocaleDateString("it-IT")} (${esc(c.club)}, stagione ${c.stagione}).` : "Non hai ancora esportato nessuna copia.";
 }
 
 function cartaCopia() {
   return `<div class="carta"><h3 style="margin-top:0">Copia di sicurezza</h3>
-    <p class="tenue piccolo">La carriera si salva da sola sul dispositivo. Una copia esportata la protegge se i dati del telefono si cancellano o se cambi telefono: con «Importa» riparti da lì. <span class="ultima-copia">${testoCopia()}</span></p>
-    <div class="bottoni"><button class="bottone secondario" data-azione="esporta">Esporta una copia</button></div></div>`;
+    <p class="tenue piccolo">La carriera si salva da sola sul dispositivo. Una copia esportata la protegge se i dati del telefono si cancellano o se cambi telefono: con «Importa qui» su una carriera libera riparti da lì. <span class="ultima-copia" data-slot="${slotAttivo}">${testoCopia(slotAttivo)}</span></p>
+    <div class="bottoni"><button class="bottone secondario" data-azione="esporta" data-slot="${slotAttivo}">Esporta una copia</button></div></div>`;
 }
 
 const AVVISO_IOS = `<div class="carta" style="border-color:#b45309"><h3 style="margin-top:0">Aggiungi l'app alla schermata Home</h3>
-  <p class="piccolo">Stai usando l'app da Safari: se non la apri per 7 giorni, l'iPhone può cancellare la carriera salvata.
+  <p class="piccolo">Stai usando l'app da Safari: se non la apri per 7 giorni, l'iPhone può cancellare le carriere salvate.
   Tocca <b>Condividi</b> e poi <b>Aggiungi alla schermata Home</b>, e da lì in poi aprila dall'icona: i dati restano.
-  La carriera salvata in Safari non passa da sola all'icona: esportala qui e importala nell'app aperta dall'icona.</p></div>`;
+  Le carriere salvate in Safari non passano da sole all'icona: esportale qui e importale nell'app aperta dall'icona.</p></div>`;
 
-function vistaIniziale(salvataggio) {
+const dataOra = (t) => new Date(t).toLocaleString("it-IT", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// Le tre carriere: quelle salvate con Continua, Esporta ed Elimina; quelle libere con Importa qui
+function cartaCarriere() {
+  const recente = Math.max(0, ...salvataggi.filter((s) => s.info).map((s) => s.info.quando || 0));
+  const voci = salvataggi.map(({ slot, info }) => (info
+    ? `<div class="voce carriera-salvata ${info.quando === recente ? "mia" : ""}">${stemma(info.colori || ["#1d4ed8", "#f8fafc"], info.club)}
+      <div class="corpo"><div class="nome">${esc(info.club)}</div>
+        <div class="dett">Carriera ${slot} · stagione ${info.stagione} · ${esc(NOMI_FASI[info.fase] || info.fase)}</div>
+        <div class="dett">Salvata il ${dataOra(info.quando)}${info.quando === recente ? " · l'ultima giocata" : ""}</div>
+        <div class="dett ultima-copia" data-slot="${slot}">${testoCopia(slot)}</div>
+        <div class="bottoni"><button class="bottone piccolo" data-azione="carica" data-slot="${slot}">Continua</button>
+          <button class="bottone secondario piccolo" data-azione="esporta" data-slot="${slot}">Esporta</button>
+          <button class="bottone secondario piccolo" data-azione="elimina-carriera" data-slot="${slot}">Elimina</button></div></div></div>`
+    : `<div class="voce carriera-salvata"><div class="corpo"><div class="nome tenue">Carriera ${slot} · libera</div>
+        <div class="bottoni"><button class="bottone secondario piccolo" data-azione="importa" data-slot="${slot}">Importa qui</button></div></div></div>`)).join("");
+  return `<div class="carta"><h2>Le tue carriere</h2>
+    <p class="tenue piccolo">Puoi tenere fino a ${salvataggi.length || 3} carriere, ognuna salvata da sola sul dispositivo.
+      Con «Esporta» ne fai una copia in un file, che puoi importare in una carriera libera, anche su un altro dispositivo.</p>
+    <div class="lista">${voci}</div><input type="file" id="file-importa" accept=".atl,application/octet-stream" hidden></div>`;
+}
+
+// Dove va la nuova carriera: la prima libera, altrimenti quella giocata meno di recente
+function slotPredefinito() {
+  const libero = salvataggi.find((s) => !s.info);
+  if (libero) return libero.slot;
+  return salvataggi.length ? salvataggi.slice().sort((a, b) => (a.info.quando || 0) - (b.info.quando || 0))[0].slot : 1;
+}
+
+function vistaIniziale(lista) {
   stato = null;
-  salvataggioIniziale = salvataggio;
+  salvataggi = Array.isArray(lista) ? lista : [];
   testata();
-  const quando = salvataggio ? new Date(salvataggio.quando).toLocaleString("it-IT") : "";
+  const ciSono = salvataggi.some((s) => s.info);
+  const predefinito = slotPredefinito();
   $("#vista").innerHTML = `
     <div class="copertina"><img src="icons/icon-192.png" alt=""><h1>All-Time League</h1>
       <p class="tenue">I calciatori di tutte le epoche in una sola lega. Tu sei il direttore sportivo.</p></div>
-    ${salvataggio ? `<div class="carta evidenza"><h2>Continua la carriera</h2>
-      <p>${esc(salvataggio.club)} · stagione ${salvataggio.stagione} · ${esc(NOMI_FASI[salvataggio.fase] || salvataggio.fase)}</p>
-      <p class="tenue piccolo">Salvata il ${esc(quando)}</p>
-      <div class="bottoni"><button class="bottone" data-azione="carica">Continua</button></div></div>` : ""}
     ${iosDaSafari() ? AVVISO_IOS : ""}
+    ${ciSono ? cartaCarriere() : ""}
     <div class="carta"><h2>Nuova carriera</h2>
       <div class="riga-form"><label>Nome del tuo club</label><input id="n-nome" maxlength="40" placeholder="Lascia vuoto per un nome a caso"></div>
       <div class="due">
@@ -225,63 +267,84 @@ function vistaIniziale(salvataggio) {
         <div class="tenue piccolo" style="margin-top:4px">Uguale per tutti i club, ricalcolato ogni estate sul monte ingaggi medio della lega. Senza tetto conta di più il ruolo promesso e la forza della squadra.
           Con il tetto largo la cassa del club è 3 volte più grande (senza tetto 4 volte): basta per qualunque tecnico e il miglior staff.</div></div>
       <label class="riga-form"><input type="checkbox" id="n-esonero" checked> La proprietà può esonerarti</label>
-      ${salvataggio ? `<p class="tenue piccolo">La nuova carriera sostituisce quella salvata.</p>` : ""}
+      ${salvataggi.length ? `<div class="riga-form"><label>Dove salvarla</label><select id="n-slot">${salvataggi.map(({ slot, info }) => `<option value="${slot}" ${slot === predefinito ? "selected" : ""}>Carriera ${slot} · ${info ? `${esc(info.club)}, stagione ${info.stagione} (la sostituisce)` : "libera"}</option>`).join("")}</select></div>` : ""}
       <div class="bottoni"><button class="bottone" data-azione="nuova">Crea la lega</button></div>
     </div>
-    <div class="carta"><h3 style="margin-top:0">Salvataggio</h3>
-      <p class="tenue piccolo">La carriera si salva da sola sul dispositivo. Puoi esportarla in un file, come copia di sicurezza o per importarla su un altro.
-        ${salvataggio ? `<span class="ultima-copia">${testoCopia()}</span>` : ""}</p>
-      <div class="bottoni">
-        <button class="bottone secondario" data-azione="esporta" ${salvataggio ? "" : "disabled"}>Esporta</button>
-        <button class="bottone secondario" data-azione="importa">Importa</button>
-      </div><input type="file" id="file-importa" accept=".atl,application/octet-stream" hidden></div>`;
+    ${ciSono ? "" : cartaCarriere()}`;
 }
 
 async function nuovaCarriera() {
   if (stato === null && $("#n-nome") === null) return;
+  const slot = $("#n-slot") ? Number($("#n-slot").value) : 1;
   const args = {
     nome: $("#n-nome").value, colori: [$("#n-c1").value, $("#n-c2").value], squadre: Number($("#n-squadre").value),
     livello: $("#n-livello").value, posizione: $("#n-posizione").value ? Number($("#n-posizione").value) : null,
-    esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value,
+    esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value, slot,
   };
   if (args.posizione && args.posizione > args.squadre) return avviso(`Con ${args.squadre} squadre la posizione va da 1 a ${args.squadre}`);
-  if (!confermaSostituzione("Creare una nuova carriera?")) return;
+  if (!confermaSostituzione("Creare una nuova carriera?", slot)) return;
   scheda = "ufficio";
-  await azione("nuova", args, "Creo la lega: estraggo calciatori, tecnici e direttori…");
+  const prima = slotAttivo;
+  slotAttivo = slot;
+  if (await azione("nuova", args, "Creo la lega: estraggo calciatori, tecnici e direttori…")) dimenticaCopia(slot);
+  else slotAttivo = prima;
 }
 
-// La carriera è una sola: chi ne crea o importa un'altra perde quella salvata, quindi si chiede prima
-function confermaSostituzione(domanda) {
-  const s = salvataggioIniziale;
+// Una carriera nuova o importata prende il posto di quella salvata in quello slot: si chiede prima
+function confermaSostituzione(domanda, slot) {
+  const s = infoSlot(slot);
   if (!s) return true;
-  return confirm(`${domanda}\n\nLa carriera salvata (${s.club}, stagione ${s.stagione}) verrà sostituita e non si potrà più recuperare. `
-    + "Se vuoi tenerla, annulla e tocca prima «Esporta».");
+  return confirm(`${domanda}\n\nLa carriera ${slot} (${s.club}, stagione ${s.stagione}) verrà sostituita e non si potrà più recuperare. `
+    + "Se vuoi tenerla, annulla e tocca prima «Esporta», oppure scegli una carriera libera.");
 }
 
-async function esporta() {
+async function caricaCarriera(slot) {
+  scheda = "ufficio";
+  const prima = slotAttivo;
+  slotAttivo = slot;
+  if (!(await azione("carica", { slot }, "Carico la carriera…"))) slotAttivo = prima;
+}
+
+async function eliminaCarriera(slot) {
+  const s = infoSlot(slot);
+  if (!s || !confirm(`Eliminare la carriera ${slot} (${s.club}, stagione ${s.stagione})?\n\nNon si potrà più recuperare. Se vuoi tenerla, annulla e tocca prima «Esporta».`)) return;
   try {
-    const dati = await chiama("esporta");
-    const chi = stato ? { club: stato.club.nome, stagione: stato.stagione } : salvataggioIniziale;
+    const lista = await chiama("cancella", { slot }, "Elimino la carriera…");
+    dimenticaCopia(slot);
+    vistaIniziale(lista);
+  } catch (e) { avviso(e.message); }
+}
+
+const perNomeFile = (t) => String(t || "carriera").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase();
+
+async function esporta(slot = slotAttivo) {
+  try {
+    const dati = await chiama("esporta", { slot });
+    const chi = stato && slot === slotAttivo ? { club: stato.club.nome, stagione: stato.stagione } : infoSlot(slot);
     const url = URL.createObjectURL(new Blob([dati], { type: "application/octet-stream" }));
-    const a = Object.assign(document.createElement("a"), { href: url, download: `all-time-league-${new Date().toISOString().slice(0, 10)}.atl` });
+    const a = Object.assign(document.createElement("a"), { href: url, download: `all-time-league-${perNomeFile(chi && chi.club)}-${new Date().toISOString().slice(0, 10)}.atl` });
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
     try {
-      localStorage.setItem("atl-ultima-copia", JSON.stringify({ quando: Date.now(), club: chi ? chi.club : "", stagione: chi ? chi.stagione : "" }));
-      document.querySelectorAll(".ultima-copia").forEach((el) => (el.innerHTML = testoCopia()));
+      localStorage.setItem(`atl-ultima-copia-${slot}`, JSON.stringify({ quando: Date.now(), club: chi ? chi.club : "", stagione: chi ? chi.stagione : "" }));
+      if (slot === 1) localStorage.removeItem("atl-ultima-copia");
+      document.querySelectorAll(`.ultima-copia[data-slot="${slot}"]`).forEach((el) => (el.innerHTML = testoCopia(slot)));
     } catch (e) { /* senza localStorage non si ricorda la data */ }
   } catch (e) { avviso(e.message); }
 }
 
-function importa() {
+function importa(slot) {
   const input = $("#file-importa");
   input.onchange = async () => {
     const file = input.files[0];
     input.value = "";
-    if (!file || !confermaSostituzione(`Importare la carriera dal file «${file.name}»?`)) return;
+    if (!file || !confermaSostituzione(`Importare la carriera dal file «${file.name}»?`, slot)) return;
     const dati = new Uint8Array(await file.arrayBuffer());
     scheda = "ufficio";
-    await azione("importa", { dati }, "Importo la carriera…");
+    const prima = slotAttivo;
+    slotAttivo = slot;
+    if (await azione("importa", { dati, slot }, "Importo la carriera…")) dimenticaCopia(slot);
+    else slotAttivo = prima;
   };
   input.click();
 }
@@ -1013,7 +1076,7 @@ async function vistaRosa(v) {
 }
 
 // La lega è divisa in sezioni (una alla volta) invece di una pagina lunga otto schermate.
-const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["calendario", "Calendario"], ["draft", "Draft"], ["club", "Club"]];
+const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["sempre", "Di sempre"], ["calendario", "Calendario"], ["draft", "Draft"], ["club", "Club"]];
 let sezioneLega = "classifica";
 async function vistaLega(v) {
   v.innerHTML = `<div class="vuoto">Carico…</div>`;
@@ -1048,10 +1111,113 @@ async function vistaLega(v) {
     },
     club: () => `<div class="lista">${stato.club_tutti.map((k) => `<button class="voce ${k.n === stato.utente ? "mia" : ""}" data-club="${k.n}">${stemma(k.colori, k.nome)}<div class="corpo"><div class="nome">${esc(k.nome)}</div></div></button>`).join("")}</div>`,
   };
-  const corpo = sezioneLega === "draft" ? await legaDraft() : sezioni[sezioneLega]();
+  const corpo = sezioneLega === "draft" ? await legaDraft() : sezioneLega === "sempre" ? legaSempre(await chiama("sempre")) : sezioni[sezioneLega]();
   v.innerHTML = `<div class="filtri">${SEZIONI_LEGA.map(([k, t]) => `<button class="chip ${sezioneLega === k ? "attiva" : ""}" data-azione="sezione-lega" data-sezione="${k}">${t}</button>`).join("")}</div>
     ${corpo}`;
   if (sezioneLega === "draft") caricaTabellone().catch((e) => avviso(e.message));
+}
+
+// ------------------------------------------------------------ statistiche di sempre (Lega → Di sempre)
+const SEZIONI_SEMPRE = [["albo", "Albo d'oro"], ["tabella", "Classifica"], ["giocatori", "Giocatori"], ["record", "Record"], ["tu", "La tua carriera"]];
+const CATEGORIE_SEMPRE = [["gol", "Gol"], ["presenze", "Presenze"], ["assist", "Assist"], ["voto", "Voto medio"], ["coppa", "Gol in coppa"]];
+let sezioneSempre = "albo";
+let sempreGiocatori = { cat: "gol", chi: "tutti" };
+
+const chipSempre = (azione, valore, testo, attiva) => `<button class="chip ${attiva ? "attiva" : ""}" data-azione="${azione}" data-valore="${valore}">${testo}</button>`;
+const tuoi = (n) => n === stato.utente;
+
+function sempreAlbo(s) {
+  const titoli = s.titoli.filter((t) => t.campionati || t.coppe || t.secondi || t.terzi);
+  return `<h3 style="margin-top:0">Titoli</h3><div class="carta">
+      <table><tr><th class="club">Club</th><th title="Campionati vinti">Camp.</th><th>Coppe</th><th>2°</th><th>3°</th></tr>
+        ${titoli.map((t) => `<tr class="${tuoi(t.n) ? "mia" : ""}" data-club="${t.n}"><td class="club">${pallino(t.colori)}${esc(t.nome)}</td>
+          <td><b>${t.campionati}</b></td><td>${t.coppe}</td><td>${t.secondi}</td><td>${t.terzi}</td></tr>`).join("")}</table>
+      <p class="tenue piccolo">Campionati vinti, coppe e piazzamenti sul podio in ${s.stagioni} ${s.stagioni === 1 ? "stagione" : "stagioni"}. Tocca un club per la rosa.</p></div>
+    <h3>Stagione per stagione</h3><div class="carta">${aPezzi(s.albo.map((a) => {
+      const capo = a.capocannoniere;
+      return `<div class="notizia"><small>S${a.stagione}</small><b class="${a.campione_n === stato.utente ? "t-verde" : ""}">${esc(a.campione)}</b> campione${a.punti != null ? ` con ${a.punti} punti` : ""}${a.secondo ? ` (2° ${esc(a.secondo)})` : ""}.
+        ${a.coppa ? `Coppa a <b>${esc(a.coppa)}</b>${a.finalista ? ` in finale con ${esc(a.finalista)}` : ""}.` : ""}
+        ${capo ? `Capocannoniere <a data-giocatore="${esc(capo.id)}">${esc(capo.nome)}</a> (${esc(capo.club)}), ${capo.gol} gol.` : ""}
+        <span class="tenue piccolo">${esc(a.tu.club)}: ${a.tu.posizione}° (obiettivo ${a.tu.obiettivo[0]}°–${a.tu.obiettivo[1]}°).</span></div>`;
+    }), 15, "Stagioni precedenti")}</div>`;
+}
+
+function sempreTabella(s) {
+  return `<div class="carta">${tabellaClassifica(s.tabella)}
+    <p class="tenue piccolo">La somma di tutte le stagioni concluse (${s.stagioni}): partite, vittorie, pareggi, sconfitte, gol e punti.
+      La stagione in corso entra quando finisce. Tocca un club per la rosa.</p></div>
+    <h3>Il miglior piazzamento di ogni club</h3><div class="carta">${aPezzi(s.tabella.slice().sort((a, b) => a.migliore - b.migliore || b.pt - a.pt)
+      .map((t) => `<div class="notizia ${tuoi(t.n) ? "utente" : ""}"><small>${t.migliore}°</small>${esc(t.nome)} <span class="tenue piccolo">· ${t.stagioni} ${t.stagioni === 1 ? "stagione" : "stagioni"}</span></div>`), 10, "Tutti i club")}</div>`;
+}
+
+function sempreGiocatoriVista(s) {
+  const { cat, chi } = sempreGiocatori;
+  const lista = (s.giocatori[chi] || {})[cat] || [];
+  const colonne = {
+    gol: [["Gol", (g) => g.gol], ["Pres", (g) => g.pres]], presenze: [["Pres", (g) => g.pres], ["Gol", (g) => g.gol]],
+    assist: [["Ass", (g) => g.ass], ["Pres", (g) => g.pres]], voto: [["Voto", (g) => num(g.voto)], ["Pres", (g) => g.pres]],
+    coppa: [["Coppa", (g) => g.coppa], ["Camp", (g) => g.gol]],
+  }[cat];
+  const note = {
+    voto: `Media dei voti partita per partita, con almeno ${s.min_presenze_voto} presenze.`,
+    coppa: "Gol in coppa contati dalle stagioni giocate con questa versione dell'app; «Camp» sono i gol in campionato.",
+  }[cat] || "";
+  return `<div class="filtri">${CATEGORIE_SEMPRE.map(([k, t]) => chipSempre("sempre-categoria", k, t, cat === k)).join("")}</div>
+    <div class="filtri">${chipSempre("sempre-chi", "tutti", "Tutta la lega", chi === "tutti")}${chipSempre("sempre-chi", "mio", "Solo con il tuo club", chi === "mio")}</div>
+    <div class="carta">${lista.length ? tabellaAPezzi(
+      `<tr><th>#</th><th class="club">Giocatore</th>${colonne.map(([t]) => `<th>${t}</th>`).join("")}</tr>`,
+      lista.map((g, i) => `<tr data-giocatore="${esc(g.id)}"><td>${i + 1}</td><td class="club">${esc(g.nome)}${g.ritirato ? ' <span class="tenue piccolo">ritirato</span>' : ""}<br><span class="tenue piccolo">${posB(g.pos)} ${chi === "mio" ? "" : `${esc(g.club)} · `}${g.stagioni} ${g.stagioni === 1 ? "stagione" : "stagioni"}</span></td>
+        <td><b>${colonne[0][1](g)}</b></td><td>${colonne[1][1](g)}</td></tr>`),
+      0, 20, "Mostra altri") : '<div class="vuoto">Ancora nessuno</div>'}
+      <p class="tenue piccolo">${chi === "mio" ? "Contano solo le stagioni giocate con il tuo club." : "Il club è quello in cui ha giocato di più."}
+        Campionato di tutte le stagioni, comprese le partite della stagione in corso. ${note}</p></div>`;
+}
+
+function sempreRecord(s) {
+  const r = s.record;
+  const giocatore = (x) => `<tr data-giocatore="${esc(x.id)}"><td class="club">${esc(x.nome)}<br><span class="tenue piccolo">${esc(x.club)} · stagione ${x.stagione}</span></td><td><b>${x.v}</b></td></tr>`;
+  const club = (x) => `<tr class="${tuoi(x.n) ? "mia" : ""}" data-club="${x.n}"><td class="club">${esc(x.nome)}<br><span class="tenue piccolo">stagione ${x.stagione} · ${x.posizione}° posto</span></td><td><b>${x.v}</b></td></tr>`;
+  const partita = (x) => `<tr class="${tuoi(x.casa) || tuoi(x.ospite) ? "mia" : ""}"><td class="club">${esc(x.nc)} – ${esc(x.no)}<br><span class="tenue piccolo">stagione ${x.s} · ${esc(x.comp.toLowerCase())}, ${esc(x.quando)}${x.dts ? " · d.t.s." : ""}${x.rigori ? ` · ${x.rigori[0]}–${x.rigori[1]} ai rigori` : ""}</span></td><td><b>${x.gol[0]}–${x.gol[1]}</b></td></tr>`;
+  const blocco = (titolo, righe, fn) => (righe.length ? `<h3>${titolo}</h3><div class="carta"><table>${righe.map(fn).join("")}</table></div>` : "");
+  const tutto = blocco("Più gol in una stagione", r.gol_stagione, giocatore) + blocco("Più assist in una stagione", r.assist_stagione, giocatore)
+    + blocco("Più punti in una stagione", r.punti_max, club) + blocco("Meno punti in una stagione", r.punti_min, club)
+    + blocco("Più gol fatti in una stagione", r.attacco, club) + blocco("Meno gol subiti in una stagione", r.difesa, club)
+    + blocco("Più vittorie in una stagione", r.vittorie, club)
+    + blocco("Vittorie più larghe", r.scarto, partita) + blocco("Più gol in una partita", r.gol_partita, partita);
+  return (tutto || '<div class="vuoto">I record arrivano con la prima stagione conclusa</div>')
+    + `<p class="tenue piccolo">Record delle stagioni concluse, in campionato. Le partite da record (campionato e coppa) contano dalle stagioni giocate con questa versione dell'app. A parità resta chi l'ha fatto per primo.</p>`;
+}
+
+function sempreTu(s) {
+  const t = s.tu;
+  if (!t.stagioni) return '<div class="vuoto">La tua carriera si riempie con la prima stagione conclusa</div>';
+  const migliori = (s.giocatori.mio.gol || []).slice(0, 5);
+  return `<div class="carta evidenza"><h2>${t.stagioni} ${t.stagioni === 1 ? "stagione" : "stagioni"} da direttore sportivo</h2>
+      <div class="cifre"><div class="cifra"><b>${t.campionati}</b><span>campionati vinti</span></div>
+        <div class="cifra"><b>${t.coppe}</b><span>coppe vinte</span></div>
+        <div class="cifra"><b>${t.migliore}°</b><span>miglior posto</span></div>
+        <div class="cifra"><b>${num(t.media, 1)}</b><span>posto medio</span></div>
+        <div class="cifra"><b>${t.obiettivi}/${t.stagioni}</b><span>obiettivi raggiunti</span></div>
+        <div class="cifra"><b>${t.sopra}</b><span>sopra l'obiettivo</span></div></div>
+      <p class="tenue piccolo">Peggior piazzamento ${t.peggiore}°${t.esoneri ? ` · esonerato ${t.esoneri} ${t.esoneri === 1 ? "volta" : "volte"}` : ""}.
+        Club guidati: ${t.club.map((c) => `${esc(c.nome)} (${c.stagioni} ${c.stagioni === 1 ? "stagione" : "stagioni"})`).join(", ")}.</p></div>
+    <h3>Le tue stagioni</h3><div class="carta">${aPezzi(s.albo.map((a) => {
+      const esito = a.tu.posizione < a.tu.obiettivo[0] ? "sopra l'obiettivo" : a.tu.posizione > a.tu.obiettivo[1] ? "sotto l'obiettivo" : "obiettivo centrato";
+      const trofei = [a.campione === a.tu.club ? "campione" : "", a.coppa === a.tu.club ? "coppa" : ""].filter(Boolean).join(" e ");
+      return `<div class="notizia ${trofei ? "utente" : ""}"><small>S${a.stagione}</small>${esc(a.tu.club)}: <b>${a.tu.posizione}°</b> (obiettivo ${a.tu.obiettivo[0]}°–${a.tu.obiettivo[1]}°, ${esito})${trofei ? ` · ${trofei}` : ""}</div>`;
+    }), 15, "Stagioni precedenti")}</div>
+    ${migliori.length ? `<h3>I bomber del tuo club</h3><div class="carta"><table>${migliori.map((g) => `<tr data-giocatore="${esc(g.id)}"><td class="club">${esc(g.nome)}${g.ritirato ? ' <span class="tenue piccolo">ritirato</span>' : ""}</td><td>${g.pres} pres</td><td><b>${g.gol} gol</b></td></tr>`).join("")}</table>
+      <div class="bottoni"><button class="bottone secondario piccolo" data-azione="sempre-tuoi">Tutte le classifiche del tuo club</button></div></div>` : ""}`;
+}
+
+function legaSempre(s) {
+  const sotto = `<div class="filtri">${SEZIONI_SEMPRE.map(([k, t]) => chipSempre("sezione-sempre", k, t, sezioneSempre === k)).join("")}</div>`;
+  if (!s.stagioni && !s.in_corso) return sotto + `<div class="vuoto">Le statistiche di sempre si riempiono giocando: albo d'oro, classifica di sempre,
+    i giocatori con più gol, presenze e assist, i record e la tua carriera, stagione dopo stagione.</div>`;
+  if (!s.stagioni && ["albo", "tabella", "record", "tu"].includes(sezioneSempre)) {
+    return sotto + `<div class="vuoto">Questa parte si riempie quando finisce la prima stagione. Intanto in «Giocatori» trovi i numeri della stagione in corso.</div>`;
+  }
+  return sotto + { albo: sempreAlbo, tabella: sempreTabella, giocatori: sempreGiocatoriVista, record: sempreRecord, tu: sempreTu }[sezioneSempre](s);
 }
 
 // ------------------------------------------------------------ mercato (LEG125-LEG128)
@@ -1372,10 +1538,11 @@ async function eseguiAzione(nome, el) {
   const id = el.dataset.id;
   switch (nome) {
     case "nuova": return nuovaCarriera();
-    case "carica": scheda = "ufficio"; return azione("carica", {}, "Carico la carriera…");
-    case "esporta": return esporta();
-    case "importa": return importa();
-    case "menu": chiudiFoglio(); return vistaIniziale(await chiama("info").catch(() => null));
+    case "carica": return caricaCarriera(Number(el.dataset.slot || 1));
+    case "esporta": return esporta(el.dataset.slot ? Number(el.dataset.slot) : slotAttivo);
+    case "importa": return importa(Number(el.dataset.slot || 1));
+    case "elimina-carriera": return eliminaCarriera(Number(el.dataset.slot));
+    case "menu": chiudiFoglio(); return vistaIniziale(await chiama("info").catch(() => salvataggi));
     case "filtro-pos": filtro.pos = el.dataset.pos; document.querySelectorAll('[data-azione="filtro-pos"]').forEach((b) => b.classList.toggle("attiva", b === el)); return caricaElenco();
     case "scegli-tecnico": return azione("scegli_tecnico", { id, anni: durata }, "Il tecnico firma…");
     case "durata": { durata = Number(el.dataset.anni); const y = window.scrollY; disegna(); return window.scrollTo(0, y); }
@@ -1484,6 +1651,10 @@ async function eseguiAzione(nome, el) {
     case "mia-rosa": rosaClub = null; return disegna();
     case "mostra-altri": el.parentElement.querySelectorAll(".oltre").forEach((o) => (o.hidden = false)); return el.remove();
     case "sezione-lega": sezioneLega = el.dataset.sezione; return disegna();
+    case "sezione-sempre": sezioneSempre = el.dataset.valore; return disegna();
+    case "sempre-categoria": sempreGiocatori.cat = el.dataset.valore; return disegna();
+    case "sempre-chi": sempreGiocatori.chi = el.dataset.valore; return disegna();
+    case "sempre-tuoi": sezioneSempre = "giocatori"; sempreGiocatori = { cat: "gol", chi: "mio" }; window.scrollTo(0, 0); return disegna();
     case "storia": vistaStoria = true; return disegna();
     case "notizie": vistaStoria = false; return disegna();
   }
@@ -1502,7 +1673,7 @@ if ("serviceWorker" in navigator) {
 
 (async () => {
   attesa("Avvio…");
-  const salvataggio = await pronto;
+  const lista = await pronto;
   fineAttesa();
-  vistaIniziale(salvataggio);
+  vistaIniziale(lista);
 })();

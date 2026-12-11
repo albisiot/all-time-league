@@ -1,6 +1,7 @@
 // Motore del gioco nel browser: Pyodide esegue gli stessi moduli Python del progetto (cartella py).
 // Messaggi dalla pagina: {id, cmd, args}. Risposte: {id, ok, dati | errore}; durante le partite {tipo: "avanzamento"}.
-// I comandi che cambiano la partita la salvano in IndexedDB (una carriera, chiave "carriera").
+// I comandi che cambiano la partita la salvano in IndexedDB: fino a SLOT carriere, chiavi "carriera" (la prima,
+// come quando la carriera era una sola), "carriera-2", "carriera-3".
 import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
 
 const MODULI = ["avvio.py", "conoscenza.py", "direttore.py", "mercato.py", "motore_partita.py", "simula_draft.py", "intesa.py", "scambi.py", "staff.py", "allenamento.py", "cassa.py", "tattica.py", "gioco.py"];
@@ -8,6 +9,22 @@ let pyodide = null;
 let gioco = null;
 
 const post = (m) => self.postMessage(m);
+const SLOT = 3;
+let slot = 1;   // la carriera aperta: dove si salva
+const chiave = (n) => (n === 1 ? "carriera" : `carriera-${n}`);
+const numeroSlot = (n) => {
+  n = Number(n);
+  if (!Number.isInteger(n) || n < 1 || n > SLOT) throw new Error("Carriera inesistente");
+  return n;
+};
+async function elencoCarriere() {
+  const lista = [];
+  for (let n = 1; n <= SLOT; n++) {
+    const s = await leggi(chiave(n));
+    lista.push({ slot: n, info: s ? s.info : null });
+  }
+  return lista;
+}
 
 // ------------------------------------------------------------ IndexedDB
 function db() {
@@ -64,14 +81,13 @@ del _dati
 `);
   pyodide.FS.unlink("/gioco/pacchetto.bin");
   gioco = pyodide.pyimport("gioco");
-  const salvataggio = await leggi("carriera");
-  post({ tipo: "pronto", salvataggio: salvataggio ? salvataggio.info : null });
+  post({ tipo: "pronto", salvataggi: await elencoCarriere() });
 }
 
 async function salva(stato) {
   pyodide.runPython(`open("/salvataggio.bin", "wb").write(gioco.salva())`);
   const dati = pyodide.FS.readFile("/salvataggio.bin");
-  await scrivi("carriera", {
+  await scrivi(chiave(slot), {
     dati, quando: Date.now(),
     info: { club: stato.club.nome, colori: stato.club.colori, stagione: stato.stagione, fase: stato.fase, quando: Date.now() },
   });
@@ -86,29 +102,32 @@ function ripristina(dati) {
 // ------------------------------------------------------------ comandi
 async function esegui(id, cmd, args) {
   if (cmd === "carica") {
-    const s = await leggi("carriera");
+    const n = numeroSlot(args.slot || 1);
+    const s = await leggi(chiave(n));
     if (!s) throw new Error("Nessun salvataggio");
-    return ripristina(s.dati);
+    const r = ripristina(s.dati);
+    if (r.ok) slot = n;
+    return r;
   }
-  if (cmd === "info") {
-    const s = await leggi("carriera");
-    return s ? s.info : null;
-  }
+  if (cmd === "info") return elencoCarriere();
   if (cmd === "cancella") {
-    await scrivi("carriera", null);
-    return true;
+    await scrivi(chiave(numeroSlot(args.slot)), null);
+    return elencoCarriere();
   }
   if (cmd === "esporta") {
-    const s = await leggi("carriera");
+    const s = await leggi(chiave(numeroSlot(args.slot || slot)));
     if (!s) throw new Error("Nessun salvataggio");
     return s.dati;
   }
   if (cmd === "importa") {
+    const n = numeroSlot(args.slot || 1);
     const r = ripristina(new Uint8Array(args.dati));
     if (!r.ok) throw new Error(r.errore);
+    slot = n;
     await salva(r.dati);
     return r;
   }
+  if (cmd === "nuova") slot = numeroSlot(args.slot || 1);   // la nuova carriera va nello slot scelto
   const avanzamento = (n, tot) => post({ tipo: "avanzamento", id, n, tot });
   const risposta = JSON.parse(gioco.api(cmd, JSON.stringify(args || {}), avanzamento));
   if (risposta.ok && risposta.salva) await salva(risposta.dati);

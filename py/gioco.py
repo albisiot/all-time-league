@@ -204,6 +204,8 @@ class Lega:
         self.stagione = 1
         self.fase = "tecnico_iniziale"
         self.storia, self.notizie, self.carriere = [], [], {}
+        self.record_partite = []   # statistiche di sempre: le partite con lo scarto più largo e con più gol
+        self.gol_coppa = {}        # statistiche di sempre: id -> [[stagione, squadra, gol in coppa]]
         self.rapporto = None                                     # rapporto dell'analista (LEG99)
         self.contatori = Counter()
         self.ritirati_ids = set()
@@ -278,6 +280,8 @@ class Lega:
         self.stato_intesa.nazioni = NAZIONI
         self.__dict__.setdefault("iniziali_osservati", True)
         self.__dict__.setdefault("storia_infortuni", {})   # salvataggi di prima della LEG105
+        self.__dict__.setdefault("record_partite", [])     # statistiche di sempre: partite e gol in coppa contano
+        self.__dict__.setdefault("gol_coppa", {})          # da quando la versione le raccoglie
         if getattr(self.u, "intensita", None) is None:     # salvataggi di prima della LEG107
             self.u.intensita = "normale"
             if self.per_motore:
@@ -972,10 +976,26 @@ class Lega:
         if c.finito:
             self._chiudi_stagione()
 
+    RECORD_PARTITE = 8   # statistiche di sempre: partite tenute per ogni record (scarto più largo, più gol)
+
+    def _registra_partita(self, m, competizione, quando):
+        """Statistiche di sempre: tiene le partite con lo scarto più largo e quelle con più gol di tutte le stagioni.
+        A parità resta la più vecchia (chi ha fatto il record per primo)."""
+        ga, gb = m["gol"]
+        self.record_partite.append({"s": self.stagione, "comp": competizione, "quando": quando, "casa": m["casa"],
+                                    "ospite": m["ospite"], "gol": [ga, gb], "dts": bool(m.get("dts")),
+                                    "rigori": list(m["rigori"]) if m.get("rigori") else None})
+        scarto = lambda x: abs(x["gol"][0] - x["gol"][1])
+        n = self.RECORD_PARTITE
+        tenute = {id(x) for x in sorted(self.record_partite, key=lambda x: (-scarto(x), -sum(x["gol"])))[:n]}
+        tenute |= {id(x) for x in sorted(self.record_partite, key=lambda x: (-sum(x["gol"]), -scarto(x)))[:n]}
+        self.record_partite = [x for x in self.record_partite if id(x) in tenute]
+
     def _dopo_giornata(self):
         c = self.campionato
         n = c.numero_giornata - 1
         for m in c.ultima:
+            self._registra_partita(m, "Campionato", f"giornata {n + 1}")
             if self.utente in (m["casa"], m["ospite"]):
                 self.risultati[n + 1] = f"{m['gol'][0]}–{m['gol'][1]}"
         for gid, squadra, gravita, _, causa, giornata, *resto in c.infortuni:
@@ -1125,8 +1145,22 @@ class Lega:
                 voto = round(statistics.fmean(p["voti"]), 2) if p["voti"] else None
                 self.carriere.setdefault(gid, []).append(
                     [self.stagione, p["squadra"], p["presenze"], p["minuti"], p["gol"], p["assist"], voto])
+        coppa = esito.get("coppa")
+        if coppa:   # statistiche di sempre: partite da record e gol in coppa
+            gol_coppa = Counter()
+            for turno in coppa["turni"]:
+                for m in turno["partite"]:
+                    self._registra_partita(m, "Coppa", turno["nome"].lower())
+                    for gid, gol in m["marcatori"]:
+                        gol_coppa[gid] += gol
+            for gid, gol in gol_coppa.items():
+                g = self.per_id.get(gid)
+                squadra = c.squadra_del_giocatore.get(gid, g.squadra if g is not None else None)
+                self.gol_coppa.setdefault(gid, []).append([self.stagione, squadra, gol])
         record = {"stagione": self.stagione, "classifica": self._righe_classifica(esito, esito["classifica"]),
                   "campione": self.nome(esito["classifica"][0]),
+                  "coppa_n": coppa["vincitore"] if coppa else None,
+                  "finalista": self.nome(coppa["finalista"]) if coppa and coppa.get("finalista") is not None else None,
                   "marcatori": self._marcatori(esito["giocatori"], 10),
                   "utente": {"club": self.nome(self.utente), "posizione": posizione, "obiettivo": list(obiettivo),
                              "fiducia_prima": round(fiducia_prima),
@@ -2031,6 +2065,158 @@ class Lega:
                 "formazione": self.formazione(numero),
                 "obiettivo": list(s.direttore.obiettivo) if s.direttore and numero == self.utente else None}
 
+    # ------------------------------------------------------------ statistiche di sempre
+    MIN_PRESENZE_VOTO = 40   # presenze minime per la classifica del voto medio di sempre
+    PRIMI_SEMPRE = 50        # giocatori in ogni classifica di sempre
+
+    def _numero_club(self, nome):
+        return next((n for n, c in self.club.items() if c["nome"] == nome), None)
+
+    def _classifiche_giocatori(self, righe, coppa, solo=None):
+        """righe: [gid, stagione, squadra, presenze, minuti, gol, assist, voto]; coppa: [gid, stagione, squadra, gol].
+        solo: numero di un club (contano solo le stagioni lì) oppure None."""
+        tot = {}
+        def voce(gid):
+            return tot.setdefault(gid, {"pres": 0, "gol": 0, "ass": 0, "coppa": 0, "voti": 0.0, "pres_voto": 0,
+                                        "stagioni": set(), "club": Counter()})
+        for gid, stagione, squadra, pres, _, gol, ass, voto in righe:
+            if solo is not None and squadra != solo:
+                continue
+            t = voce(gid)
+            t["pres"] += pres
+            t["gol"] += gol
+            t["ass"] += ass
+            t["stagioni"].add(stagione)
+            t["club"][squadra] += pres
+            if voto is not None and pres:
+                t["voti"] += voto * pres
+                t["pres_voto"] += pres
+        for gid, stagione, squadra, gol in coppa:
+            if solo is None or squadra == solo:
+                voce(gid)["coppa"] += gol
+        for t in tot.values():
+            t["voto"] = round(t["voti"] / t["pres_voto"], 2) if t["pres_voto"] else None
+
+        def riga(gid, t):
+            g = self.per_id.get(gid)
+            club = t["club"].most_common(1)[0][0] if t["club"] else None
+            return {"id": gid, "nome": g.nome if g is not None else gid, "pos": g.posizione if g is not None else "",
+                    "ritirato": bool(g is not None and g.ritirato), "club": self.nome(club) if club is not None else "",
+                    "pres": t["pres"], "gol": t["gol"], "ass": t["ass"], "coppa": t["coppa"], "voto": t["voto"],
+                    "stagioni": len(t["stagioni"])}
+        n = self.PRIMI_SEMPRE
+        criteri = {"gol": lambda t: (t["gol"], -t["pres"]), "presenze": lambda t: (t["pres"], t["gol"]),
+                   "assist": lambda t: (t["ass"], -t["pres"]), "coppa": lambda t: (t["coppa"], t["gol"])}
+        esito = {}
+        for k, chiave in criteri.items():
+            campo = {"gol": "gol", "presenze": "pres", "assist": "ass", "coppa": "coppa"}[k]
+            migliori = sorted((x for x in tot.items() if x[1][campo] > 0), key=lambda x: chiave(x[1]), reverse=True)[:n]
+            esito[k] = [riga(gid, t) for gid, t in migliori]
+        votati = [x for x in tot.items() if x[1]["voto"] is not None and x[1]["pres_voto"] >= self.MIN_PRESENZE_VOTO]
+        esito["voto"] = [riga(gid, t) for gid, t in sorted(votati, key=lambda x: (x[1]["voto"], x[1]["pres"]),
+                                                             reverse=True)[:n]]
+        return esito
+
+    def sempre(self):
+        """Statistiche di sempre della lega: albo d'oro, titoli, classifica di sempre, giocatori, record e la carriera
+        dell'utente. Club e record contano le stagioni concluse; i giocatori anche le partite della stagione in corso."""
+        storia = self.storia
+        # albo d'oro e titoli
+        albo, titoli = [], {}
+        def titolo(n):
+            return titoli.setdefault(n, {"n": n, "nome": self.nome(n), "colori": self.club[n]["colori"],
+                                         "campionati": 0, "coppe": 0, "secondi": 0, "terzi": 0})
+        for r in storia:
+            righe = r.get("classifica") or []
+            if righe:
+                for pos, x in enumerate(righe[:3]):
+                    titolo(x["n"])[("campionati", "secondi", "terzi")[pos]] += 1
+            elif self._numero_club(r["campione"]) is not None:
+                titolo(self._numero_club(r["campione"]))["campionati"] += 1
+            n_coppa = r.get("coppa_n")
+            if n_coppa is None and r.get("coppa"):
+                n_coppa = self._numero_club(r["coppa"])
+            if n_coppa is not None:
+                titolo(n_coppa)["coppe"] += 1
+            u = r["utente"]
+            albo.append({"stagione": r["stagione"], "campione": r["campione"],
+                         "campione_n": righe[0]["n"] if righe else self._numero_club(r["campione"]),
+                         "punti": righe[0]["pt"] if righe else None, "secondo": righe[1]["nome"] if len(righe) > 1 else None,
+                         "coppa": r.get("coppa"), "finalista": r.get("finalista"),
+                         "capocannoniere": r["marcatori"][0] if r.get("marcatori") else None,
+                         "tu": {"club": u["club"], "posizione": u["posizione"], "obiettivo": u["obiettivo"]}})
+        titoli = sorted(titoli.values(), key=lambda t: (-t["campionati"], -t["coppe"], -t["secondi"], -t["terzi"]))
+        # classifica di sempre
+        tabella = {}
+        for r in storia:
+            for pos, x in enumerate(r.get("classifica") or [], 1):
+                t = tabella.setdefault(x["n"], {"n": x["n"], "nome": self.nome(x["n"]), "colori": self.club[x["n"]]["colori"],
+                                                "stagioni": 0, "g": 0, "v": 0, "x": 0, "p": 0, "gf": 0, "gs": 0, "pt": 0,
+                                                "migliore": pos})
+                t["stagioni"] += 1
+                for k in ("g", "v", "x", "p", "gf", "gs", "pt"):
+                    t[k] += x[k]
+                t["migliore"] = min(t["migliore"], pos)
+        tabella = sorted(tabella.values(), key=lambda t: (-t["pt"], t["gs"] - t["gf"], -t["gf"]))
+        # giocatori: stagioni concluse più la stagione in corso
+        righe = [[gid, *x] for gid, lista in self.carriere.items() for x in lista]
+        c = self.campionato
+        in_corso = c is not None and not c.finito and c.numero_giornata > 0
+        if in_corso:
+            for gid, x in c.giocatori.items():
+                if x["presenze"]:
+                    voto = statistics.fmean(x["voti"]) if x["voti"] else None
+                    righe.append([gid, self.stagione, x["squadra"], x["presenze"], x["minuti"], x["gol"], x["assist"], voto])
+        coppa = [[gid, *x] for gid, lista in self.gol_coppa.items() for x in lista]
+        if in_corso and c.coppa is not None:
+            gol_coppa = Counter()
+            for turno in c.coppa.turni:
+                for m in turno["partite"]:
+                    for gid, gol in m["marcatori"]:
+                        gol_coppa[gid] += gol
+            coppa += [[gid, self.stagione, c.squadra_del_giocatore.get(gid), gol] for gid, gol in gol_coppa.items()]
+        giocatori = {"tutti": self._classifiche_giocatori(righe, coppa),
+                     "mio": self._classifiche_giocatori(righe, coppa, solo=self.utente)}
+        # record di una stagione (stagioni concluse)
+        def stagione_giocatore(indice):
+            migliori = sorted((x for x in righe if x[1] != self.stagione or not in_corso), key=lambda x: -x[indice])[:5]
+            return [{"id": x[0], "nome": self.per_id[x[0]].nome if x[0] in self.per_id else x[0], "stagione": x[1],
+                     "club": self.nome(x[2]) if x[2] is not None else "", "v": x[indice]} for x in migliori if x[indice] > 0]
+        def stagione_club(chiave, inverso=False):
+            tutte = [(r["stagione"], pos, x) for r in storia for pos, x in enumerate(r.get("classifica") or [], 1)]
+            tutte.sort(key=lambda y: chiave(y[2]) if inverso else -chiave(y[2]))
+            return [{"n": x["n"], "nome": self.nome(x["n"]), "stagione": s, "posizione": pos, "v": chiave(x)}
+                    for s, pos, x in tutte[:3]]
+        scarto = lambda x: abs(x["gol"][0] - x["gol"][1])
+        def partita(x):
+            return {"s": x["s"], "comp": x["comp"], "quando": x["quando"], "casa": x["casa"], "ospite": x["ospite"],
+                    "nc": self.nome(x["casa"]), "no": self.nome(x["ospite"]), "gol": x["gol"], "dts": x["dts"],
+                    "rigori": x["rigori"]}
+        record = {
+            "gol_stagione": stagione_giocatore(5), "assist_stagione": stagione_giocatore(6),
+            "punti_max": stagione_club(lambda x: x["pt"]), "punti_min": stagione_club(lambda x: x["pt"], True),
+            "attacco": stagione_club(lambda x: x["gf"]), "difesa": stagione_club(lambda x: x["gs"], True),
+            "vittorie": stagione_club(lambda x: x["v"]),
+            "scarto": [partita(x) for x in sorted(self.record_partite, key=lambda x: (-scarto(x), -sum(x["gol"])))[:5]],
+            "gol_partita": [partita(x) for x in sorted(self.record_partite, key=lambda x: (-sum(x["gol"]), -scarto(x)))[:5]],
+        }
+        # la carriera dell'utente
+        mie = [r["utente"] for r in storia]
+        club_guidati = Counter(u["club"] for u in mie)
+        tu = {"stagioni": len(mie),
+              "campionati": sum(r["campione"] == r["utente"]["club"] for r in storia),
+              "coppe": sum(r.get("coppa") == r["utente"]["club"] for r in storia),
+              "migliore": min((u["posizione"] for u in mie), default=None),
+              "peggiore": max((u["posizione"] for u in mie), default=None),
+              "media": round(statistics.fmean(u["posizione"] for u in mie), 1) if mie else None,
+              "obiettivi": sum(u["posizione"] <= u["obiettivo"][1] for u in mie),
+              "sopra": sum(u["posizione"] < u["obiettivo"][0] for u in mie),
+              "esoneri": sum(bool(u.get("esonerato")) for u in mie),
+              "club": [{"nome": k, "stagioni": v} for k, v in club_guidati.items()]}
+        return {"stagioni": len(storia), "in_corso": in_corso, "stagione": self.stagione, "albo": albo[::-1],
+                "titoli": titoli, "tabella": tabella, "giocatori": giocatori, "record": record, "tu": tu,
+                "min_presenze_voto": self.MIN_PRESENZE_VOTO, "utente": self.utente}
+
     def _righe_classifica(self, fonte, ordine):
         righe = []
         for i in ordine:
@@ -2317,7 +2503,7 @@ def ripristina(dati):
 
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
                       "notizie", "tecnico", "coppa", "partita", "tabellone_draft", "prossima_classe", "mercato_cerca",
-                      "movimenti", "contratti"}
+                      "movimenti", "contratti", "sempre"}
 
 
 def api(comando, argomenti="{}", avanzamento=None):
@@ -2348,6 +2534,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "elenco": lambda: L.elenco(a),
             "anteprima_scambio": lambda: L.anteprima_scambio(a["club"], a.get("dai", []), a.get("ricevi", [])),
             "storia": lambda: L.storia,
+            "sempre": lambda: L.sempre(),
             "notizie": lambda: L.notizie[::-1],
             "tabellone_draft": lambda: L.tabellone_draft(a.get("indice")),
             "prossima_classe": lambda: L.vista_prossima_classe(),
