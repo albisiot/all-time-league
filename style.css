@@ -432,3 +432,22 @@ tr.riserva td { color: var(--tenue); }
   .avvio img { box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
   .avvio-barra { background: rgba(126, 214, 164, .16); }
 }
+
+/* guida «Come si gioca»: un argomento per riga, si apre toccandolo */
+.guida { padding-top: 2px; padding-bottom: 2px; }
+.guida details { border-bottom: 1px solid var(--bordo); }
+.guida details:last-child { border-bottom: 0; }
+.guida summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0;
+  font-weight: 800; cursor: pointer; list-style: none; }
+.guida summary::-webkit-details-marker { display: none; }
+.guida summary::after { content: "›"; flex: none; color: var(--tenue); font-size: 22px; line-height: 1; transition: transform .15s; }
+.guida details[open] summary::after { transform: rotate(90deg); }
+.guida-testo { padding: 0 0 12px; font-size: 14px; overflow-wrap: anywhere; }
+.guida-testo p { margin: 0 0 8px; }
+.guida-testo ul, .guida-testo ol { margin: 0 0 8px; padding-left: 20px; }
+.guida-testo li { margin: 4px 0; }
+.copertina .bottone { margin-top: 10px; }
+
+/* la stagione come immagine da condividere */
+.immagine-stagione { display: block; width: 100%; height: auto; margin-top: 14px; border-radius: 16px; border: 1px solid var(--bordo); }
+a.bottone { text-decoration: none; }

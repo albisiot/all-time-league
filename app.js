@@ -265,7 +265,8 @@ function vistaIniziale(lista) {
   const predefinito = slotPredefinito();
   $("#vista").innerHTML = `
     <div class="copertina"><img src="icons/icon-192.png" alt=""><h1>All-Time League</h1>
-      <p class="tenue">I calciatori di tutte le epoche in una sola lega. Tu sei il direttore sportivo.</p></div>
+      <p class="tenue">I calciatori di tutte le epoche in una sola lega. Tu sei il direttore sportivo.</p>
+      <button class="bottone secondario piccolo" data-azione="guida">Come si gioca</button></div>
     ${iosDaSafari() ? AVVISO_IOS : ""}
     ${ciSono ? cartaCarriere() : ""}
     <div class="carta"><h2>Nuova carriera</h2>
@@ -462,7 +463,8 @@ function ufficioTecnicoIniziale() {
       <p>Sceglierai per <b>${stato.posizione_draft}°</b> nel primo giro del draft iniziale (25 giri a serpentina).</p>
       <p class="tenue piccolo">I tecnici si scelgono prima, in ordine inverso: tu scegli per ${n - stato.posizione_draft + 1}°.
       Il tecnico decide formazione, modulo, compiti e cambi: è la tua scelta tecnica più importante.
-      Lo paghi dalla cassa del club, come lo staff che sceglierai dopo: un tecnico caro lascia meno per lo staff e per gli acquisti.</p></div>
+      Lo paghi dalla cassa del club, come lo staff che sceglierai dopo: un tecnico caro lascia meno per lo staff e per gli acquisti.</p>
+      <div class="bottoni"><button class="bottone secondario piccolo" data-azione="guida">Prima carriera? Leggi come si gioca</button></div></div>
     ${cartaCassa()}${sceltaDurata()}
     <h3>Tecnici liberi (${stato.tecnici.length})</h3>${elencoTecnici(stato.tecnici)}`;
 }
@@ -1027,7 +1029,8 @@ function riepilogo(r) {
         ${r.playoff ? `<div class="cifra parola"><b>${esc(r.primo)}</b><span>1° in campionato</span></div>` : ""}
         ${r.coppa ? `<div class="cifra parola"><b>${esc(r.coppa)}</b><span>coppa${u.coppa ? ` · tu: ${esc(u.coppa)}` : ""}</span></div>` : ""}</div>
       ${r.playoff ? `<p class="piccolo">Playoff: ${u.playoff === "campione" ? "<b>hai vinto il titolo</b>" : u.playoff ? `ti sei fermato ${FERMATO[u.playoff] || u.playoff}` : "non li hai giocati"}.</p>` : ""}
-      <p class="tenue piccolo">Tecnico: ${esc(u.tecnico)} · mandato: ${esc(u.mandato)}</p></div>
+      <p class="tenue piccolo">Tecnico: ${esc(u.tecnico)} · mandato: ${esc(u.mandato)}</p>
+      <div class="bottoni"><button class="bottone secondario" data-azione="condividi-stagione" data-stagione="${r.stagione}">Condividi la stagione</button></div></div>
     ${r.playoff ? htmlPlayoff(r.playoff) : ""}
     ${htmlPremi(r)}
     ${cartaAndamento("Andamento in campionato", u.andamento, r.classifica.length, u.obiettivo)}
@@ -1655,13 +1658,13 @@ async function vistaNotizie(v) {
         <span class="tenue piccolo">${esc(r.utente.club)}: ${r.utente.posizione}° (obiettivo ${r.utente.obiettivo[0]}°–${r.utente.obiettivo[1]}°),
         fiducia ${r.utente.fiducia_prima} → ${r.utente.fiducia_dopo}, tecnico ${esc(r.utente.tecnico)}${r.utente.coppa ? `, coppa: ${esc(r.utente.coppa)}` : ""}.
         Capocannoniere: ${r.marcatori[0] ? `${esc(r.marcatori[0].nome)} (${r.marcatori[0].gol})` : "—"}${r.premi && r.premi.giocatore ? `. Giocatore dell'anno: ${esc(r.premi.giocatore.nome)}` : ""}</span></div>`).join("") : '<div class="vuoto">Nessuna stagione conclusa</div>'}
-      <div class="bottoni"><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
+      <div class="bottoni"><button class="bottone secondario" data-azione="guida">Come si gioca</button><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
     return;
   }
   const notizie = await chiama("notizie");
   v.innerHTML = `<div class="filtri"><button class="chip attiva">Notizie</button><button class="chip" data-azione="storia">Storia</button></div>
     <div class="carta">${aPezzi(notizie.map((n) => `<div class="notizia ${n.k === "utente" ? "utente" : ""}"><small>S${n.s}</small>${esc(n.t)}</div>`), 25, "Notizie precedenti") || '<div class="vuoto">Nessuna notizia</div>'}</div>
-    <div class="bottoni"><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
+    <div class="bottoni"><button class="bottone secondario" data-azione="guida">Come si gioca</button><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
 }
 
 // ------------------------------------------------------------ schede
@@ -1847,6 +1850,402 @@ function mostraTecnico(id) {
 }
 
 // ------------------------------------------------------------ azioni
+// ------------------------------------------------------------ guida «Come si gioca»
+// Tutte le regole in una pagina, nell'ordine della carriera; le cifre sono quelle del gioco
+// (direttore.py, mercato.py, conoscenza.py, simula_draft.py). Si apre nel foglio, un argomento alla volta.
+const GUIDA = [
+  ["Il tuo ruolo e la proprietà", `
+    <p>Sei il direttore sportivo: scegli tecnico, staff e giocatori. In campo decide il tecnico: formazione, modulo, compiti e cambi.</p>
+    <p>A inizio stagione la proprietà fissa l'<b>obiettivo</b>: il posto previsto per la tua rosa, con due posizioni di margine in su e in giù (per esempio 5°–9°).
+      A fine stagione aggiorna la <b>fiducia</b>, che parte da 50 su 100:</p>
+    <ul><li>obiettivo centrato: +5;</li>
+      <li>sopra l'obiettivo: +10, e 3 in più per ogni posto più in alto;</li>
+      <li>sotto l'obiettivo: −10, e 5 in meno per ogni posto più in basso;</li>
+      <li>in una stagione cambia al massimo di 25 punti;</li>
+      <li>vincere la coppa o i playoff vale +5, perdere la finale +2 (ma non salvano dall'esonero).</li></ul>
+    <p>A zero sei esonerato, se alla creazione hai lasciato l'esonero: puoi andare in un club che ha appena cambiato direttore, oppure chiudere la carriera.
+      La difficoltà decide quanto sono bravi i direttori degli altri club a giudicare i giocatori.</p>`],
+  ["L'inizio: tecnico, staff e draft", `
+    <p>Un sorteggio decide il tuo posto nel draft iniziale. Poi, in quest'ordine:</p>
+    <ol><li><b>Tecnico</b>: si sceglie prima dei giocatori, in ordine inverso al primo giro del draft. Chi sceglie per ultimo i giocatori sceglie per primo il tecnico.</li>
+      <li><b>Staff</b>: medico, preparatore atletico, capo osservatore e analista, nello stesso ordine.</li>
+      <li><b>Draft iniziale</b>: 25 giri a serpentina, cioè l'ordine si inverte a ogni giro. I giocatori entrano vicini al loro momento migliore, tra 19 e 33 anni.
+        Negli ultimi giri si possono prendere solo i ruoli che ti mancano.</li></ol>
+    <p>La rosa deve avere almeno 18 giocatori, con almeno 2 portieri, 6 difensori, 6 centrocampisti e 4 attaccanti.
+      Il draft va avanti una scelta alla volta e si ferma sempre al tuo turno; puoi anche completarlo in automatico.</p>`],
+  ["Stima, conoscenza e osservatori", `
+    <p>Il valore vero di un giocatore non lo vedi. Vedi una <b>stima</b>, un intervallo come 62–70, e la <b>conoscenza</b> che ne hai, da 0 a 100:
+      più lo conosci, più l'intervallo si stringe. Gli altri club hanno le loro stime e sbagliano anche loro.</p>
+    <ul><li>La <b>fascia</b>, da S (i fuoriclasse) a D, dice il livello del giocatore: i più forti sono anche i più conosciuti fin dall'inizio.</li>
+      <li>I tuoi giocatori li conosci quasi alla perfezione dopo una stagione in rosa; quelli della lega un poco a ogni stagione di partite. Chi non si vede si dimentica piano.</li>
+      <li>Gli <b>osservatori</b> guardano tutta la classe del draft e hanno degli incarichi, tanti quanti gli altri club: ogni incarico stringe la stima di un giocatore.
+        Il capo osservatore rende di più nel suo reparto di specialità.</li>
+      <li>I giovani restano sempre un po' incerti: il loro futuro non è mai sicuro.</li>
+      <li>L'<b>analista</b> segnala chi rende più di quanto lo stimi.</li></ul>`],
+  ["Tetto ingaggi, cassa e contratti", `
+    <p>I conti sono due, separati.</p>
+    <p><b>Tetto ingaggi</b>: il massimo degli stipendi dei giocatori, uguale per tutti i club. Si sceglie alla creazione: stretto (pari al monte ingaggi medio della lega),
+      normale (+3%), largo (+15%), nessuno, oppure una cifra fissa. Tranne la cifra fissa, si ricalcola ogni estate.
+      Rinnovi, firme e scambi devono starci dentro; lo possono superare solo le firme allo stipendio minimo per completare la rosa.</p>
+    <p><b>Cassa del club</b>: i crediti per gli stipendi di tecnico e staff, pagati a ogni inizio stagione, e per i cartellini negli scambi.
+      Ogni estate entra la stessa cifra per tutti; la cassa ha un massimo e il resto si perde. Con il tetto largo, senza tetto o con una cifra alta la cassa è più grande.
+      Chi mandi via prima della scadenza costa metà degli stipendi che restano.</p>
+    <p><b>Contratti dei giocatori</b>:</p>
+    <ul><li>lo stipendio si fissa alla firma secondo il valore atteso: raddoppia ogni 6 punti di valore e il minimo è 0,3 crediti;</li>
+      <li>rinnovi e nuovi contratti durano 4 stagioni fino a 26 anni, 3 fino a 29, 2 fino a 31, poi 1;</li>
+      <li>gli esordienti del draft annuale firmano per 3 stagioni a stipendio basso, un po' più alto per le prime scelte. Poi il club ha l'opzione per altre 2 stagioni a stipendio doppio
+        e, fino a 24 anni, la prelazione: li tiene allo stipendio di mercato, se entra nel tetto;</li>
+      <li>in estate puoi tagliare un giocatore dalla sua scheda: metà dello stipendio resta nel monte di quella stagione.</li></ul>`],
+  ["Il tecnico e il mandato", `
+    <p>Il tecnico è la scelta più importante. Il suo indice è la media delle sue competenze, con le fasce da S a C; lo paghi dalla cassa.</p>
+    <p>A ogni inizio stagione gli dai il <b>mandato</b>: fino a tre richieste tra modulo, dimensione di gioco (per esempio la pressione: proteggere lo spazio o aggredire il portatore)
+      e più minuti ai giovani fino a 22 anni. Le accetta secondo la sua <b>flessibilità</b>: un tecnico identitario rifiuta,
+      uno flessibile si adatta ma rende un po' meno se gli chiedi cose lontane dalle sue idee.</p>
+    <p>A metà stagione puoi cambiarlo una volta: chi arriva costa metà stipendio per quella stagione. In estate lo confermi, lo rinnovi se il contratto è scaduto, o ne scegli un altro.</p>`],
+  ["L'intesa", `
+    <p><b>Con il tecnico</b>: conta lo scarto tra le tendenze del giocatore e quello che il tecnico chiede. Vale da −4 a +0,5 punti di valore in ogni partita,
+      e fuori ruolo cala. Il pallino accanto al nome la mostra: verde ottima, verde chiaro buona, giallo discreta, rosso scarsa.
+      Giocando, le tendenze si avvicinano a quello che chiede il tecnico, più in fretta nei giovani; aiutano un tecnico che comunica bene ed è flessibile e la familiarità con il suo sistema.</p>
+    <p><b>Tra compagni</b>: da 0 a 100. Parte da 20 (30 tra connazionali) e cresce ogni settimana passata insieme, di più giocando vicini in campo.
+      In partita conta quella con i compagni vicini, fino a ±1,5 punti nel gioco di squadra: una squadra appena rifatta parte con poca intesa.</p>`],
+  ["La stagione", `
+    <ul><li>Giochi una giornata alla volta, oppure fino a metà stagione o alla fine. I risultati compaiono in cima all'Ufficio.</li>
+      <li><b>Priorità</b> della partita: massima (giocano i titolari anche se stanchi), normale, oppure turnover (riposa chi è stanco e i giovani giocano di più). In coppa ne scegli una a parte.</li>
+      <li><b>Morale</b>, da 0 a 100: sale e scende con i risultati rispetto alle attese e vale da −0,4 a +0,3 punti per tutti i giocatori in campo.</li>
+      <li>Un <b>discorso</b> alla squadra per girone: incoraggia, pretendi o togli pressione. Ognuno aiuta in certi momenti e si ritorce contro in altri.</li>
+      <li>L'<b>approccio</b> di ogni partita (prudente, equilibrato o propositivo) lo sceglie il tecnico.</li>
+      <li><b>Coppa</b>: partite secche in settimana, in casa chi era più in basso nella stagione prima, finale in campo neutro; in parità supplementari e rigori.</li>
+      <li>A <b>metà stagione</b> puoi cambiare tecnico e, quando è aperta, usare la finestra di scambi.</li>
+      <li>A parità di punti contano differenza reti, gol fatti, scontri diretti e infine il sorteggio.</li></ul>`],
+  ["Allenamento, crescita ed età", `
+    <ul><li><b>Intensità</b> degli allenamenti, leggera, normale o intensa: più è alta, più in fretta si impara, ma c'è meno recupero e ci sono più infortuni in allenamento.
+        Si cambia a inizio stagione e a metà stagione.</li>
+      <li><b>Piani individuali</b> per alcuni giocatori: crescita (per chi non ha raggiunto il picco), mantenimento (meno declino dai 30 anni)
+        o nuova posizione (in una stagione diventa una sua posizione secondaria). Contano le settimane nel club senza infortuni.</li>
+      <li><b>Crescita</b>: i giovani partono sotto il loro valore massimo e crescono ogni stagione, fino a 30 anni, finché lo raggiungono.
+        Crescono di più se giocano molto e giocano bene rispetto ai pari ruolo, al netto della forza della squadra; in panchina crescono poco.</li>
+      <li><b>Declino</b>: a 31 e 32 anni si perdono 1,5 punti a stagione, dai 33 in poi 3. Chi gioca molto e bene cala meno.</li>
+      <li><b>Ritiro</b>: tra i 33 e i 39 anni, i portieri due anni dopo. Chi si ritira non torna come giocatore, ma può tornare come tecnico.</li></ul>`],
+  ["Fine stagione: playoff e premi", `
+    <p><b>Playoff</b>, se scelti alla creazione, tra le prime 4 o le prime 8: si giocano dopo l'ultima giornata. Quarti e semifinali con andata e ritorno, il ritorno in casa della meglio piazzata
+      e conta il totale dei gol; la finale è secca, in campo neutro; in parità supplementari e rigori. Chi vince i playoff è il campione,
+      ma la proprietà giudica sempre la posizione in campionato.</p>
+    <p><b>Premi</b>: giocatore dell'anno, miglior giovane (fino a 21 anni), miglior portiere e squadra della stagione in 4-3-3, per voto medio tra chi ha giocato almeno metà dei minuti;
+      poi il capocannoniere e il tecnico dell'anno, quello che ha guadagnato più posti rispetto al previsto. Li ritrovi nella Storia e nella scheda di ogni giocatore.
+      Dal riepilogo puoi condividere la stagione come immagine.</p>`],
+  ["L'estate, passo per passo", `
+    <ol><li><b>Tecnico e staff</b>: li confermi, rinnovi chi ha il contratto scaduto o scegli tra i liberi.</li>
+      <li><b>Contratti in scadenza</b>: rinnovi chi entra nel tetto, usi opzione o prelazione sugli esordienti, oppure lasci andare.
+        Chi lasci andare diventa svincolato e preferisce un poco il club di prima.</li>
+      <li><b>Draft annuale</b>: 2 giri, con ragazzi tra 17 e 22 anni, più spesso 18. L'ordine è inverso alla classifica, oppure c'è la <b>lotteria</b> se l'hai scelta:
+        le ultime si sorteggiano le prime scelte con le probabilità decise alla creazione, chi esce lascia l'urna e poi si va in ordine inverso.
+        Con i playoff alla lotteria vanno solo le squadre rimaste fuori.</li>
+      <li><b>Scambi</b>: giocatori sotto contratto, scelte del prossimo draft e crediti; un acquisto è uno scambio in cui dai solo crediti.
+        Il club risponde secondo le sue stime: accetta se ci guadagna e se non rafforza te più di sé; dopo un rifiuto chiede di più e a volte fa una controproposta.
+        Dopo lo scambio ogni club deve stare nel tetto. Chi ha firmato quest'estate si potrà scambiare a metà stagione.</li>
+      <li><b>Svincolati</b>: fai le offerte, poi chiudi la sessione. Ogni svincolato sceglie secondo stipendio, posto da titolare, club di prima e forza della squadra.</li>
+      <li><b>Completa la rosa</b>: se mancano giocatori per i minimi o per arrivare a 18, firmi svincolati allo stipendio minimo per una stagione, anche oltre il tetto.</li></ol>`],
+  ["Salvare le carriere", `
+    <ul><li>La carriera si salva da sola sul telefono; puoi tenerne fino a 3.</li>
+      <li>Con «Esporta» ne fai una copia in un file; con «Importa qui» la riapri in una carriera libera, anche su un altro telefono.</li>
+      <li>Su iPhone apri l'app dall'icona sulla schermata Home. Se la usi da Safari e non la apri per 7 giorni, l'iPhone può cancellare le carriere.</li>
+      <li>Se togli l'icona dalla schermata Home si cancellano anche le carriere salvate: prima esportale.</li></ul>`],
+];
+
+// Le regole scelte alla creazione della carriera aperta
+function cartaRegoleCarriera() {
+  if (!stato) return "";
+  const rl = stato.regole_lega || {};
+  const tetto = stato.tipo_tetto === "Nessuno" ? "nessuno"
+    : stato.tipo_tetto === "Personalizzato" ? `fisso a ${String(stato.tetto_fisso).replace(".", ",")} crediti`
+    : `${String(stato.tipo_tetto || "Normale").toLowerCase()}${stato.tetto != null ? `, oggi ${num(stato.tetto)}` : ""}`;
+  return `<div class="carta"><h3 style="margin-top:0">Le regole di questa carriera</h3>
+    <p class="piccolo" style="margin:0">${stato.squadre} squadre · difficoltà ${esc(String(stato.livello || "Normale").toLowerCase())} · calciatori ${stato.origine === "inventati" ? "inventati" : "storici"}.<br>
+      Tetto ingaggi ${tetto}. Playoff: ${rl.playoff ? `tra le prime ${rl.playoff}` : "no"}. Draft annuale: ${rl.lotteria ? "con la lotteria" : "in ordine inverso alla classifica"}.</p></div>`;
+}
+
+function htmlGuida() {
+  return `<h2>Come si gioca</h2>
+    <p class="tenue piccolo">Le regole in ordine, dall'inizio della carriera all'estate. Tocca un argomento per aprirlo.</p>
+    ${cartaRegoleCarriera()}
+    <div class="carta guida">${GUIDA.map(([titolo, testo], i) => `<details${i === 0 ? " open" : ""}><summary>${titolo}</summary><div class="guida-testo">${testo}</div></details>`).join("")}</div>`;
+}
+
+// ------------------------------------------------------------ la stagione come immagine da condividere
+// Un'immagine larga 1080 px (alta quanto serve) con risultato, andamento, classifica e premi. Si prepara al primo tocco
+// e si condivide al secondo: l'iPhone apre il menu Condividi solo subito dopo un tocco.
+const IMG = { W: 1080, P: 60, font: "Manrope, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+  sfondo: "#f4f6f5", carta: "#ffffff", bordo: "#e3e8e5", testo: "#0f1a14", tenue: "#5b6b63", verde: "#0f7a43",
+  scuro: "#0a5a31", chiaro: "#e6f2ea", giallo: "#d4a017" };
+const PERCORSO_TROFEO = "M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4ZM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4";   // l'icona della scheda Lega
+let immagine = { url: null, file: null };
+
+const stagioneDa = (s) => [stato && stato.riepilogo, ...storiaVista].find((r) => r && r.stagione === s) || null;
+
+function caricaFigura(src) {
+  return new Promise((ok) => { const f = new Image(); f.onload = () => ok(f); f.onerror = () => ok(null); f.src = src; });
+}
+
+function tondo(c, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  c.beginPath(); c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+
+// Scrive una riga: se non ci sta, rimpicciolisce il carattere fino al 75% e poi accorcia con i puntini
+function scrivi(c, testo, x, y, { size = 28, peso = 600, colore = IMG.testo, max = 0, allinea = "left" } = {}) {
+  let t = String(testo ?? ""), s = size;
+  const font = (k) => `${peso} ${k}px ${IMG.font}`;
+  c.font = font(s);
+  while (max && s > size * 0.75 && c.measureText(t).width > max) c.font = font(--s);
+  if (max && c.measureText(t).width > max) {
+    while (t.length > 1 && c.measureText(t + "…").width > max) t = t.slice(0, -1);
+    t = t.trimEnd() + "…";
+  }
+  c.fillStyle = colore; c.textAlign = allinea; c.textBaseline = "alphabetic";
+  c.fillText(t, x, y);
+  return c.measureText(t).width;
+}
+
+// Testo lungo su più righe; restituisce le righe senza disegnarle
+function righeDi(c, testo, max, size, peso = 600) {
+  c.font = `${peso} ${size}px ${IMG.font}`;
+  const righe = [];
+  let riga = "";
+  for (const parola of String(testo).split(" ")) {
+    const prova = riga ? `${riga} ${parola}` : parola;
+    if (riga && c.measureText(prova).width > max) { righe.push(riga); riga = parola; } else riga = prova;
+  }
+  if (riga) righe.push(riga);
+  return righe;
+}
+
+function cartaImg(c, x, y, w, h) {
+  c.save();
+  c.shadowColor = "rgba(15, 26, 20, .08)"; c.shadowBlur = 28; c.shadowOffsetY = 8;
+  tondo(c, x, y, w, h, 36); c.fillStyle = IMG.carta; c.fill();
+  c.restore();
+  tondo(c, x, y, w, h, 36); c.strokeStyle = IMG.bordo; c.lineWidth = 2; c.stroke();
+}
+
+function stemmaImg(c, colori, nome, x, y, d) {
+  const [a, b] = colori || ["#334155", "#fff"];
+  const g = c.createLinearGradient(x, y, x + d, y + d);
+  g.addColorStop(0, a); g.addColorStop(0.58, a); g.addColorStop(0.58, b); g.addColorStop(1, b);
+  c.beginPath(); c.arc(x + d / 2, y + d / 2, d / 2, 0, Math.PI * 2);
+  c.fillStyle = g; c.fill();
+  c.lineWidth = 6; c.strokeStyle = "#fff"; c.stroke();
+  scrivi(c, String(nome || "").split(" ").pop().slice(0, 3).toUpperCase(), x + d / 2, y + d / 2 + d * 0.1, { size: Math.round(d * 0.27), peso: 800, colore: b, allinea: "center" });
+}
+
+function trofeoImg(c, x, y, s, colore) {
+  c.save(); c.translate(x, y); c.scale(s / 24, s / 24);
+  c.strokeStyle = colore; c.lineWidth = 2; c.lineCap = "round"; c.lineJoin = "round";
+  c.stroke(new Path2D(PERCORSO_TROFEO));
+  c.restore();
+}
+
+// Etichette tonde su più righe (traguardi della stagione): restituisce l'altezza occupata, disegnando solo se disegna
+function etichetteImg(c, voci, x, y, max, disegna) {
+  const h = 56, spazio = 12, size = 26;
+  let cx = x, cy = y;
+  for (const v of voci) {
+    c.font = `700 ${size}px ${IMG.font}`;
+    const w = Math.min(max, c.measureText(v.testo).width + 40 + (v.trofeo ? 40 : 0));
+    if (cx > x && cx + w > x + max) { cx = x; cy += h + spazio; }
+    if (disegna) {
+      tondo(c, cx, cy, w, h, h / 2); c.fillStyle = v.sfondo; c.fill();
+      if (v.trofeo) trofeoImg(c, cx + 18, cy + 13, 30, v.colore);
+      scrivi(c, v.testo, cx + 20 + (v.trofeo ? 40 : 0), cy + 37, { size, peso: 700, colore: v.colore, max: w - 40 - (v.trofeo ? 40 : 0) });
+    }
+    cx += w + spazio;
+  }
+  return voci.length ? cy + h - y : 0;
+}
+
+function andamentoImg(c, a, n, ob, x, y, w, h) {
+  const noti = a.map((p, i) => [i + 1, p]).filter(([, p]) => p != null);
+  const G = a.length, L = 56, R = 64;
+  const X = (g) => x + L + ((g - 1) / Math.max(1, G - 1)) * (w - L - R);
+  const Y = (p) => y + 12 + ((p - 1) / Math.max(1, n - 1)) * (h - 24);
+  if (ob) {
+    const y1 = Math.max(y + 12, Y(ob[0] - 0.5)), y2 = Math.min(y + h - 12, Y(ob[1] + 0.5));
+    c.fillStyle = "rgba(212, 160, 23, .22)"; c.fillRect(x + L, y1, w - L - R, y2 - y1);
+  }
+  c.strokeStyle = IMG.bordo; c.lineWidth = 2;
+  for (const p of [1, n]) {
+    c.beginPath(); c.moveTo(x + L, Y(p)); c.lineTo(x + w - R, Y(p)); c.stroke();
+    scrivi(c, `${p}°`, x + L - 12, Y(p) + 8, { size: 22, peso: 700, colore: IMG.tenue, allinea: "right" });
+  }
+  c.strokeStyle = IMG.verde; c.lineWidth = 6; c.lineJoin = "round"; c.lineCap = "round";
+  c.beginPath();
+  let unito = false;
+  a.forEach((p, i) => {
+    if (p == null) { unito = false; return; }
+    if (unito) c.lineTo(X(i + 1), Y(p)); else c.moveTo(X(i + 1), Y(p));
+    unito = true;
+  });
+  c.stroke();
+  const [ug, up] = noti[noti.length - 1];
+  c.beginPath(); c.arc(X(ug), Y(up), 10, 0, Math.PI * 2);
+  c.fillStyle = IMG.verde; c.fill(); c.lineWidth = 5; c.strokeStyle = IMG.carta; c.stroke();
+  scrivi(c, `${up}°`, X(ug) + 18, Y(up) + 9, { size: 26, peso: 800 });
+}
+
+async function immagineStagione(r) {
+  try { await Promise.all(["800 40px Manrope", "700 40px Manrope", "600 40px Manrope"].map((f) => document.fonts.load(f))); } catch (e) { /* carattere di sistema */ }
+  const icona = await caricaFigura("icons/icon-192.png");
+  const { W, P } = IMG;
+  const u = r.utente, n = r.classifica.length, ob = u.obiettivo;
+  const mia = r.classifica[u.posizione - 1] || {};
+  const campione = r.campione === u.club;
+  const tela = document.createElement("canvas");
+  tela.width = W; tela.height = 2600;
+  const c = tela.getContext("2d");
+  c.fillStyle = IMG.sfondo; c.fillRect(0, 0, W, tela.height);
+
+  // striscia di campo in alto, come i titoli delle carte in evidenza
+  const B = 360;
+  c.fillStyle = IMG.verde; c.fillRect(0, 0, W, B);
+  c.fillStyle = "rgba(0, 0, 0, .09)";
+  for (let x = 0; x < W; x += 144) c.fillRect(x, 0, 72, B);
+  c.strokeStyle = "rgba(255, 255, 255, .28)"; c.lineWidth = 4;
+  c.beginPath(); c.moveTo(W * 0.88, 0); c.lineTo(W * 0.88, B); c.stroke();
+  c.beginPath(); c.arc(W * 0.88, B / 2, 110, 0, Math.PI * 2); c.stroke();
+  if (icona) {
+    c.save(); tondo(c, P, 50, 84, 84, 20); c.clip(); c.drawImage(icona, P, 50, 84, 84); c.restore();
+  }
+  scrivi(c, "All-Time League", P + 108, 88, { size: 36, peso: 800, colore: "#fff", max: W - P * 2 - 108 });
+  scrivi(c, campione ? `Campione della stagione ${r.stagione}` : `Stagione ${r.stagione}`, P + 108, 128, { size: 28, peso: 700, colore: "rgba(255, 255, 255, .9)", max: W - P * 2 - 108 });
+  stemmaImg(c, mia.colori || (stato && stato.club.colori), u.club, P, 176, 112);
+  scrivi(c, u.club, P + 140, 234, { size: 52, peso: 800, colore: "#fff", max: W - P * 2 - 140 });
+  scrivi(c, `Tecnico: ${u.tecnico}`, P + 140, 278, { size: 26, peso: 600, colore: "rgba(255, 255, 255, .88)", max: W - P * 2 - 140 });
+
+  // il risultato: posizione, obiettivo, fiducia e andamento
+  const X0 = P + 44, larga = W - P * 2 - 88;
+  const esito = u.posizione < ob[0] ? ["Sopra l'obiettivo", IMG.chiaro, IMG.scuro] : u.posizione > ob[1] ? ["Sotto l'obiettivo", "#fdecec", "#a61b1b"] : ["Obiettivo centrato", IMG.chiaro, IMG.scuro];
+  const oro = { sfondo: "rgba(212, 160, 23, .22)", colore: "#5c4300" }, neutra = { sfondo: "#eef2f0", colore: IMG.testo };
+  const traguardi = [];
+  if (campione) traguardi.push({ testo: r.playoff ? "Campione: playoff vinti" : "Campione", trofeo: true, ...oro });
+  if (r.playoff && r.primo === u.club) traguardi.push({ testo: "1° in campionato", ...(campione ? neutra : oro) });
+  if (r.playoff && u.playoff && u.playoff !== "campione") traguardi.push({ testo: `Playoff: ${{ finale: "finale persa", semifinali: "semifinale", quarti: "quarti" }[u.playoff] || u.playoff}`, ...neutra });
+  if (u.coppa === "vinta") traguardi.push({ testo: "Coppa vinta", trofeo: true, ...oro });
+  else if (u.coppa) traguardi.push({ testo: `Coppa: ${u.coppa === "finale" ? "finale persa" : u.coppa}`, ...neutra });
+  const hT = etichetteImg(c, traguardi, X0, 0, larga, false);
+  const conAndamento = (u.andamento || []).filter((p) => p != null).length >= 2;
+  const y1 = B - 30, h1 = 44 + 340 + (hT ? 28 + hT : 0) + 40;
+  cartaImg(c, P, y1, W - P * 2, h1);
+  const t = y1 + 44, colonna = conAndamento ? 400 : larga;
+  scrivi(c, "IN CAMPIONATO", X0, t + 22, { size: 22, peso: 800, colore: IMG.tenue });
+  const wn = scrivi(c, `${u.posizione}°`, X0 - 4, t + 168, { size: 160, peso: 800, colore: IMG.scuro });
+  scrivi(c, "posto", X0 + wn + 10, t + 168, { size: 38, peso: 700 });
+  c.font = `700 26px ${IMG.font}`;
+  const we = c.measureText(esito[0]).width + 40;
+  tondo(c, X0, t + 196, we, 52, 26); c.fillStyle = esito[1]; c.fill();
+  scrivi(c, esito[0], X0 + 20, t + 231, { size: 26, peso: 700, colore: esito[2] });
+  scrivi(c, `Obiettivo ${ob[0]}°–${ob[1]}°`, X0, t + 296, { size: 28, peso: 600, colore: IMG.tenue, max: colonna });
+  scrivi(c, `Fiducia ${u.fiducia_prima} → ${u.fiducia_dopo}`, X0, t + 336, { size: 28, peso: 600, colore: IMG.tenue, max: colonna });
+  if (conAndamento) {
+    const xa = X0 + 430, wa = W - P - 44 - xa;
+    scrivi(c, "ANDAMENTO", xa, t + 22, { size: 22, peso: 800, colore: IMG.tenue });
+    andamentoImg(c, u.andamento, n, ob, xa, t + 44, wa, 290);
+  }
+  if (hT) etichetteImg(c, traguardi, X0, t + 340 + 28, larga, true);
+  let y = y1 + h1 + 32;
+
+  // classifica finale: le prime e, se più in basso, la tua riga
+  const righe = u.posizione <= 8 ? r.classifica.slice(0, 8).map((x, i) => [i + 1, x])
+    : [...r.classifica.slice(0, 6).map((x, i) => [i + 1, x]), null, [u.posizione, mia]];
+  const hR = 58, h2 = 44 + 40 + 46 + righe.length * hR + 30;
+  cartaImg(c, P, y, W - P * 2, h2);
+  let yr = y + 44;
+  scrivi(c, "Classifica finale", X0, yr + 30, { size: 32, peso: 800 });
+  yr += 40 + 46;
+  scrivi(c, "#", X0 + 44, yr - 12, { size: 22, peso: 700, colore: IMG.tenue, allinea: "right" });
+  scrivi(c, "Club", X0 + 100, yr - 12, { size: 22, peso: 700, colore: IMG.tenue });
+  scrivi(c, "Pt", W - P - 44, yr - 12, { size: 22, peso: 700, colore: IMG.tenue, allinea: "right" });
+  for (const v of righe) {
+    if (!v) { scrivi(c, "…", X0 + 100, yr + 38, { size: 30, peso: 700, colore: IMG.tenue }); yr += hR; continue; }
+    const [pos, x] = v, tua = pos === u.posizione;
+    if (tua) { tondo(c, X0 - 16, yr + 2, larga + 32, hR - 4, 14); c.fillStyle = IMG.chiaro; c.fill(); }
+    if (pos >= ob[0] && pos <= ob[1]) { c.fillStyle = IMG.giallo; c.fillRect(X0 - 16, yr + 8, 6, hR - 16); }
+    const colore = tua ? IMG.scuro : IMG.testo, peso = tua ? 800 : 600;
+    scrivi(c, String(pos), X0 + 44, yr + 39, { size: 28, peso, colore, allinea: "right" });
+    c.beginPath(); c.arc(X0 + 74, yr + hR / 2, 10, 0, Math.PI * 2);
+    c.fillStyle = (x.colori || ["#555"])[0]; c.fill(); c.lineWidth = 2; c.strokeStyle = "rgba(15, 26, 20, .18)"; c.stroke();
+    scrivi(c, x.nome, X0 + 100, yr + 39, { size: 28, peso, colore, max: larga - 100 - 90 });
+    scrivi(c, String(x.pt), W - P - 44, yr + 39, { size: 28, peso: 800, colore, allinea: "right" });
+    yr += hR;
+  }
+  y += h2 + 32;
+
+  // premi: chi è del tuo club è in verde
+  const p = r.premi || {}, capo = (r.marcatori || [])[0];
+  const premi = [["Giocatore dell'anno", p.giocatore, (x) => `voto ${num(x.voto, 2)}`],
+    ["Miglior giovane", p.giovane, (x) => `${x.eta} anni`],
+    ["Capocannoniere", capo, (x) => `${x.gol} gol`],
+    ["Tecnico dell'anno", p.tecnico, (x) => `${x.previsto}° → ${x.posizione}°`]].filter(([, x]) => x);
+  const tuoi = (p.squadra || []).flat().filter((x) => x.club === u.club).map((x) => x.nome.split(" ").slice(-1)[0]);
+  const riga11 = tuoi.length ? righeDi(c, `Nella squadra della stagione: ${tuoi.join(", ")}`, larga, 26) : [];
+  if (premi.length) {
+    const hP = 96, h3 = 44 + 40 + premi.length * hP + (riga11.length ? 20 + riga11.length * 36 : 0) + 30;
+    cartaImg(c, P, y, W - P * 2, h3);
+    let yp = y + 44;
+    scrivi(c, "Premi della stagione", X0, yp + 30, { size: 32, peso: 800 });
+    yp += 52;
+    premi.forEach(([titolo, x, dato], i) => {
+      if (i) { c.fillStyle = IMG.bordo; c.fillRect(X0, yp, larga, 2); }
+      const tuo = x.club === u.club;
+      scrivi(c, titolo.toUpperCase(), X0, yp + 36, { size: 20, peso: 800, colore: IMG.tenue });
+      const wd = scrivi(c, dato(x), W - P - 44, yp + 78, { size: 26, peso: 700, colore: IMG.tenue, allinea: "right" });
+      const wnome = scrivi(c, x.nome, X0, yp + 78, { size: 32, peso: 800, colore: tuo ? IMG.scuro : IMG.testo, max: larga - wd - 220 });
+      scrivi(c, x.club, X0 + wnome + 14, yp + 78, { size: 26, peso: 600, colore: IMG.tenue, max: larga - wd - wnome - 40 });
+      yp += hP;
+    });
+    if (riga11.length) {
+      yp += 20;
+      for (const testo of riga11) { scrivi(c, testo, X0, yp + 26, { size: 26, peso: 700, colore: IMG.scuro }); yp += 36; }
+    }
+    y += h3 + 32;
+  }
+  scrivi(c, "All-Time League · i calciatori di tutte le epoche in una sola lega", W / 2, y + 22, { size: 22, peso: 600, colore: IMG.tenue, allinea: "center", max: W - P * 2 });
+  const fine = document.createElement("canvas");
+  fine.width = W; fine.height = Math.ceil(y + 60);
+  fine.getContext("2d").drawImage(tela, 0, 0);
+  return new Promise((ok) => fine.toBlob(ok, "image/png"));
+}
+
+async function condividiStagione(s, dalFoglio) {
+  const r = stagioneDa(s);
+  if (!r) return avviso("Stagione non trovata: riapri la Storia");
+  attesa("Preparo l'immagine…");
+  let blob;
+  try { blob = await immagineStagione(r); } catch (e) { blob = null; }
+  fineAttesa();
+  if (!blob) return avviso("Non riesco a preparare l'immagine");
+  if (immagine.url) URL.revokeObjectURL(immagine.url);
+  const nome = `all-time-league-${perNomeFile(r.utente.club)}-stagione-${r.stagione}.png`;
+  immagine = { url: URL.createObjectURL(blob), file: new File([blob], nome, { type: "image/png" }) };
+  let condivisibile = false;
+  try { condivisibile = Boolean(navigator.canShare && navigator.canShare({ files: [immagine.file] })); } catch (e) { /* non supportato */ }
+  apriFoglio(`<h2>Condividi la stagione ${r.stagione}</h2>
+    <p class="tenue piccolo">${condivisibile ? "Tocca «Condividi» e scegli WhatsApp, Messaggi o «Salva immagine»." : "Scarica l'immagine e mandala dove vuoi."} Puoi anche tenere premuta l'immagine.</p>
+    <div class="bottoni">${condivisibile ? `<button class="bottone" data-azione="invia-immagine">Condividi</button>`
+      : `<a class="bottone" href="${immagine.url}" download="${esc(nome)}">Scarica l'immagine</a>`}
+      ${dalFoglio ? `<button class="bottone secondario" data-azione="torna-stagione" data-stagione="${r.stagione}">Torna alla stagione</button>` : ""}</div>
+    <img class="immagine-stagione" src="${immagine.url}" alt="Riepilogo della stagione ${r.stagione} di ${esc(r.utente.club)}: ${r.utente.posizione}° posto">`);
+}
+
+async function inviaImmagine() {
+  if (!immagine.file) return;
+  try {
+    await navigator.share({ files: [immagine.file], title: "All-Time League" });
+  } catch (e) {
+    if (e && e.name !== "AbortError") avviso("Condivisione non riuscita: tieni premuta l'immagine per salvarla");
+  }
+}
+
 async function eseguiAzione(nome, el) {
   const id = el.dataset.id;
   switch (nome) {
@@ -1972,6 +2371,10 @@ async function eseguiAzione(nome, el) {
     case "storia": vistaStoria = true; return disegna();
     case "rivedi-stagione": { const r = storiaVista[Number(el.dataset.i)]; return r && apriFoglio(riepilogo(r)); }
     case "notizie": vistaStoria = false; return disegna();
+    case "guida": return apriFoglio(htmlGuida());
+    case "condividi-stagione": return condividiStagione(Number(el.dataset.stagione), Boolean(el.closest("#foglio")));
+    case "torna-stagione": { const r = stagioneDa(Number(el.dataset.stagione)); return r && apriFoglio(riepilogo(r)); }
+    case "invia-immagine": return inviaImmagine();
   }
 }
 
