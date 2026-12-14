@@ -1898,7 +1898,8 @@ def scrivi_rapporto(esiti, configurazioni):
          f"rotazione. Pausa estiva di {mp.PAUSA_ESTIVA} settimane: gli infortuni lunghi proseguono."),
         ("Competizioni", "DEC12, LEG59-LEG66, con il motore partita (la coppa si spegne con --senza-coppa). Coppa della "
          "lega a eliminazione diretta in partita secca, giocata in settimana dopo alcune giornate: turno preliminare "
-         "tra le ultime della stagione prima fino a 16 squadre, poi ottavi, quarti, semifinali e finale in campo "
+         "tra le ultime della stagione prima fino a 16 squadre, poi ottavi, quarti, semifinali e finale (con meno di 16 "
+         "squadre il preliminare porta a 8 e si parte dai quarti) in campo "
          "neutro; in casa chi era più in basso; in parità due supplementari da 15 minuti (LEG83: fatica ×"
          f"{mp.FATICA_SUPPLEMENTARI:g} oltre il 90', un cambio e una finestra in più, prudenza in parità "
          f"{mp.PAREGGIO_SUPPLEMENTARI:g}), poi rigori (5 a testa, poi a oltranza). Nella settimana "

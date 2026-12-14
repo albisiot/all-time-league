@@ -1760,7 +1760,8 @@ def sconta(squalificati, ids=None):
 
 
 class Coppa:
-    """Coppa della lega (LEG59-LEG61): eliminazione diretta in partita secca, turno preliminare fino a 16 squadre,
+    """Coppa della lega (LEG59-LEG61): eliminazione diretta in partita secca, turno preliminare fino a 16 squadre
+    (fino a 8 nelle leghe con meno di 16 squadre: si parte dai quarti),
     in casa chi era più in basso nella stagione prima, finale in campo neutro, in parità supplementari e rigori
     (LEG83; SUPPLEMENTARI = False: rigori subito dopo i 90 minuti).
     ordine: indici dalla prima all'ultima della stagione prima (vuoto: sorteggio)."""
@@ -1768,10 +1769,12 @@ class Coppa:
     def __init__(self, n, ordine, giornate, rnd):
         ordine = list(ordine) if ordine else rnd.sample(range(n), n)
         self.posto = {i: k for k, i in enumerate(ordine)}
-        extra = max(0, n - 16)
+        base = 16 if n >= 16 else 8   # squadre del primo turno vero: ottavi, o quarti nelle leghe piccole
+        extra = max(0, n - base)
         self.vive = ordine[:n - 2 * extra]
         self.preliminare = ordine[n - 2 * extra:] if extra else []
-        self.nomi = TURNI_COPPA if extra else TURNI_COPPA[1:]
+        principali = TURNI_COPPA[1:] if base == 16 else TURNI_COPPA[2:]
+        self.nomi = (TURNI_COPPA[0],) + principali if extra else principali
         passo = max(1, round(giornate / (len(self.nomi) + 0.75)))
         self.dopo = [passo * (k + 1) for k in range(len(self.nomi))]   # giornate dopo le quali si gioca
         self.turni = []                  # {"nome", "giornata", "partite": [{casa, ospite, gol, dts, rigori, passa}]}

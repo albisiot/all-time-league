@@ -281,10 +281,11 @@ function vistaIniziale(lista) {
         <div class="tenue piccolo" style="margin-top:4px">Con gli inventati calciatori e tecnici hanno nomi, nazionalità e caratteristiche create dal gioco, diverse in ogni carriera;
           fasce, ruoli e livelli sono distribuiti come tra i calciatori veri.</div></div>
       <div class="due">
-        <div class="riga-form"><label>Squadre</label><select id="n-squadre">${[20, 22, 24, 26, 28, 30].map((n) => `<option ${n === 24 ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+        <div class="riga-form"><label>Squadre</label><select id="n-squadre">${Array.from({ length: SQUADRE_MAX - SQUADRE_MIN + 1 }, (_, i) => SQUADRE_MIN + i).map((n) => `<option ${n === 24 ? "selected" : ""}>${n}</option>`).join("")}</select></div>
         <div class="riga-form"><label>Difficoltà</label><select id="n-livello">${["Facile", "Normale", "Difficile", "Esperto"].map((l) => `<option ${l === "Normale" ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       </div>
-      <div class="riga-form"><label>Posizione nel draft iniziale</label><select id="n-posizione"><option value="">Sorteggio</option>${Array.from({ length: 30 }, (_, i) => `<option value="${i + 1}">${i + 1}ª scelta</option>`).join("")}</select></div>
+      <div id="n-squadre-nota" class="tenue piccolo">${notaSquadre(24)}</div>
+      <div class="riga-form"><label>Posizione nel draft iniziale</label><select id="n-posizione">${opzioniPosizione(24)}</select></div>
       <div class="riga-form"><label>Tetto ingaggi</label><select id="n-tetto">${TETTI.map(([k, t]) => `<option value="${k}" ${k === "Normale" ? "selected" : ""}>${t}</option>`).join("")}</select>
         <div id="n-tetto-libero" class="tetto-libero" hidden><label for="n-tetto-valore">Cifra del tetto, in crediti (da 15 a 60)</label>
           <input id="n-tetto-valore" type="number" inputmode="decimal" min="15" max="60" step="0.5" value="25">
@@ -338,6 +339,16 @@ async function nuovaCarriera() {
     : "Creo la lega: estraggo calciatori, tecnici e direttori…";
   if (await azione("nuova", args, messaggio)) dimenticaCopia(slot);
   else slotAttivo = prima;
+}
+
+// Squadre da 10 a 30 (gioco.SQUADRE_MINIME/MASSIME): con un numero dispari a ogni giornata una squadra riposa
+const SQUADRE_MIN = 10, SQUADRE_MAX = 30;
+function notaSquadre(n) {
+  const giornate = n % 2 ? 2 * n : 2 * (n - 1);
+  return `${n} squadre: ${giornate} giornate di campionato${n % 2 ? ", e a ogni giornata una squadra riposa (2 turni di riposo a testa)" : ""}; la coppa parte ${n >= 16 ? "dagli ottavi" : "dai quarti"}.`;
+}
+function opzioniPosizione(n, scelta = "") {
+  return `<option value="">Sorteggio</option>` + Array.from({ length: n }, (_, i) => `<option value="${i + 1}" ${String(i + 1) === String(scelta) ? "selected" : ""}>${i + 1}ª scelta</option>`).join("");
 }
 
 // Una carriera nuova o importata prende il posto di quella salvata in quello slot: si chiede prima
@@ -769,6 +780,11 @@ function aggiornaVerso() {
 document.addEventListener("change", (ev) => {
   if (ev.target.id === "m-dim") aggiornaVerso();
   if (ev.target.id === "n-tetto") $("#n-tetto-libero").hidden = ev.target.value !== "Personalizzato";   // la cifra scelta a mano
+  if (ev.target.id === "n-squadre") {
+    const n = Number(ev.target.value), pos = $("#n-posizione");
+    $("#n-squadre-nota").textContent = notaSquadre(n);
+    pos.innerHTML = opzioniPosizione(n, Number(pos.value) <= n ? pos.value : "");
+  }
   if (["n-ordine", "n-squadre", "n-playoff"].includes(ev.target.id)) disegnaLotteria();
   if (ev.target.id === "n-lot-n") disegnaLotteria(Number(ev.target.value) || 2);
   if (ev.target.id === "n-lot-k") ev.target.value = Math.max(1, Math.min(pesiScritti().length, Math.round(Number(ev.target.value) || 1)));
@@ -846,7 +862,7 @@ function statoCoppa(cp) {
   if (cp.eliminato) return `Sei fuori dalla coppa. Prossimo turno: ${cp.prossimo.nome.toLowerCase()}, dopo la giornata ${cp.prossimo.dopo}.`;
   const p = cp.prossimo;
   return p.utente ? `Coppa: giochi ${p.nome === "Finale" ? "la finale" : `il turno: ${p.nome.toLowerCase()}`} dopo la giornata ${p.dopo}.`
-    : `Coppa: entri agli ottavi; prima si gioca il turno preliminare dopo la giornata ${p.dopo}.`;
+    : `Coppa: entri ${(cp.nomi || [])[1] === "Quarti" ? "ai quarti" : "agli ottavi"}; prima si gioca il turno preliminare dopo la giornata ${p.dopo}.`;
 }
 
 // Tattica (LEG116-LEG120): morale, priorità della partita, discorsi alla squadra, approccio del tecnico
@@ -890,11 +906,15 @@ function cartaTattica() {
 
 function ufficioStagione() {
   const p = stato.prossima;
+  // squadre dispari: in questa giornata la tua squadra riposa (anche all'ultima, quando non hai più partite)
+  const riposa = p ? p.g !== stato.giornata + 1 : stato.giornata < stato.giornate;
   return `<div class="carta evidenza">
-      ${p ? `<h2>Giornata ${p.g}: ${p.casa ? `${esc(stato.club.nome)} – ${esc(p.avv)}` : `${esc(p.avv)} – ${esc(stato.club.nome)}`}</h2>` : "<h2>Campionato</h2>"}
+      ${riposa ? `<h2>Giornata ${stato.giornata + 1}: riposi</h2>`
+        : p ? `<h2>Giornata ${p.g}: ${p.casa ? `${esc(stato.club.nome)} – ${esc(p.avv)}` : `${esc(p.avv)} – ${esc(stato.club.nome)}`}</h2>` : "<h2>Campionato</h2>"}
       <div class="cifre"><div class="cifra"><b>${stato.posizione ?? "–"}°</b><span>posizione</span></div>
         <div class="cifra"><b>${stato.obiettivo[0]}–${stato.obiettivo[1]}</b><span>obiettivo</span></div>
         <div class="cifra"><b>${stato.giornata}/${stato.giornate}</b><span>giornate</span></div></div>
+      ${riposa ? `<p class="piccolo">In questa giornata la tua squadra non gioca${p ? `: la prossima partita è alla giornata ${p.g}, ${p.casa ? "in casa con" : "a casa di"} ${esc(p.avv)}` : ""}.</p>` : ""}
       <p class="tenue piccolo">Mandato: ${esc(stato.mandato)}</p>
       <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">Gioca la giornata</button>
         <button class="bottone secondario" data-azione="gioca-tutto">${stato.giornata < stato.giornate / 2 ? "Fino a metà stagione" : "Fino alla fine"}</button></div></div>
@@ -910,7 +930,8 @@ async function ultimaGiornata() {
   const vicini = c.righe.slice(Math.max(0, mie - 3), mie + 4);
   const turno = cp.attiva && cp.turni.length && cp.turni[cp.turni.length - 1].giornata === c.giornata ? cp.turni[cp.turni.length - 1] : null;
   const mioTurno = turno && turno.partite.filter((m) => m.casa === stato.utente || m.ospite === stato.utente);
-  box.innerHTML = `<h3>Giornata ${c.giornata}</h3><div class="carta">${partite(c.ultima)}</div>
+  const riposato = !c.ultima.some((m) => m.casa === stato.utente || m.ospite === stato.utente);
+  box.innerHTML = `<h3>Giornata ${c.giornata}</h3><div class="carta">${riposato ? '<p class="tenue piccolo" style="margin-top:0">La tua squadra ha riposato.</p>' : ""}${partite(c.ultima)}</div>
     ${mioTurno && mioTurno.length ? `<h3>Coppa · ${esc(turno.nome)}</h3><div class="carta">${partiteCoppa(mioTurno)}</div>` : ""}
     ${cp.attiva ? `<p class="tenue piccolo">${statoCoppa(cp)}</p>` : ""}
     <h3>Classifica</h3><div class="carta">${tabellaClassifica(vicini, Math.max(0, mie - 3))}
@@ -1914,7 +1935,9 @@ const GUIDA = [
       <li><b>Morale</b>, da 0 a 100: sale e scende con i risultati rispetto alle attese e vale da −0,4 a +0,3 punti per tutti i giocatori in campo.</li>
       <li>Un <b>discorso</b> alla squadra per girone: incoraggia, pretendi o togli pressione. Ognuno aiuta in certi momenti e si ritorce contro in altri.</li>
       <li>L'<b>approccio</b> di ogni partita (prudente, equilibrato o propositivo) lo sceglie il tecnico.</li>
-      <li><b>Coppa</b>: partite secche in settimana, in casa chi era più in basso nella stagione prima, finale in campo neutro; in parità supplementari e rigori.</li>
+      <li>Le squadre sono da 10 a 30, scelte alla creazione. Con un numero dispari a ogni giornata una squadra riposa: 2 turni di riposo a testa in una stagione.</li>
+      <li><b>Coppa</b>: partite secche in settimana, in casa chi era più in basso nella stagione prima, finale in campo neutro; in parità supplementari e rigori.
+        Parte dagli ottavi, o dai quarti con meno di 16 squadre: le squadre in più, le ultime della stagione prima, giocano prima un turno preliminare.</li>
       <li>A <b>metà stagione</b> puoi cambiare tecnico e, quando è aperta, usare la finestra di scambi.</li>
       <li>A parità di punti contano differenza reti, gol fatti, scontri diretti e infine il sorteggio.</li></ul>`],
   ["Allenamento, crescita ed età", `
@@ -1960,7 +1983,7 @@ function cartaRegoleCarriera() {
     : stato.tipo_tetto === "Personalizzato" ? `fisso a ${String(stato.tetto_fisso).replace(".", ",")} crediti`
     : `${String(stato.tipo_tetto || "Normale").toLowerCase()}${stato.tetto != null ? `, oggi ${num(stato.tetto)}` : ""}`;
   return `<div class="carta"><h3 style="margin-top:0">Le regole di questa carriera</h3>
-    <p class="piccolo" style="margin:0">${stato.squadre} squadre · difficoltà ${esc(String(stato.livello || "Normale").toLowerCase())} · calciatori ${stato.origine === "inventati" ? "inventati" : "storici"}.<br>
+    <p class="piccolo" style="margin:0">${stato.squadre} squadre${stato.squadre % 2 ? " (a ogni giornata una riposa)" : ""} · difficoltà ${esc(String(stato.livello || "Normale").toLowerCase())} · calciatori ${stato.origine === "inventati" ? "inventati" : "storici"}.<br>
       Tetto ingaggi ${tetto}. Playoff: ${rl.playoff ? `tra le prime ${rl.playoff}` : "no"}. Draft annuale: ${rl.lotteria ? "con la lotteria" : "in ordine inverso alla classifica"}.</p></div>`;
 }
 

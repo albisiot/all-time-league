@@ -201,6 +201,9 @@ def direttore_utente():
     return DirettoreUtente(orizzonte=0.5, competenza=100.0, pazienza=99)
 
 
+SQUADRE_MINIME, SQUADRE_MASSIME = 10, 30   # con un numero dispari a ogni giornata una squadra riposa
+
+
 class Lega:
     """Una carriera dell'utente. Lo stato si salva con pickle (salva/ripristina) senza i dati statici, tranne i
     calciatori e i tecnici inventati (self.inventati, in forma compatta), che sono di questa carriera soltanto."""
@@ -229,6 +232,9 @@ class Lega:
         self.tipo_tetto = tetto     # LEG67: Stretto, Normale, Largo, Nessuno o Personalizzato
         if giocatori not in ("storici", "inventati"):
             raise ValueError("Scegli calciatori storici o inventati")
+        squadre = int(squadre)
+        if not SQUADRE_MINIME <= squadre <= SQUADRE_MASSIME:
+            raise ValueError(f"Le squadre vanno da {SQUADRE_MINIME} a {SQUADRE_MASSIME}")
         playoff = int(playoff or 0)   # LEG129: playoff tra le prime 4 o 8 dopo l'ultima giornata
         if playoff not in mp.SQUADRE_PLAYOFF:
             raise ValueError("I playoff si giocano tra le prime 4 o le prime 8")
@@ -1416,7 +1422,7 @@ class Lega:
                              "fiducia_prima": round(fiducia_prima),
                              "tecnico": u.tecnico.nome if u.tecnico else "traghettatore",
                              "mandato": self.descrivi_mandato(), "coppa": self._coppa_utente(esito),
-                             "playoff": self._playoff_utente(po), "andamento": self._andamento(esito["giornate"])},
+                             "playoff": self._playoff_utente(po), "andamento": self._andamento(len(c.giornate))},
                   "premi": premi,
                   "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
         self._rapporto_analista(esito["giocatori"], esito["giornate"], "fine stagione")   # prima della conoscenza nuova
