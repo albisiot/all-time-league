@@ -104,6 +104,62 @@ NOMI_PREMI = (("giocatore", "Giocatore dell'anno"), ("giovane", "Miglior giovane
               ("portiere", "Miglior portiere"), ("difensore", "Miglior difensore"), ("assistman", "Miglior assistman"))
 
 
+# Traguardi della carriera (LEG136): codice, nome, come si ottiene. Si controllano a fine stagione sul record della Storia.
+TRAGUARDI = (
+    ("campione", "Campione", "Vinci il titolo."),
+    ("primo", "Re della classifica", "Chiudi il campionato al primo posto."),
+    ("coppa", "Coppa in bacheca", "Vinci la coppa."),
+    ("doppietta", "Doppietta", "Vinci titolo e coppa nella stessa stagione."),
+    ("impresa", "Impresa", "Vinci il titolo con un club previsto nella metà bassa della classifica."),
+    ("rimonta", "Rimonta ai playoff", "Vinci i playoff partendo dal 4° posto o più in basso."),
+    ("oltre", "Oltre le attese", "Chiudi almeno 5 posti sopra il posto previsto."),
+    ("imbattibile", "Quasi imbattibile", "Chiudi il campionato con al massimo 2 sconfitte."),
+    ("fiducia", "Fiducia totale", "Porta la fiducia della proprietà a 90 o più."),
+    ("pallone", "Il migliore è tuo", "Un tuo giocatore è il giocatore dell'anno."),
+    ("bomber", "Bomber di casa", "Il capocannoniere della lega gioca per te."),
+    ("vivaio", "Talento di casa", "Un tuo giocatore è il miglior giovane."),
+    ("panchina", "Panchina d'oro", "Il tuo tecnico è il tecnico dell'anno."),
+    ("ideale", "Mezza squadra ideale", "Almeno 4 tuoi giocatori nella squadra della stagione."),
+    ("bandiera", "Bandiera", "5 stagioni di fila con lo stesso club."),
+    ("veterano", "Veterano", "10 stagioni da direttore sportivo."),
+)
+NOMI_TRAGUARDI = {k: nome for k, nome, _ in TRAGUARDI}
+MASSIMO_DA_SEGUIRE = 40   # LEG135: giocatori nella lista da seguire
+
+
+def _traguardi_di(storia, i):
+    """LEG136: i traguardi ottenuti nella stagione storia[i], dal solo record (vale anche per le stagioni già giocate)."""
+    r = storia[i]
+    u = r.get("utente") or {}
+    club, premi, righe = u.get("club"), r.get("premi") or {}, r.get("classifica") or []
+    mio = lambda x: bool(x) and x.get("club") == club
+    fatti = set()
+    campione, coppa = r.get("campione") == club, u.get("coppa") == "vinta"
+    previsto = _posto_previsto(u["obiettivo"], len(righe)) if u.get("obiettivo") and righe else None
+    posizione = u.get("posizione")
+    riga = next((x for x in righe if x.get("nome") == club), None)
+    for codice, vero in (
+            ("campione", campione),
+            ("primo", bool(righe) and righe[0].get("nome") == club),
+            ("coppa", coppa),
+            ("doppietta", campione and coppa),
+            ("impresa", campione and previsto is not None and previsto > len(righe) / 2),
+            ("rimonta", campione and bool(r.get("playoff")) and (posizione or 0) >= 4),
+            ("oltre", previsto is not None and posizione is not None and posizione <= previsto - 5),
+            ("imbattibile", riga is not None and riga.get("g", 0) >= 2 * (len(righe) - 1) - 2 and riga.get("p", 99) <= 2),
+            ("fiducia", (u.get("fiducia_dopo") or 0) >= 90),
+            ("pallone", mio(premi.get("giocatore"))),
+            ("bomber", bool(r.get("marcatori")) and r["marcatori"][0].get("club") == club),
+            ("vivaio", mio(premi.get("giovane"))),
+            ("panchina", mio(premi.get("tecnico"))),
+            ("ideale", sum(mio(x) for linea in premi.get("squadra", []) for x in linea) >= 4),
+            ("bandiera", i >= 4 and all((storia[j].get("utente") or {}).get("club") == club for j in range(i - 4, i + 1))),
+            ("veterano", i >= 9)):
+        if vero:
+            fatti.add(codice)
+    return [k for k, _, _ in TRAGUARDI if k in fatti]
+
+
 def _posto_previsto(obiettivo, n):
     """Il posto previsto a inizio stagione: il centro dell'obiettivo (posizione prevista ± 2), anche quando
     l'intervallo è tagliato in cima o in fondo alla classifica."""
@@ -330,6 +386,9 @@ class Lega:
         self.lotteria = None         # LEG130: l'estrazione del draft in corso
         self.lotterie = []           # LEG130: tutte le estrazioni della carriera
         self.prossima_classe = None  # LEG124: classe del draft della prossima estate
+        self.da_seguire = []         # LEG135: giocatori che l'utente segue (id, nell'ordine in cui li ha aggiunti)
+        self.traguardi = {}          # LEG136: codice del traguardo -> stagione in cui l'ha ottenuto
+        self.diretta = []            # LEG134: le partite dell'utente giocate con l'ultimo «gioca una giornata»
         scambi.AL_ESEGUI = self._registra_scambio
         self.ultima_classifica = list(ordine)
         self.ordine_annuale = list(ordine)
@@ -449,6 +508,13 @@ class Lega:
             self.campionato.segui = {self.utente}   # dettaglio delle partite dell'utente (scheda partita)
         if not hasattr(self, "movimenti"):   # salvataggi di prima della LEG123-LEG128
             self.movimenti, self.archivio_draft = [], []
+        if not hasattr(self, "da_seguire"):   # salvataggi di prima della LEG134-LEG136
+            self.da_seguire, self.diretta = [], []
+        if not hasattr(self, "traguardi"):   # i traguardi delle stagioni già giocate si ricavano dalla Storia
+            self.traguardi = {}
+            for i, r in enumerate(self.storia):
+                for k in _traguardi_di(self.storia, i):
+                    self.traguardi.setdefault(k, r["stagione"])
         if not hasattr(self, "prossima_classe"):
             self.prossima_classe = None
             if self.fase in ("pre_stagione", "stagione", "meta_stagione", "fine_stagione"):
@@ -1074,6 +1140,7 @@ class Lega:
         if self.fase != "stagione":
             raise ValueError("Ora non si gioca")
         c = self.campionato
+        self.diretta = []
         while not c.finito:
             if c.a_meta and not self.meta_fatta:
                 self.fase = "meta_stagione"
@@ -1085,7 +1152,8 @@ class Lega:
             self._dopo_giornata()
             if avanzamento is not None:
                 avanzamento(c.numero_giornata, len(c.giornate))
-            if fino == "giornata":
+            if fino == "giornata":   # LEG134: la partita di campionato e poi quella di coppa della settimana
+                self.diretta = self._partite_utente(c.ultima) + self._partite_utente((c.ultima_coppa or {}).get("partite", []))
                 break
         if c.finito:
             if self.regole.playoff and c.playoff is None:
@@ -1112,15 +1180,21 @@ class Lega:
             raise ValueError("Ora non si giocano i playoff")
         c = self.campionato
         P = c.playoff
+        self.diretta = []
         while not P.finito:
             giornata = c.gioca_playoff()
             self._dopo_playoff(giornata)
             if avanzamento is not None:
                 avanzamento(P.giocate, P.giornate, f"Playoff: {giornata['nome'].lower()}")
             if fino == "giornata":
+                self.diretta = self._partite_utente(giornata["partite"])
                 break
         if P.finito:
             self._chiudi_stagione()
+
+    def _partite_utente(self, partite):
+        """LEG134: le chiavi delle partite dell'utente con il dettaglio conservato (per la diretta)."""
+        return [m["chiave"] for m in partite if self.utente in (m["casa"], m["ospite"]) and m.get("chiave")]
 
     @staticmethod
     def _nome_gara(nome, gara):
@@ -1488,11 +1562,18 @@ class Lega:
         record["utente"]["fiducia_dopo"] = 0 if esonerato else round(u.direttore.fiducia)
         record["utente"]["esonerato"] = esonerato and self.esonero
         self.storia.append(record)
+        nuovi = [k for k in _traguardi_di(self.storia, len(self.storia) - 1) if k not in self.traguardi]   # LEG136
+        for k in nuovi:
+            self.traguardi[k] = self.stagione
+        record["traguardi"] = [NOMI_TRAGUARDI[k] for k in nuovi]
         self.notizia(f"{record['campione']} vince i playoff ed è campione della stagione {self.stagione}." if po
                      else f"{record['campione']} vince la stagione {self.stagione}.", "lega")
         self.notizia(f"{self.nome(self.utente)} chiude al {posizione}° posto (obiettivo {obiettivo[0]}°–{obiettivo[1]}°).",
                      "utente")
         self._notizie_premi(premi)
+        testi = {k: testo for k, _, testo in TRAGUARDI}
+        for k in nuovi:
+            self.notizia(f"Traguardo raggiunto: {NOMI_TRAGUARDI[k]}. {testi[k]}", "utente")
         self.riepilogo = record
         if esonerato and not self.esonero:  # modalità senza esonero (LEG35): resta con fiducia zero
             u.direttore, u.peso_futuro = direttori[self.utente], 0.5
@@ -2168,6 +2249,56 @@ class Lega:
                                "club": [self.utente], "testo": f"{g.nome} rinnova in anticipo per {nuovo['anni']} "
                                                               f"stagioni a {_crediti(nuovo['stipendio'])} crediti"})
 
+    # ------------------------------------------------------------ giocatori da seguire (LEG135)
+    def segui_giocatore(self, id_):
+        """Aggiunge il giocatore alla lista da seguire, o lo toglie se c'è già."""
+        if id_ not in self.per_id:
+            raise ValueError("Giocatore sconosciuto")
+        if id_ in self.da_seguire:
+            self.da_seguire.remove(id_)
+        elif len(self.da_seguire) >= MASSIMO_DA_SEGUIRE:
+            raise ValueError(f"Segui al massimo {MASSIMO_DA_SEGUIRE} giocatori: togline qualcuno dalla lista")
+        else:
+            self.da_seguire.append(id_)
+
+    def vista_seguiti(self):
+        """I giocatori seguiti, dal più recente: stima, contratto, prezzo e dove sono adesso."""
+        classe = {g.id for g in (self.prossima_classe or [])}
+        al_draft = {g.id for g in self.candidati.rimasti()} if self.candidati is not None and self.fase in (
+            "draft_iniziale", "draft") else set()
+        liberi = {g.id for g in self.liberi}
+        statistiche = self.statistiche()
+        righe = []
+        for id_ in reversed(self.da_seguire):
+            g = self.per_id.get(id_)
+            if g is None:
+                continue
+            d = self.breve(g, statistiche)
+            if g.ritirato:
+                d["dove"] = "si è ritirato"
+            elif g.squadra == self.utente:
+                d["dove"] = "nel tuo club"
+            elif g.squadra is not None:
+                d["dove"], d["prezzo"] = self.nome(g.squadra), self._prezzo(g)
+            elif id_ in al_draft:
+                d["dove"] = "candidato al draft"
+            elif id_ in classe:
+                d["dove"] = "nella classe del prossimo draft"
+            elif id_ in liberi:
+                d["dove"] = "svincolato"
+            else:
+                d["dove"] = "senza club"
+            righe.append(d)
+        return {"giocatori": righe, "massimo": MASSIMO_DA_SEGUIRE,
+                "finestra": getattr(self, "finestra_scambi", None) is not None and self.fase in self.FASI_SCAMBI}
+
+    def vista_traguardi(self):
+        """LEG136: tutti i traguardi, con la stagione in cui sono stati ottenuti (None se non ancora).
+        Senza playoff la rimonta non si può ottenere: resta solo se è già stata raggiunta."""
+        return [{"codice": k, "nome": nome, "testo": testo, "stagione": self.traguardi.get(k)}
+                for k, nome, testo in TRAGUARDI
+                if k != "rimonta" or self.regole.playoff or k in self.traguardi]
+
     def vista_prossima_classe(self):
         """LEG124: la classe del prossimo draft, con quello che il club ne sa adesso."""
         classe = self.prossima_classe
@@ -2289,6 +2420,7 @@ class Lega:
                   "stagioni_lega": g.stagioni_in_rosa, "stagioni_titolare": g.stagioni_titolare,
                   "carriera": [[s, self.nome(c), *resto] for s, c, *resto in self.carriere.get(g.id, [])],
                   "premi": self._premi_di(g.id),   # LEG131
+                  "seguito": g.id in self.da_seguire,   # LEG135
                   "storia_inf": self.storia_infortuni.get(g.id, [])})   # LEG109
         scheda = DATI.schede.get(g.id)
         if scheda is not None:
@@ -2857,6 +2989,7 @@ class Lega:
              "staff": self.staff_club(self.utente), "rapporto": self.vista_rapporto(), "cassa": self.vista_cassa(),
              "allenamento": self.allenamento_vista() if fase not in self.FASI_SENZA_ALLENAMENTO else None,
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
+             "da_seguire": list(self.da_seguire), "diretta": list(self.diretta),   # LEG135, LEG134
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre],
              "finestra": getattr(self, "finestra_scambi", None) is not None and fase in self.FASI_SCAMBI,
              "prossima_classe": len(self.prossima_classe) if self.prossima_classe else 0,
@@ -2962,7 +3095,7 @@ def ripristina(dati):
 
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
                       "notizie", "tecnico", "coppa", "playoff", "partita", "tabellone_draft", "prossima_classe", "mercato_cerca",
-                      "movimenti", "contratti", "sempre"}
+                      "movimenti", "contratti", "sempre", "seguiti", "traguardi"}
 
 
 def api(comando, argomenti="{}", avanzamento=None):
@@ -3008,6 +3141,8 @@ def api(comando, argomenti="{}", avanzamento=None):
             "mercato_cerca": lambda: L.mercato_cerca(a),
             "movimenti": lambda: L.vista_movimenti(a.get("club"), a.get("stagione"), a.get("tipo")),
             "contratti": lambda: L.vista_contratti(),
+            "seguiti": lambda: L.vista_seguiti(),
+            "traguardi": lambda: L.vista_traguardi(),
         }
         if comando in letture:
             return _risposta(letture[comando](), False)
@@ -3050,6 +3185,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "avanza_draft": lambda: L.avanza_draft(a.get("modo", "una")),
             "rinnova_anticipato": lambda: L.rinnova_anticipato(a["id"]),
             "discorso": lambda: L.discorso(a["tono"]),
+            "segui_giocatore": lambda: L.segui_giocatore(a["id"]),
         }
         if comando == "proponi_scambio":
             accetta, motivo, contro = L.proponi_scambio(a["club"], a.get("dai", []), a.get("ricevi", []))

@@ -451,3 +451,42 @@ tr.riserva td { color: var(--tenue); }
 /* la stagione come immagine da condividere */
 .immagine-stagione { display: block; width: 100%; height: auto; margin-top: 14px; border-radius: 16px; border: 1px solid var(--bordo); }
 a.bottone { text-decoration: none; }
+
+/* Partita in diretta (LEG134) */
+/* la diretta occupa tutto il foglio: dietro non si legge la classifica già aggiornata */
+.foglio-corpo:has(#d-eventi) { height: 90vh; height: 90dvh; }
+.spunta { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--tenue); }
+.spunta input { width: 18px; height: 18px; accent-color: var(--verde); margin: 0; }
+.in-diretta { color: var(--rosso); }
+.in-diretta::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--rosso); margin-right: 5px; vertical-align: 1px; animation: battito 1.2s infinite; }
+@keyframes battito { 50% { opacity: .25; } }
+.diretta-tempo { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; }
+.diretta-tempo b { min-width: 52px; font-variant-numeric: tabular-nums; }
+.diretta-tempo .traccia { flex: 1; height: 6px; border-radius: 999px; background: #e8edea; overflow: hidden; }
+.diretta-tempo .traccia div { height: 100%; width: 0; background: var(--verde); border-radius: 999px; transition: width .25s linear; }
+.evento.neutro { color: var(--tenue); font-weight: 600; }
+.evento.gol-nuovo { animation: gol-nuovo 1.6s ease-out; font-weight: 700; }
+@keyframes gol-nuovo { from { background: var(--verde-chiaro); } to { background: transparent; } }
+.punteggio.lampo { animation: lampo .9s ease-out; }
+@keyframes lampo { 30% { color: var(--verde); transform: scale(1.18); } }
+
+/* Giocatori da seguire (LEG135) */
+.stella { color: var(--giallo); }
+.testa-giocatore .segui { margin: 0 0 8px; }
+.segui.attiva { color: var(--testo); border-color: var(--giallo); background: rgba(212, 160, 23, .14); }
+
+/* Traguardi (LEG136) */
+.traguardo { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--bordo); }
+.traguardo:last-child { border-bottom: 0; }
+.traguardo > div { flex: 1; min-width: 0; }
+.traguardo small { color: var(--tenue); white-space: nowrap; }
+.medaglia { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: 15px;
+  background: var(--carta2); color: var(--bordo-forte); border: 1px solid var(--bordo); }
+.traguardo.fatto .medaglia { background: rgba(212, 160, 23, .2); color: var(--giallo); border-color: rgba(212, 160, 23, .45); }
+.traguardi-mancanti summary { cursor: pointer; padding: 8px 0 2px; color: var(--tenue); font-weight: 600; }
+.traguardi-mancanti .traguardo { opacity: .75; }
+@media (prefers-color-scheme: dark) {
+  .diretta-tempo .traccia { background: #26302b; }
+  .evento.gol-nuovo { animation-name: gol-nuovo-scuro; }
+  @keyframes gol-nuovo-scuro { from { background: rgba(15, 122, 67, .35); } to { background: transparent; } }
+}

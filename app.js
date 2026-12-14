@@ -626,7 +626,7 @@ function voceGiocatore(g, destra = null) {
     g.offerta ? `<span class="etichetta verde">offerta ${num(g.offerta)}</span>` : "",
     g.piano ? `<span class="etichetta">${esc(g.piano)}</span>` : ""].join("");
   return `<button class="voce" data-giocatore="${esc(g.id)}">${posB(g.pos)}
-    <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}</div>
+    <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${seguito(g.id)}</div>
       <div class="dett">${g.intesa != null ? `${intesaB(g.intesa)} ` : ""}${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${esc(g.naz || "—")} · conoscenza ${g.con}</div>
       ${inf || extra ? `<div class="etichette-voce">${inf}${extra}</div>` : ""}</div>
     <div class="valore">${destra ?? `${g.min}–${g.max}<small>stima</small>`}</div></button>`;
@@ -779,6 +779,7 @@ function aggiornaVerso() {
 }
 document.addEventListener("change", (ev) => {
   if (ev.target.id === "m-dim") aggiornaVerso();
+  if (ev.target.id === "opz-diretta") localStorage.setItem(CHIAVE_DIRETTA, ev.target.checked ? "si" : "no");
   if (ev.target.id === "n-tetto") $("#n-tetto-libero").hidden = ev.target.value !== "Personalizzato";   // la cifra scelta a mano
   if (ev.target.id === "n-squadre") {
     const n = Number(ev.target.value), pos = $("#n-posizione");
@@ -917,7 +918,8 @@ function ufficioStagione() {
       ${riposa ? `<p class="piccolo">In questa giornata la tua squadra non gioca${p ? `: la prossima partita è alla giornata ${p.g}, ${p.casa ? "in casa con" : "a casa di"} ${esc(p.avv)}` : ""}.</p>` : ""}
       <p class="tenue piccolo">Mandato: ${esc(stato.mandato)}</p>
       <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">Gioca la giornata</button>
-        <button class="bottone secondario" data-azione="gioca-tutto">${stato.giornata < stato.giornate / 2 ? "Fino a metà stagione" : "Fino alla fine"}</button></div></div>
+        <button class="bottone secondario" data-azione="gioca-tutto">${stato.giornata < stato.giornate / 2 ? "Fino a metà stagione" : "Fino alla fine"}</button></div>
+      ${opzioneDiretta()}</div>
     <div id="ultima-giornata"></div>${cartaTattica()}${cartaAllenamento()}${cartaRapporto()}`;
 }
 
@@ -990,7 +992,8 @@ function ufficioPlayoff() {
         <div class="cifra parola"><b>${esc(p.primo)}</b><span>1° in campionato</span></div></div>
       <p class="piccolo">${testo}</p>
       <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">${vivo ? "Gioca la partita" : "Gioca la giornata"}</button>
-        <button class="bottone secondario" data-azione="gioca-tutto">Fino alla fine</button></div></div>
+        <button class="bottone secondario" data-azione="gioca-tutto">Fino alla fine</button></div>
+      ${vivo ? opzioneDiretta() : ""}</div>
     ${htmlPlayoff(p)}${vivo ? cartaTattica() : ""}`;
 }
 function legaPlayoff(p) {
@@ -1052,11 +1055,24 @@ function riepilogo(r) {
       ${r.playoff ? `<p class="piccolo">Playoff: ${u.playoff === "campione" ? "<b>hai vinto il titolo</b>" : u.playoff ? `ti sei fermato ${FERMATO[u.playoff] || u.playoff}` : "non li hai giocati"}.</p>` : ""}
       <p class="tenue piccolo">Tecnico: ${esc(u.tecnico)} · mandato: ${esc(u.mandato)}</p>
       <div class="bottoni"><button class="bottone secondario" data-azione="condividi-stagione" data-stagione="${r.stagione}">Condividi la stagione</button></div></div>
+    ${r.traguardi && r.traguardi.length ? `<div class="carta"><h3 style="margin-top:0">Traguardi raggiunti</h3><p class="etichette" style="margin-bottom:0">${r.traguardi.map((n) => `<span class="etichetta premio">★ ${esc(n)}</span>`).join("")}</p></div>` : ""}
     ${r.playoff ? htmlPlayoff(r.playoff) : ""}
     ${htmlPremi(r)}
     ${cartaAndamento("Andamento in campionato", u.andamento, r.classifica.length, u.obiettivo)}
     <h3>Classifica finale</h3><div class="carta">${tabellaClassifica(r.classifica, 0, u.obiettivo)}</div>
     <h3>Marcatori</h3><div class="carta">${r.marcatori.map((m, i) => `<div class="piccolo">${i + 1}. <a data-giocatore="${esc(m.id)}">${esc(m.nome)}</a> <span class="tenue">${esc(m.club)}</span> — ${m.gol} gol</div>`).join("")}</div>`;
+}
+
+// ------------------------------------------------------------ traguardi della carriera (LEG136)
+function cartaTraguardi(lista) {
+  if (!lista || !lista.length) return "";
+  const fatti = lista.filter((t) => t.stagione != null).sort((a, b) => a.stagione - b.stagione);
+  const voce = (t) => `<div class="traguardo ${t.stagione != null ? "fatto" : ""}"><span class="medaglia">★</span>
+      <div><b>${esc(t.nome)}</b><div class="tenue piccolo">${esc(t.testo)}</div></div>${t.stagione != null ? `<small>stagione ${t.stagione}</small>` : ""}</div>`;
+  const mancano = lista.filter((t) => t.stagione == null);
+  return `<div class="carta"><h3 style="margin-top:0">Traguardi · ${fatti.length} su ${lista.length}</h3>
+      ${fatti.length ? fatti.map(voce).join("") : '<p class="tenue piccolo">Nessun traguardo ancora: li ottieni a fine stagione.</p>'}
+      ${mancano.length ? `<details class="traguardi-mancanti"><summary>Da raggiungere (${mancano.length})</summary>${mancano.map(voce).join("")}</details>` : ""}</div>`;
 }
 
 // ------------------------------------------------------------ premi di fine stagione (LEG131)
@@ -1551,7 +1567,33 @@ function legaSempre(s) {
 }
 
 // ------------------------------------------------------------ mercato (LEG125-LEG128)
-const SEZIONI_MERCATO = [["cerca", "Cerca"], ["trattative", "Le mie trattative"], ["contratti", "Contratti"], ["movimenti", "Movimenti della lega"]];
+const SEZIONI_MERCATO = [["cerca", "Cerca"], ["seguiti", "Da seguire"], ["trattative", "Le mie trattative"], ["contratti", "Contratti"], ["movimenti", "Movimenti della lega"]];
+// LEG135: la stella accanto al nome di chi segui, nelle liste
+const seguito = (id) => (stato && stato.da_seguire && stato.da_seguire.includes(id) ? ' <span class="stella" title="Lo segui">★</span>' : "");
+
+async function seguiGiocatore(el) {
+  let s;
+  try { s = await chiama("segui_giocatore", { id: el.dataset.id }); } catch (e) { return avviso(e.message); }
+  stato = s;
+  const dentro = stato.da_seguire.includes(el.dataset.id);
+  el.classList.toggle("attiva", dentro);
+  el.textContent = dentro ? "★ Lo segui" : "☆ Segui";
+  if ($("#seguiti-elenco")) mercatoSeguiti($("#mercato-corpo")).catch(() => {});
+}
+
+async function mercatoSeguiti(box) {
+  const r = await chiama("seguiti");
+  const riga = (g) => `<div class="voce toccabile" data-giocatore="${esc(g.id)}">${posB(g.pos)}
+      <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}</div>
+        <div class="dett">${esc(g.dove)} · ${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""}${g.club != null && g.club !== stato.utente ? ` · ${num(g.stip)} × ${stagioni(g.anni)} · prezzo ~${num(g.prezzo, 1)} cr` : ""}</div>
+        ${g.pres != null ? `<div class="dett">${g.pres} presenze · ${g.gol} gol · ${g.ass} assist${g.voto ? ` · voto ${num(g.voto, 2)}` : ""}</div>` : ""}
+        ${g.bloc ? '<div class="etichette-voce"><span class="etichetta">non scambiabile ora</span></div>' : ""}</div>
+      <div class="valore">${g.min}–${g.max}<small>stima</small>
+        ${r.finestra && g.club != null && g.club !== stato.utente && !g.bloc ? `<button class="bottone piccolo" data-azione="tratta" data-n="${g.club}" data-id="${esc(g.id)}">Tratta</button>` : ""}</div></div>`;
+  box.innerHTML = `<div class="carta"><p class="piccolo" style="margin:0">Segui fino a ${r.massimo} giocatori di altri club, del draft o svincolati: apri la scheda e tocca «☆ Segui».
+      Qui li ritrovi con stima, contratto, prezzo e statistiche della stagione; nelle liste hanno una ★ accanto al nome.</p></div>
+    <div id="seguiti-elenco" class="lista">${r.giocatori.length ? r.giocatori.map(riga).join("") : '<div class="vuoto">Non segui ancora nessun giocatore</div>'}</div>`;
+}
 let sezioneMercato = "cerca";
 let filtroMercato = { ruolo: "", pos: "", eta_max: "", stima_min: "", club: "", prezzo_max: "", testo: "", ordine: "stima" };
 let filtroMovimenti = { club: "", stagione: "", tipo: "" };
@@ -1566,7 +1608,7 @@ function testaMercato() {
 }
 
 async function vistaMercato(v) {
-  const sezioni = { cerca: mercatoCerca, trattative: mercatoTrattative, contratti: mercatoContratti, movimenti: mercatoMovimenti };
+  const sezioni = { cerca: mercatoCerca, seguiti: mercatoSeguiti, trattative: mercatoTrattative, contratti: mercatoContratti, movimenti: mercatoMovimenti };
   v.innerHTML = testaMercato() + `<div id="mercato-corpo"><div class="vuoto">Carico…</div></div>`;
   try { await sezioni[sezioneMercato]($("#mercato-corpo")); } catch (e) { avviso(e.message); }
 }
@@ -1603,7 +1645,7 @@ async function caricaMercato() {
   const el = $("#mercato-elenco");
   if (mia !== richiestaMercato || !el) return;
   el.innerHTML = r.giocatori.length ? aPezzi(r.giocatori.map((g) => `<div class="voce toccabile" data-giocatore="${esc(g.id)}">${posB(g.pos)}
-      <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}</div>
+      <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${seguito(g.id)}</div>
         <div class="dett">${esc(g.nome_club)} · ${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${stagioni(g.anni)} · prezzo ~${num(g.prezzo, 1)} cr</div>
         ${g.bloc ? '<div class="etichette-voce"><span class="etichetta">non scambiabile ora</span></div>' : ""}</div>
       <div class="valore">${g.min}–${g.max}<small>stima</small>
@@ -1676,8 +1718,10 @@ let vistaStoria = false;
 let storiaVista = [];   // le stagioni della Storia, per riaprirne il riepilogo
 async function vistaNotizie(v) {
   if (vistaStoria) {
-    const storia = storiaVista = await chiama("storia");
+    const [storia, traguardi] = await Promise.all([chiama("storia"), chiama("traguardi")]);
+    storiaVista = storia;
     v.innerHTML = `<div class="filtri"><button class="chip" data-azione="notizie">Notizie</button><button class="chip attiva">Storia</button></div>
+      ${cartaTraguardi(traguardi)}
       ${storia.length ? `<p class="tenue piccolo">Tocca una stagione per rivederla: premi, squadra della stagione, andamento e classifica.</p>` : ""}
       ${storia.length ? storia.map((r, i) => [r, i]).reverse().map(([r, i]) => `<div class="carta toccabile stagione-storia" data-azione="rivedi-stagione" data-i="${i}"><b>Stagione ${r.stagione}</b> · campione ${esc(r.campione)}${r.coppa ? ` · coppa ${esc(r.coppa)}` : ""}<br>
         <span class="tenue piccolo">${esc(r.utente.club)}: ${r.utente.posizione}° (obiettivo ${r.utente.obiettivo[0]}°–${r.utente.obiettivo[1]}°),
@@ -1700,6 +1744,126 @@ function barre(voci, max = 100) {
 // Scheda di una partita giocata: statistiche, minuti e voti di ogni giocatore, cronaca
 const ICONE_EVENTO = { gol: "⚽", giallo: '<span class="cartellino"></span>', rosso: '<span class="cartellino rosso"></span>',
   infortunio: '<span class="croce">✚</span>', cambio: '<span class="cambio">⇄</span>' };
+function rigaEvento(p, e) {
+  return `<div class="evento lato${e.lato}"><span class="minuto">${e.min}'</span>
+      <span class="segno" style="background:${p.squadre[e.lato].colori[0]}"></span>${ICONE_EVENTO[e.tipo] || ""} <span>${esc(e.testo)}</span></div>`;
+}
+
+// ------------------------------------------------------------ partita in diretta (LEG134)
+// Dopo «Gioca la giornata» la tua partita scorre minuto per minuto con gli eventi della cronaca; poi quella di coppa.
+const CHIAVE_DIRETTA = "atl-diretta";
+const VELOCITA = [1, 2, 4];
+const direttaAccesa = () => localStorage.getItem(CHIAVE_DIRETTA) !== "no";
+let diretta = null;   // { p, resto, minuto, fine, fatti, gol, velocita, timer }
+
+function opzioneDiretta() {
+  return `<label class="spunta piccolo"><input type="checkbox" id="opz-diretta" ${direttaAccesa() ? "checked" : ""}> Segui la tua partita in diretta</label>`;
+}
+
+async function giocaGiornata() {
+  const s = await azione("gioca", { fino: "giornata" }, "Si gioca…");
+  window.scrollTo(0, 0);
+  if (s && s.diretta && s.diretta.length && direttaAccesa()) return avviaDiretta(s.diretta.slice());
+}
+
+async function avviaDiretta(chiavi) {
+  const chiave = chiavi.shift();
+  let p;
+  try { p = await chiama("partita", { chiave }); } catch (e) { return; }
+  if (diretta) clearTimeout(diretta.timer);
+  diretta = { p, resto: chiavi, minuto: 0, fine: Math.max(p.dts ? 120 : 90, ...p.eventi.map((e) => e.min)), fatti: 0,
+    gol: [0, 0], velocita: diretta ? diretta.velocita : 1, timer: null };
+  const [A, B] = p.squadre;
+  const lato = (s) => `<div class="${s.n === p.utente ? "mia" : ""}">${stemma(s.colori, s.nome)}<span>${esc(s.nome)}</span></div>`;
+  apriFoglio(`<p class="tenue piccolo" style="margin:0 0 6px">${esc(p.titolo)} · <b class="in-diretta">in diretta</b></p>
+    <div class="tabellino">${lato(A)}<div class="punteggio" id="d-ris">0–0</div>${lato(B)}</div>
+    <div class="diretta-tempo"><b id="d-min">0'</b><div class="traccia"><div id="d-barra"></div></div></div>
+    <div class="carta" id="d-eventi"><div class="evento neutro"><span class="minuto">0'</span><span>Fischio d'inizio</span></div></div>
+    <div class="bottoni" id="d-bottoni"><button class="bottone secondario" data-azione="diretta-veloce">Velocità ×${diretta.velocita}</button>
+      <button class="bottone" data-azione="diretta-fine">Vai alla fine</button></div>`);
+  diretta.timer = setTimeout(passoDiretta, 700);
+}
+
+// Un minuto alla volta: gli eventi di quel minuto in cima alla cronaca, una pausa sui gol, l'intervallo e i supplementari
+function passoDiretta() {
+  const d = diretta;
+  if (!d || !$("#d-min") || $("#foglio").hidden) return;   // foglio chiuso o cambiato: la diretta si ferma
+  d.minuto++;
+  let pausa = 0;
+  while (d.fatti < d.p.eventi.length && d.p.eventi[d.fatti].min <= d.minuto) {
+    const e = d.p.eventi[d.fatti++];
+    if (e.tipo === "gol") { d.gol[e.lato]++; pausa = Math.max(pausa, 1600); }
+    else pausa = Math.max(pausa, 500);
+    eventoDiretta(rigaEvento(d.p, e), e.tipo === "gol");
+  }
+  if (d.minuto === 45 || d.minuto === 90) pausa = Math.max(pausa, separaTempi(d, d.minuto + 1) ? 900 : 0);
+  aggiornaDiretta();
+  if (d.minuto >= d.fine) return finaleDiretta();
+  d.timer = setTimeout(passoDiretta, (260 + pausa) / d.velocita);
+}
+
+// Intervallo e supplementari, una volta sola, prima di un evento (o di un minuto) che viene dopo
+function separaTempi(d, min) {
+  let fatto = false;
+  if (min > 45 && !d.intervallo) { d.intervallo = fatto = true; eventoDiretta(rigaNeutra(45, "Fine del primo tempo")); }
+  if (min > 90 && d.p.dts && !d.supplementari) { d.supplementari = fatto = true; eventoDiretta(rigaNeutra(90, "Si va ai supplementari")); }
+  return fatto;
+}
+const rigaNeutra = (min, testo) => `<div class="evento neutro"><span class="minuto">${min}'</span><span>${testo}</span></div>`;
+function eventoDiretta(html, gol = false) {
+  const box = $("#d-eventi");
+  if (!box) return;
+  box.insertAdjacentHTML("afterbegin", html);
+  if (gol) box.firstElementChild.classList.add("gol-nuovo");
+}
+function aggiornaDiretta() {
+  const d = diretta;
+  if (!$("#d-min")) return;
+  $("#d-min").textContent = `${Math.min(d.minuto, d.fine)}'`;
+  $("#d-barra").style.width = `${Math.min(100, (100 * d.minuto) / d.fine)}%`;
+  const ris = `${d.gol[0]}–${d.gol[1]}`;
+  if ($("#d-ris").textContent !== ris) { $("#d-ris").textContent = ris; $("#d-ris").classList.remove("lampo"); void $("#d-ris").offsetWidth; $("#d-ris").classList.add("lampo"); }
+}
+
+function velocitaDiretta(el) {
+  if (!diretta) return;
+  diretta.velocita = VELOCITA[(VELOCITA.indexOf(diretta.velocita) + 1) % VELOCITA.length];
+  el.textContent = `Velocità ×${diretta.velocita}`;
+}
+
+function fineDiretta() {
+  const d = diretta;
+  if (!d || d.finita || !$("#d-min")) return;
+  clearTimeout(d.timer);
+  while (d.fatti < d.p.eventi.length) {
+    const e = d.p.eventi[d.fatti++];
+    separaTempi(d, e.min);
+    if (e.tipo === "gol") d.gol[e.lato]++;
+    eventoDiretta(rigaEvento(d.p, e));
+  }
+  separaTempi(d, d.fine + 1);
+  d.minuto = d.fine;
+  aggiornaDiretta();
+  finaleDiretta();
+}
+
+function finaleDiretta() {
+  const d = diretta, p = d.p;
+  clearTimeout(d.timer);
+  d.finita = true;
+  d.gol = [...p.gol];
+  aggiornaDiretta();
+  $("#d-min").textContent = "Finale";
+  const etichetta = document.querySelector(".in-diretta");
+  if (etichetta) { etichetta.textContent = "finita"; etichetta.className = ""; }
+  const extra = [p.dts ? "dopo i supplementari" : "", p.rigori ? `${p.rigori[0]}–${p.rigori[1]} ai rigori` : ""].filter(Boolean).join(", ");
+  eventoDiretta(rigaNeutra(d.fine, `Fine della partita${extra ? ": " + extra : ""}`));
+  const prossima = d.resto[0];
+  $("#d-bottoni").innerHTML = `${prossima ? `<button class="bottone" data-azione="diretta-prossima">Segui la partita di ${prossima.startsWith("k") ? "coppa" : "playoff"}</button>` : ""}
+    <button class="bottone secondario" data-partita="${esc(d.p.chiave)}">Scheda della partita</button>
+    <button class="bottone secondario" data-chiudi>Chiudi</button>`;
+}
+
 async function mostraPartita(chiave) {
   let p;
   try { p = await chiama("partita", { chiave }); } catch (e) { return avviso(e.message); }
@@ -1723,8 +1887,7 @@ async function mostraPartita(chiave) {
     return `<h3>${stemma(s.colori, s.nome)} ${esc(s.nome)}</h3><div class="carta"><table>
       <tr><th></th><th class="club">Giocatore</th><th></th><th>Min</th><th>Voto</th></tr>${righe.join("")}</table></div>`;
   };
-  const eventi = p.eventi.map((e) => `<div class="evento lato${e.lato}"><span class="minuto">${e.min}'</span>
-      <span class="segno" style="background:${p.squadre[e.lato].colori[0]}"></span>${ICONE_EVENTO[e.tipo] || ""} <span>${esc(e.testo)}</span></div>`).join("");
+  const eventi = p.eventi.map((e) => rigaEvento(p, e)).join("");
   const utente = (s) => (s.n === p.utente ? "mia" : "");
   apriFoglio(`<p class="tenue piccolo" style="margin:0 0 6px">${esc(p.titolo)}</p>
     <div class="tabellino"><div class="${utente(A)}">${stemma(A.colori, A.nome)}<span>${esc(A.nome)}</span></div>
@@ -1821,8 +1984,9 @@ async function mostraGiocatore(id) {
     + (g.squal_coppa ? `<span class="etichetta rossa">squalificato in coppa: ${giornate(g.squal_coppa)}</span>` : "")
     + (g.diff ? `<span class="etichetta gialla">diffidato: al prossimo giallo salta una giornata</span>` : "");
   const fisico = [g.piede ? "piede " + esc(PIEDI[g.piede] || g.piede) : "", g.altezza ? g.altezza + " cm" : ""].filter(Boolean).join(" · ");
+  const segui = mio ? "" : `<button class="bottone secondario piccolo segui ${g.seguito ? "attiva" : ""}" data-azione="segui" data-id="${esc(g.id)}">${g.seguito ? "★ Lo segui" : "☆ Segui"}</button>`;
   apriFoglio(`<div class="testa-giocatore">${campoPosizione(g.pos, g.sec, g.piede)}
-    <h2>${esc(g.nome)} ${fasciaB(g.fascia)}</h2>
+    <h2>${esc(g.nome)} ${fasciaB(g.fascia)}</h2>${segui}
     <div class="ruoli">${posB(g.pos)} <b>${esc(g.nome_pos)}</b>${g.sec.length ? ` <span class="tenue">anche</span> ${g.sec.map(posB).join(" ")}` : ""}</div>
     <p class="tenue piccolo">${g.eta} anni · ${esc(g.naz || "—")}${g.anno ? " · nato nel " + g.anno : ""}${fisico ? "<br>" + fisico : ""}</p>
     ${sal || g.piano ? `<p class="etichette">${sal}${g.piano ? `<span class="etichetta">piano: ${esc(g.piano)}</span>` : ""}</p>` : ""}</div>
@@ -1906,7 +2070,8 @@ const GUIDA = [
       <li>Gli <b>osservatori</b> guardano tutta la classe del draft e hanno degli incarichi, tanti quanti gli altri club: ogni incarico stringe la stima di un giocatore.
         Il capo osservatore rende di più nel suo reparto di specialità.</li>
       <li>I giovani restano sempre un po' incerti: il loro futuro non è mai sicuro.</li>
-      <li>L'<b>analista</b> segnala chi rende più di quanto lo stimi.</li></ul>`],
+      <li>L'<b>analista</b> segnala chi rende più di quanto lo stimi.</li>
+      <li>Con <b>☆ Segui</b> nella scheda metti un giocatore nella lista «Da seguire» del Mercato (fino a 40): lo ritrovi con stima, contratto, prezzo e statistiche, e nelle liste ha una ★.</li></ul>`],
   ["Tetto ingaggi, cassa e contratti", `
     <p>I conti sono due, separati.</p>
     <p><b>Tetto ingaggi</b>: il massimo degli stipendi dei giocatori, uguale per tutti i club. Si sceglie alla creazione: stretto (pari al monte ingaggi medio della lega),
@@ -1935,6 +2100,8 @@ const GUIDA = [
       In partita conta quella con i compagni vicini, fino a ±1,5 punti nel gioco di squadra: una squadra appena rifatta parte con poca intesa.</p>`],
   ["La stagione", `
     <ul><li>Giochi una giornata alla volta, oppure fino a metà stagione o alla fine. I risultati compaiono in cima all'Ufficio.</li>
+      <li>Con «Gioca la giornata» la tua partita va <b>in diretta</b>: gol, cartellini, cambi e infortuni minuto per minuto, poi quella di coppa se c'è.
+        Puoi accelerare o andare alla fine; la diretta si spegne togliendo la spunta sotto i bottoni.</li>
       <li><b>Priorità</b> della partita: massima (giocano i titolari anche se stanchi), normale, oppure turnover (riposa chi è stanco e i giovani giocano di più). In coppa ne scegli una a parte.</li>
       <li><b>Morale</b>, da 0 a 100: sale e scende con i risultati rispetto alle attese e vale da −0,4 a +0,3 punti per tutti i giocatori in campo.</li>
       <li>Un <b>discorso</b> alla squadra per girone: incoraggia, pretendi o togli pressione. Ognuno aiuta in certi momenti e si ritorce contro in altri.</li>
@@ -1960,7 +2127,9 @@ const GUIDA = [
     <p><b>Premi</b>: giocatore dell'anno, miglior giovane (fino a 21 anni), miglior portiere, miglior difensore e squadra della stagione in 4-3-3, per voto medio tra chi ha giocato almeno metà dei minuti.
       La rivelazione dell'anno è chi ha reso di più rispetto al voto che ci si aspettava dalla stima della lega, tra i meno stimati del suo ruolo.
       Poi il capocannoniere, il miglior assistman (più assist) e il tecnico dell'anno, quello che ha guadagnato più posti rispetto al previsto. Li ritrovi nella Storia e nella scheda di ogni giocatore.
-      Dal riepilogo puoi condividere la stagione come immagine.</p>`],
+      Dal riepilogo puoi condividere la stagione come immagine.</p>
+    <p><b>Traguardi</b>: 16 sfide della carriera (15 senza playoff), come vincere titolo e coppa nella stessa stagione, portare un club previsto nella metà bassa al titolo
+      o restare 5 stagioni di fila nello stesso club. Si controllano a fine stagione e li trovi nella Storia.</p>`],
   ["L'estate, passo per passo", `
     <ol><li><b>Tecnico e staff</b>: li confermi, rinnovi chi ha il contratto scaduto o scegli tra i liberi.</li>
       <li><b>Contratti in scadenza</b>: rinnovi chi entra nel tetto, usi opzione o prelazione sugli esordienti, oppure lasci andare.
@@ -2245,11 +2414,15 @@ async function immagineStagione(r) {
     y += h3 + 32;
   }
   scrivi(c, "All-Time League · i calciatori di tutte le epoche in una sola lega", W / 2, y + 22, { size: 22, peso: 600, colore: IMG.tenue, allinea: "center", max: W - P * 2 });
+  scrivi(c, indirizzoApp(), W / 2, y + 62, { size: 26, peso: 800, colore: IMG.verde, allinea: "center", max: W - P * 2 });
   const fine = document.createElement("canvas");
-  fine.width = W; fine.height = Math.ceil(y + 60);
+  fine.width = W; fine.height = Math.ceil(y + 100);
   fine.getContext("2d").drawImage(tela, 0, 0);
   return new Promise((ok) => fine.toBlob(ok, "image/png"));
 }
+
+// L'indirizzo da cui si apre l'app, senza https:// e senza la barra finale (albisiot.github.io/all-time-league)
+const indirizzoApp = () => (location.host + location.pathname).replace(/\/(index\.html)?$/, "");
 
 async function condividiStagione(s, dalFoglio) {
   const r = stagioneDa(s);
@@ -2343,7 +2516,11 @@ async function eseguiAzione(nome, el) {
       modulo: $("#m-modulo").value || null, dimensione: $("#m-dim").value || null,
       verso: Number($("#m-verso")?.value || 1), giovani: $("#m-giovani").checked,
     }, "Il tecnico valuta le richieste…");
-    case "gioca-giornata": return azione("gioca", { fino: "giornata" }, "Si gioca…").then(() => window.scrollTo(0, 0));
+    case "gioca-giornata": return giocaGiornata();
+    case "diretta-veloce": return velocitaDiretta(el);
+    case "diretta-fine": return fineDiretta();
+    case "diretta-prossima": return diretta && diretta.resto.length ? avviaDiretta(diretta.resto) : null;
+    case "segui": return seguiGiocatore(el);
     case "gioca-tutto": return azione("gioca", { fino: "tutto" }, "Si gioca…").then(() => window.scrollTo(0, 0));
     case "continua-meta": return azione("continua_meta");
     case "continua": return azione("continua", {}, "Comincia l'estate…");
