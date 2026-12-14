@@ -1029,9 +1029,112 @@ function riepilogo(r) {
       ${r.playoff ? `<p class="piccolo">Playoff: ${u.playoff === "campione" ? "<b>hai vinto il titolo</b>" : u.playoff ? `ti sei fermato ${FERMATO[u.playoff] || u.playoff}` : "non li hai giocati"}.</p>` : ""}
       <p class="tenue piccolo">Tecnico: ${esc(u.tecnico)} · mandato: ${esc(u.mandato)}</p></div>
     ${r.playoff ? htmlPlayoff(r.playoff) : ""}
+    ${htmlPremi(r)}
+    ${cartaAndamento("Andamento in campionato", u.andamento, r.classifica.length, u.obiettivo)}
     <h3>Classifica finale</h3><div class="carta">${tabellaClassifica(r.classifica, 0, u.obiettivo)}</div>
     <h3>Marcatori</h3><div class="carta">${r.marcatori.map((m, i) => `<div class="piccolo">${i + 1}. <a data-giocatore="${esc(m.id)}">${esc(m.nome)}</a> <span class="tenue">${esc(m.club)}</span> — ${m.gol} gol</div>`).join("")}</div>`;
 }
+
+// ------------------------------------------------------------ premi di fine stagione (LEG131)
+function htmlPremi(r) {
+  const p = r.premi;
+  if (!p) return "";
+  const tuo = (x) => Boolean(x && r.utente && x.club === r.utente.club);
+  const riga = (titolo, x, dett, attr) => (x ? `<div class="premio ${tuo(x) ? "mio" : ""}"><small>${titolo}</small>
+      <a ${attr}>${esc(x.nome)}</a> <span class="tenue">${esc(x.club)}</span>
+      <div class="tenue piccolo">${dett(x)}</div></div>` : "");
+  const gioc = (x) => `data-giocatore="${esc(x.id)}"`;
+  const numeri = (x) => `voto medio ${num(x.voto, 2)} · ${x.pres} presenze · ${x.gol} gol · ${x.assist} assist`;
+  const capo = r.marcatori && r.marcatori[0];
+  const tuoi = (p.squadra || []).flat().filter(tuo).length;
+  const squadra = p.squadra && p.squadra.length ? `<h3>Squadra della stagione · 4-3-3</h3><div class="carta campo">
+      ${p.squadra.map((l) => `<div class="linea-campo">${l.map((x) => `<div class="maglia ${tuo(x) ? "mia" : ""}" data-giocatore="${esc(x.id)}"><b>${x.pos}</b>${esc(x.nome.split(" ").slice(-1)[0])}<small>${num(x.voto, 2)}</small></div>`).join("")}</div>`).join("")}
+      <p class="tenue piccolo centro" style="margin:2px 0 0">Il voto medio più alto in ogni posizione${tuoi ? ". Con il bordo giallo i giocatori del tuo club" : ""}.</p></div>` : "";
+  return `<h3>Premi della stagione</h3><div class="carta">
+      ${riga("Giocatore dell'anno", p.giocatore, numeri, gioc(p.giocatore || {}))}
+      ${riga("Miglior giovane", p.giovane, (x) => `${x.eta} anni · ${numeri(x)}`, gioc(p.giovane || {}))}
+      ${riga("Miglior portiere", p.portiere, (x) => `voto medio ${num(x.voto, 2)} · ${x.pres} presenze`, gioc(p.portiere || {}))}
+      ${riga("Capocannoniere", capo, (x) => `${x.gol} gol · ${x.ass} assist`, gioc(capo || {}))}
+      ${riga("Tecnico dell'anno", p.tecnico, (x) => `previsto ${x.previsto}° a inizio stagione, ha chiuso ${x.posizione}°`, `data-tecnico="${esc((p.tecnico || {}).id || "")}"`)}
+      <p class="tenue piccolo" style="margin-bottom:0">Ai giocatori va il voto medio più alto tra chi ha giocato almeno metà dei minuti di campionato (giovani: fino a 21 anni).
+        Al tecnico, la scalata più grande rispetto al posto previsto per il suo club.</p></div>
+    ${squadra}`;
+}
+
+// ------------------------------------------------------------ andamento in classifica (LEG132)
+// La posizione dopo ogni giornata, 1° in alto; in giallo la zona dell'obiettivo. Toccando o trascinando il dito
+// sul grafico si legge la giornata.
+const GA = { W: 320, H: 150, L: 32, R: 30, T: 8, B: 22 };
+const gaX = (g, G) => GA.L + ((g - 1) / Math.max(1, G - 1)) * (GA.W - GA.L - GA.R);
+const gaY = (p, n) => GA.T + ((p - 1) / Math.max(1, n - 1)) * (GA.H - GA.T - GA.B);
+
+function graficoAndamento(andamento, n, obiettivo) {
+  const a = andamento || [];
+  const noti = a.map((p, i) => [i + 1, p]).filter(([, p]) => p != null);
+  if (noti.length < 2 || !n) return "";
+  const G = a.length, { W, H, L, R, T, B } = GA;
+  let d = "", unito = false;   // linea interrotta dove manca una giornata (salvataggi di prima)
+  a.forEach((p, i) => {
+    if (p == null) { unito = false; return; }
+    d += `${unito ? "L" : "M"}${gaX(i + 1, G).toFixed(1)},${gaY(p, n).toFixed(1)}`;
+    unito = true;
+  });
+  const righe = [...new Set([1, Math.round(n / 2), n])];
+  const giornate = [...new Set([1, Math.round(G / 2), G])];
+  let zona = "";
+  if (obiettivo) {
+    const y1 = Math.max(T, gaY(obiettivo[0] - 0.5, n)), y2 = Math.min(H - B, gaY(obiettivo[1] + 0.5, n));
+    zona = `<rect class="zona" x="${L}" y="${y1.toFixed(1)}" width="${W - L - R}" height="${(y2 - y1).toFixed(1)}"/>`;
+  }
+  const [ug, up] = noti[noti.length - 1];
+  const pos = noti.map(([, p]) => p);
+  const migliore = Math.min(...pos), peggiore = Math.max(...pos);
+  const titolo = `Andamento in classifica: ${noti[0][1]}° dopo la giornata ${noti[0][0]}, ${up}° dopo la giornata ${ug}; migliore ${migliore}°, peggiore ${peggiore}°`;
+  return `<div class="andamento" data-and="${esc(JSON.stringify(a))}" data-n="${n}">
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(titolo)}"><title>${esc(titolo)}</title>
+      ${zona}
+      ${righe.map((p) => `<line class="griglia" x1="${L}" x2="${W - R}" y1="${gaY(p, n).toFixed(1)}" y2="${gaY(p, n).toFixed(1)}"/><text class="asse" x="${L - 6}" y="${(gaY(p, n) + 4).toFixed(1)}" text-anchor="end">${p}°</text>`).join("")}
+      ${giornate.map((g) => `<text class="asse" x="${gaX(g, G).toFixed(1)}" y="${H - 6}" text-anchor="middle">${g}</text>`).join("")}
+      <path class="linea" d="${d}"/>
+      <circle class="punto" cx="${gaX(ug, G).toFixed(1)}" cy="${gaY(up, n).toFixed(1)}" r="4"/>
+      <text class="fine" x="${(gaX(ug, G) + 8).toFixed(1)}" y="${(gaY(up, n) + 4).toFixed(1)}">${up}°</text>
+      <g class="mirino" style="display:none"><line x1="0" x2="0" y1="${T}" y2="${H - B}"/><circle r="4"/></g>
+      <rect class="tocco" x="0" y="0" width="${W}" height="${H}"/>
+    </svg>
+    <p class="lettura piccolo">Dopo la giornata ${ug}: <b>${up}°</b> · migliore ${migliore}°, peggiore ${peggiore}°</p>
+    <p class="tenue piccolo" style="margin:0">Posizione dopo ogni giornata (sotto, il numero della giornata)${obiettivo ? `; in giallo l'obiettivo, ${obiettivo[0]}°–${obiettivo[1]}°` : ""}. Tocca il grafico per leggere una giornata.</p>
+    <details class="numeri"><summary class="tenue piccolo">Tutte le giornate</summary><p class="piccolo">${noti.map(([g, p]) => `${g}: ${p}°`).join(" · ")}</p></details></div>`;
+}
+
+function cartaAndamento(titolo, andamento, n, obiettivo) {
+  const g = graficoAndamento(andamento, n, obiettivo);
+  return g ? `<h3>${titolo}</h3><div class="carta">${g}</div>` : "";
+}
+
+function leggiAndamento(ev) {
+  const box = ev.target.closest && ev.target.closest(".andamento");
+  if (!box) return;
+  const svg = box.querySelector("svg"), r = svg.getBoundingClientRect();
+  const a = JSON.parse(box.dataset.and), n = Number(box.dataset.n), G = a.length;
+  const vx = ((ev.clientX - r.left) / r.width) * GA.W;
+  let g = Math.round(1 + ((vx - GA.L) / (GA.W - GA.L - GA.R)) * (G - 1));
+  g = Math.max(1, Math.min(G, g));
+  let k = null;   // la giornata registrata più vicina
+  for (let s = 0; s < G && k == null; s++) {
+    if (g - s >= 1 && a[g - 1 - s] != null) k = g - s;
+    else if (g + s <= G && a[g - 1 + s] != null) k = g + s;
+  }
+  if (k == null) return;
+  const p = a[k - 1];
+  const m = box.querySelector(".mirino");
+  m.style.display = "";
+  const x = gaX(k, G).toFixed(1), y = gaY(p, n).toFixed(1);
+  const l = m.querySelector("line"), c = m.querySelector("circle");
+  l.setAttribute("x1", x); l.setAttribute("x2", x); c.setAttribute("cx", x); c.setAttribute("cy", y);
+  box.querySelector(".lettura").innerHTML = `Giornata ${k}: <b>${p}°</b>`;
+}
+document.addEventListener("pointerdown", leggiAndamento);
+document.addEventListener("pointermove", (ev) => { if (ev.pointerType === "mouse" || ev.buttons) leggiAndamento(ev); });
 
 function ufficioFineStagione() {
   return riepilogo(stato.riepilogo) + `<div class="bottoni"><button class="bottone" data-azione="continua">Avanti: l'estate</button></div>` + cartaCopia() + cartaRapporto();
@@ -1277,7 +1380,8 @@ async function vistaLega(v) {
     classifica: () => `<h3 style="margin-top:0">${c.finale ? "Classifica finale" : c.giornata ? `Giornata ${c.giornata} di ${c.giornate}` : "Classifica"}</h3>
       <div class="carta">${c.righe.length ? tabellaClassifica(c.righe, 0, ob) : '<span class="tenue">Il campionato non è ancora cominciato.</span>'}
         <p class="tenue piccolo">Tocca un club per vederne la rosa. In giallo la zona del tuo obiettivo.
-          A parità di punti contano differenza reti, gol fatti, scontri diretti e infine il sorteggio.</p></div>`,
+          A parità di punti contano differenza reti, gol fatti, scontri diretti e infine il sorteggio.</p></div>
+      ${cartaAndamento(c.giornata ? "Il tuo andamento" : "Il tuo andamento nell'ultima stagione", c.andamento, c.squadre, c.obiettivo)}`,
     coppa: () => {
       if (!cp.attiva) return `<div class="vuoto">${cp.ultima ? `L'ultima coppa l'ha vinta ${esc(cp.ultima)}.<br>` : ""}La coppa comincia con il campionato.</div>`;
       return `<div class="carta ${cp.vincitore ? "evidenza" : ""}">${cp.vincitore ? `<h2>${esc(cp.vincitore)} vince la coppa</h2>` : "<h2>Coppa della lega</h2>"}
@@ -1335,6 +1439,7 @@ function sempreAlbo(s) {
           : `${a.punti != null ? ` con ${a.punti} punti` : ""}${a.secondo ? ` (2° ${esc(a.secondo)})` : ""}`}.
         ${a.coppa ? `Coppa a <b>${esc(a.coppa)}</b>${a.finalista ? ` in finale con ${esc(a.finalista)}` : ""}.` : ""}
         ${capo ? `Capocannoniere <a data-giocatore="${esc(capo.id)}">${esc(capo.nome)}</a> (${esc(capo.club)}), ${capo.gol} gol.` : ""}
+        ${a.giocatore_anno ? `Giocatore dell'anno <a data-giocatore="${esc(a.giocatore_anno.id)}">${esc(a.giocatore_anno.nome)}</a> (${esc(a.giocatore_anno.club)}).` : ""}
         <span class="tenue piccolo">${esc(a.tu.club)}: ${a.tu.posizione}° (obiettivo ${a.tu.obiettivo[0]}°–${a.tu.obiettivo[1]}°).</span></div>`;
     }), 15, "Stagioni precedenti")}</div>`;
 }
@@ -1540,14 +1645,16 @@ async function legaDraft() {
 }
 
 let vistaStoria = false;
+let storiaVista = [];   // le stagioni della Storia, per riaprirne il riepilogo
 async function vistaNotizie(v) {
   if (vistaStoria) {
-    const storia = await chiama("storia");
+    const storia = storiaVista = await chiama("storia");
     v.innerHTML = `<div class="filtri"><button class="chip" data-azione="notizie">Notizie</button><button class="chip attiva">Storia</button></div>
-      ${storia.length ? storia.slice().reverse().map((r) => `<div class="carta"><b>Stagione ${r.stagione}</b> · campione ${esc(r.campione)}${r.coppa ? ` · coppa ${esc(r.coppa)}` : ""}<br>
+      ${storia.length ? `<p class="tenue piccolo">Tocca una stagione per rivederla: premi, squadra della stagione, andamento e classifica.</p>` : ""}
+      ${storia.length ? storia.map((r, i) => [r, i]).reverse().map(([r, i]) => `<div class="carta toccabile stagione-storia" data-azione="rivedi-stagione" data-i="${i}"><b>Stagione ${r.stagione}</b> · campione ${esc(r.campione)}${r.coppa ? ` · coppa ${esc(r.coppa)}` : ""}<br>
         <span class="tenue piccolo">${esc(r.utente.club)}: ${r.utente.posizione}° (obiettivo ${r.utente.obiettivo[0]}°–${r.utente.obiettivo[1]}°),
         fiducia ${r.utente.fiducia_prima} → ${r.utente.fiducia_dopo}, tecnico ${esc(r.utente.tecnico)}${r.utente.coppa ? `, coppa: ${esc(r.utente.coppa)}` : ""}.
-        Capocannoniere: ${r.marcatori[0] ? `${esc(r.marcatori[0].nome)} (${r.marcatori[0].gol})` : "—"}</span></div>`).join("") : '<div class="vuoto">Nessuna stagione conclusa</div>'}
+        Capocannoniere: ${r.marcatori[0] ? `${esc(r.marcatori[0].nome)} (${r.marcatori[0].gol})` : "—"}${r.premi && r.premi.giocatore ? `. Giocatore dell'anno: ${esc(r.premi.giocatore.nome)}` : ""}</span></div>`).join("") : '<div class="vuoto">Nessuna stagione conclusa</div>'}
       <div class="bottoni"><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
     return;
   }
@@ -1700,6 +1807,7 @@ async function mostraGiocatore(id) {
     ${g.compagni ? schedaCompagni(g.compagni, mio) : ""}
     ${g.club != null ? `<p class="piccolo">${esc(stato.club_tutti[g.club].nome)} · contratto ${num(g.stip)} crediti per ${g.anni} stagion${g.anni === 1 ? "e" : "i"}${g.prezzo != null && !mio ? ` · prezzo di riferimento ~${num(g.prezzo, 1)} crediti di cassa` : ""}${g.esord ? " · esordiente" + (g.opz ? " con opzione" : "") : ""}${g.cond != null ? ` · condizione ${g.cond}` : ""}${g.ritmo != null ? ` · ritmo partita ${g.ritmo}` : ""}</p>` : ""}
     ${g.pres != null ? `<div class="cifre"><div class="cifra"><b>${g.pres}</b><span>presenze</span></div><div class="cifra"><b>${g.gol}</b><span>gol</span></div><div class="cifra"><b>${g.ass}</b><span>assist</span></div><div class="cifra"><b>${g.voto ? num(g.voto, 2) : "–"}</b><span>voto medio</span></div></div>` : ""}
+    ${g.premi && g.premi.length ? `<h3>Premi</h3><p class="etichette">${premiRaggruppati(g.premi)}</p>` : ""}
     ${g.aree ? `<h3>Aree (stima)</h3>${barre(g.aree)}` : ""}
     ${g.capacita ? `<h3>Capacità (stima)</h3>${barre(g.capacita)}` : g.aree ? `<p class="tenue piccolo">Le singole capacità si vedono con una conoscenza di almeno 60.</p>` : ""}
     ${g.tendenze ? `<h3>Tendenze</h3>${g.tendenze.length ? g.tendenze.map(([n, t, forte]) => `<div class="piccolo">${esc(n)}: <b>${esc(t)}</b>${forte ? ' <span class="etichetta">marcata</span>' : ""}</div>`).join("") : '<span class="tenue piccolo">Nessuna tendenza marcata</span>'}` : `<p class="tenue piccolo">Le tendenze si scoprono con una conoscenza di almeno 40.</p>`}
@@ -1709,6 +1817,13 @@ async function mostraGiocatore(id) {
       `<div class="piccolo">Stagione ${s}: ${esc(d)}, ${a === b ? giornate(a) : a + "–" + b + " giornate"}${ric ? ' <span class="etichetta rossa">ricaduta</span>' : ""}</div>`).join("")}` : ""}`);
 }
 
+// "Giocatore dell'anno · S1, S3": un'etichetta per premio, con le stagioni
+function premiRaggruppati(premi) {
+  const per = new Map();
+  for (const [s, nome] of premi) per.set(nome, [...(per.get(nome) || []), s]);
+  return [...per].map(([nome, ss]) => `<span class="etichetta premio">${esc(nome)} · ${ss.map((s) => "S" + s).join(", ")}</span>`).join("");
+}
+
 function mostraTecnico(id) {
   const t = (window._tecnici || {})[id] || (stato.tecnico && stato.tecnico.id === id ? stato.tecnico : null);
   if (!t) return chiama("tecnico", { id }).then((x) => { (window._tecnici = window._tecnici || {})[id] = x; mostraTecnico(id); }).catch((e) => avviso(e.message));
@@ -1716,6 +1831,7 @@ function mostraTecnico(id) {
   const puo = libero && ["tecnico_iniziale", "tecnico", "meta_stagione"].includes(stato.fase);
   apriFoglio(`<h2>${esc(t.nome)} ${fasciaB(t.fascia)}</h2>
     <p class="tenue">${t.eta} anni · ${esc(t.naz || "—")}${t.periodo ? " · scheda: " + esc(t.periodo) : ""}${t.ex ? " · ex calciatore della lega" : ""}${t.generato ? " · tecnico nuovo" : ""}</p>
+    ${t.premi && t.premi.length ? `<p class="etichette">${premiRaggruppati(t.premi.map((s) => [s, "Tecnico dell'anno"]))}</p>` : ""}
     ${t.stile ? `<p class="piccolo">${esc(t.stile)}</p>` : ""}
     <div class="cifre"><div class="cifra"><b>${num(t.indice, 1)}</b><span>indice</span></div><div class="cifra"><b>${esc(t.modulo)}</b><span>modulo</span></div>
       <div class="cifra"><b>${esc(t.marcatura || "–")}</b><span>marcatura</span></div>
@@ -1854,6 +1970,7 @@ async function eseguiAzione(nome, el) {
     case "sempre-chi": sempreGiocatori.chi = el.dataset.valore; return disegna();
     case "sempre-tuoi": sezioneSempre = "giocatori"; sempreGiocatori = { cat: "gol", chi: "mio" }; window.scrollTo(0, 0); return disegna();
     case "storia": vistaStoria = true; return disegna();
+    case "rivedi-stagione": { const r = storiaVista[Number(el.dataset.i)]; return r && apriFoglio(riepilogo(r)); }
     case "notizie": vistaStoria = false; return disegna();
   }
 }

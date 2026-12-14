@@ -94,6 +94,29 @@ CLUB = [("Atletico Valmora", "#b91c1c", "#f8fafc"), ("Sporting Castelbruno", "#1
         ("Folgore Sant'Erasmo", "#c2410c", "#f8fafc"), ("Atletica Pradolungo", "#065f46", "#fcd34d"),
         ("Rapid Castellaro", "#0f766e", "#f8fafc"), ("Edera Valfonda", "#15803d", "#a7f3d0")]
 
+# Premi di fine stagione (LEG131)
+PREMI_MINUTI = 0.5        # quota dei minuti di campionato da giocare per entrare nei premi (come i titolari)
+PREMI_ETA_GIOVANE = 21    # miglior giovane: fino a 21 anni
+# squadra della stagione, 4-3-3: posto, posizioni che lo occupano, quanti
+SQUADRA_STAGIONE = (("POR", ("POR",), 1), ("TER", ("TER",), 2), ("DC", ("DC",), 2), ("MED", ("MED",), 1),
+                    ("CC", ("CC", "TRQ"), 2), ("ALA", ("ALA",), 2), ("ATT", ("ATT",), 1))
+NOMI_PREMI = (("giocatore", "Giocatore dell'anno"), ("giovane", "Miglior giovane"), ("portiere", "Miglior portiere"))
+
+
+def _posto_previsto(obiettivo, n):
+    """Il posto previsto a inizio stagione: il centro dell'obiettivo (posizione prevista ± 2), anche quando
+    l'intervallo è tagliato in cima o in fondo alla classifica."""
+    a, b = obiettivo
+    amp = dr.OBIETTIVO_AMPIEZZA
+    if a == 1 and b < n:
+        posto = b - amp
+    elif b == n and a > 1:
+        posto = a + amp
+    else:
+        posto = round((a + b) / 2)
+    return max(1, min(n, posto))
+
+
 # Dati statici, caricati una volta (carica_dati_gioco) e mai salvati con la partita
 CATALOGO, CATALOGO_TECNICI, DATI = [], [], None
 
@@ -292,6 +315,7 @@ class Lega:
         self.mandato = None
         self.meta_fatta = False
         self.risultati = {}
+        self.andamento = {}          # LEG132: giornata -> posizione dell'utente in classifica
         self.in_scadenza, self.decisioni = [], {}
         self.offerte, self.esito_mercato = {}, []
         self.movimenti = []          # LEG128: scambi, acquisti, firme e rinnovi anticipati della lega
@@ -364,6 +388,7 @@ class Lega:
         self.__dict__.setdefault("rapporto", None)
         self.__dict__.setdefault("lotteria", None)   # LEG130
         self.__dict__.setdefault("lotterie", [])
+        self.__dict__.setdefault("andamento", {})   # LEG132: dalla prossima giornata
         volte = cassa_.imposta_scala(self.regole.margine_tetto)   # la cassa segue il tetto ingaggi della lega
         prima = self.__dict__.get("entrata_cassa")
         if prima is None:   # salvate quando l'entrata era 6,5 (per le volte del tetto, se c'erano già)
@@ -989,6 +1014,7 @@ class Lega:
         self.campionato = self.esito = None
         self.mandato, self.meta_fatta = None, False
         self.risultati = {}
+        self.andamento = {}
         self.fase = "pre_stagione"
         a, b = self.u.direttore.obiettivo
         self.notizia(f"Stagione {self.stagione}: la proprietà chiede di arrivare tra il {a}° e il {b}° posto.",
@@ -1201,6 +1227,7 @@ class Lega:
             self._registra_partita(m, "Campionato", f"giornata {n + 1}")
             if self.utente in (m["casa"], m["ospite"]):
                 self.risultati[n + 1] = f"{m['gol'][0]}–{m['gol'][1]}"
+        self.andamento[n + 1] = 1 + c.classifica_parziale().index(self.utente)   # LEG132: per il grafico
         self._notizie_infortuni(n)
         turno = c.ultima_coppa
         if turno:  # coppa in settimana (LEG59-LEG60)
@@ -1374,6 +1401,7 @@ class Lega:
                 g = self.per_id.get(gid)
                 squadra = c.squadra_del_giocatore.get(gid, g.squadra if g is not None else None)
                 self.gol_coppa.setdefault(gid, []).append([self.stagione, squadra, gol])
+        premi = self._premi_stagione(esito)   # LEG131: prima dei ritiri, dell'età nuova e dei cambi di tecnico
         po = esito.get("playoff")   # LEG129: con i playoff il campione è chi li vince
         campione = po["vincitore"] if po else esito["classifica"][0]
         posto = {i: k + 1 for k, i in enumerate(esito["classifica"])}
@@ -1388,7 +1416,8 @@ class Lega:
                              "fiducia_prima": round(fiducia_prima),
                              "tecnico": u.tecnico.nome if u.tecnico else "traghettatore",
                              "mandato": self.descrivi_mandato(), "coppa": self._coppa_utente(esito),
-                             "playoff": self._playoff_utente(po)},
+                             "playoff": self._playoff_utente(po), "andamento": self._andamento(esito["giornate"])},
+                  "premi": premi,
                   "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
         self._rapporto_analista(esito["giocatori"], esito["giornate"], "fine stagione")   # prima della conoscenza nuova
         cn.fine_stagione(self.squadre, [self.per_id[i] for i in titolari if i in self.per_id], self.per_id)
@@ -1456,6 +1485,7 @@ class Lega:
                      else f"{record['campione']} vince la stagione {self.stagione}.", "lega")
         self.notizia(f"{self.nome(self.utente)} chiude al {posizione}° posto (obiettivo {obiettivo[0]}°–{obiettivo[1]}°).",
                      "utente")
+        self._notizie_premi(premi)
         self.riepilogo = record
         if esonerato and not self.esonero:  # modalità senza esonero (LEG35): resta con fiducia zero
             u.direttore, u.peso_futuro = direttori[self.utente], 0.5
@@ -1466,6 +1496,82 @@ class Lega:
             self.fase = "esonerato"
         else:
             self.fase = "fine_stagione"
+
+    def _premi_stagione(self, esito):
+        """LEG131: giocatore dell'anno, miglior giovane e miglior portiere (il voto medio più alto tra chi ha giocato
+        almeno metà dei minuti di campionato), squadra della stagione (4-3-3, i voti migliori per posizione) e
+        tecnico dell'anno (chi ha portato il club più in alto rispetto al posto previsto a inizio stagione)."""
+        possibili = esito["giornate"] * 90
+        candidati = []
+        for gid, p in esito["giocatori"].items():
+            g = self.per_id.get(gid)
+            if g is None or not p["voti"] or p.get("squadra") is None or p["minuti"] < PREMI_MINUTI * possibili:
+                continue
+            candidati.append((round(statistics.fmean(p["voti"]), 2), p["minuti"], gid, g, p))
+        candidati.sort(key=lambda x: (-x[0], -x[1], x[2]))
+
+        def voce(x, posto=None):
+            voto, _, gid, g, p = x
+            return {"id": gid, "nome": g.nome, "club": self.nome(p["squadra"]), "club_n": p["squadra"],
+                    "pos": posto or g.posizione, "eta": g.eta, "voto": voto, "pres": p["presenze"], "gol": p["gol"],
+                    "assist": p["assist"]}
+
+        def primo(filtro):
+            return next((voce(x) for x in candidati if filtro(x[3])), None)
+
+        scelti, usati = {}, set()
+        for posto, posizioni, quanti in SQUADRA_STAGIONE:
+            qui = [x for x in candidati if x[3].posizione in posizioni and x[2] not in usati][:quanti]
+            if len(qui) < quanti:   # pochi nella posizione: chi la gioca come secondaria
+                qui += [x for x in candidati if x[2] not in usati and x not in qui
+                        and any(q in x[3].secondarie for q in posizioni)][:quanti - len(qui)]
+            usati |= {x[2] for x in qui}
+            scelti[posto] = [voce(x, x[3].posizione if x[3].posizione in posizioni else posto) for x in qui]
+        ali, cc, ter, dc = scelti["ALA"], scelti["CC"], scelti["TER"], scelti["DC"]
+        squadra = [ali[:1] + scelti["ATT"] + ali[1:], cc[:1] + scelti["MED"] + cc[1:],   # da sinistra a destra
+                   ter[:1] + dc + ter[1:], scelti["POR"]]
+        n = len(self.squadre)
+        posto = {k: i + 1 for i, k in enumerate(esito["classifica"])}
+        tecnici = [(_posto_previsto(s.direttore.obiettivo, n) - posto[s.numero], -posto[s.numero], s)
+                   for s in self.squadre if s.tecnico is not None and s.direttore is not None]
+        tecnico = None
+        if tecnici:
+            salto, _, s = max(tecnici, key=lambda x: x[:2])
+            tecnico = {"id": s.tecnico.id, "nome": s.tecnico.nome, "club": self.nome(s.numero), "club_n": s.numero,
+                       "previsto": posto[s.numero] + salto, "posizione": posto[s.numero]}
+        return {"giocatore": primo(lambda g: True), "giovane": primo(lambda g: g.eta <= PREMI_ETA_GIOVANE),
+                "portiere": primo(lambda g: g.posizione == "POR"),
+                "squadra": [linea for linea in squadra if linea], "tecnico": tecnico}
+
+    def _notizie_premi(self, premi):
+        voci = [(nome, premi.get(k)) for k, nome in NOMI_PREMI] + [("Tecnico dell'anno", premi.get("tecnico"))]
+        testo = "; ".join(f"{nome.lower()} {x['nome']} ({x['club']})" for nome, x in voci if x)
+        if testo:
+            self.notizia(f"Premi della stagione {self.stagione}: {testo[0].upper()}{testo[1:]}.", "lega")
+        miei = [nome.lower() for nome, x in voci if x and x["club_n"] == self.utente]
+        in_squadra = [x["nome"] for linea in premi.get("squadra", []) for x in linea if x["club_n"] == self.utente]
+        elenco = lambda x: x[0] if len(x) == 1 else ", ".join(x[:-1]) + " e " + x[-1]
+        parti = ([elenco(miei)] if miei else []) + ([f"nella squadra della stagione {elenco(in_squadra)}"] if in_squadra else [])
+        if parti:
+            self.notizia(f"Premi per il tuo club: {'; '.join(parti)}.", "utente")
+
+    def _andamento(self, giornate):
+        """LEG132: la posizione dell'utente dopo ogni giornata di campionato (None se non registrata)."""
+        return [self.andamento.get(g) for g in range(1, giornate + 1)]
+
+    def _premi_di(self, gid):
+        """I premi di un giocatore, stagione per stagione: [stagione, nome del premio]."""
+        premi = []
+        for r in self.storia:
+            p = r.get("premi") or {}
+            for k, nome in NOMI_PREMI:
+                if (p.get(k) or {}).get("id") == gid:
+                    premi.append([r["stagione"], nome])
+            if r.get("marcatori") and r["marcatori"][0]["id"] == gid:
+                premi.append([r["stagione"], "Capocannoniere"])
+            if any(x["id"] == gid for linea in p.get("squadra", []) for x in linea):
+                premi.append([r["stagione"], "Squadra della stagione"])
+        return premi
 
     def nuovo_club(self, numero=None):
         """Dopo l'esonero: un club che ha appena cambiato direttore offre il posto (LEG35, LEG47)."""
@@ -2143,6 +2249,7 @@ class Lega:
                   "futuro": self.futuro(g, stima), "ritirato": g.ritirato,
                   "stagioni_lega": g.stagioni_in_rosa, "stagioni_titolare": g.stagioni_titolare,
                   "carriera": [[s, self.nome(c), *resto] for s, c, *resto in self.carriere.get(g.id, [])],
+                  "premi": self._premi_di(g.id),   # LEG131
                   "storia_inf": self.storia_infortuni.get(g.id, [])})   # LEG109
         scheda = DATI.schede.get(g.id)
         if scheda is not None:
@@ -2230,7 +2337,9 @@ class Lega:
                 "marcatura": a.fil.get("marcatura", ""),
                 "competenze": [[nome, a.comp[k]] for k, nome in COMPETENZE.items()],
                 "giovani": round(a.giovani), "rotazione": round(a.rotazione),
-                "compiti": [COMPITI.get(c, c) for c in a.compiti], **self._contratto(t, cassa_.stipendio_tecnico(t))}
+                "compiti": [COMPITI.get(c, c) for c in a.compiti],
+                "premi": [r["stagione"] for r in self.storia if ((r.get("premi") or {}).get("tecnico") or {}).get("id") == t.id],
+                **self._contratto(t, cassa_.stipendio_tecnico(t))}
 
     def tecnici_liberi(self):
         liberi = sorted((t for t in self.tecnici if t.stato == "libero"), key=lambda t: -t.indice)
@@ -2425,6 +2534,7 @@ class Lega:
                          "punti": righe[0]["pt"] if righe else None, "secondo": righe[1]["nome"] if len(righe) > 1 else None,
                          "coppa": r.get("coppa"), "finalista": r.get("finalista"),
                          "capocannoniere": r["marcatori"][0] if r.get("marcatori") else None,
+                         "giocatore_anno": (r.get("premi") or {}).get("giocatore"),
                          "tu": {"club": u["club"], "posizione": u["posizione"], "obiettivo": u["obiettivo"]}})
         titoli = sorted(titoli.values(), key=lambda t: (-t["campionati"], -t["coppe"], -t["primi"], -t["secondi"],
                                                         -t["terzi"]))
@@ -2519,7 +2629,10 @@ class Lega:
         if c is None:
             ultima = self.storia[-1] if self.storia else None
             return {"righe": ultima["classifica"] if ultima else [], "giornata": 0, "giornate": 0,
-                    "marcatori": ultima["marcatori"] if ultima else [], "finale": bool(ultima), "ultima": []}
+                    "marcatori": ultima["marcatori"] if ultima else [], "finale": bool(ultima), "ultima": [],
+                    "andamento": ultima["utente"].get("andamento") if ultima else None,
+                    "obiettivo": ultima["utente"]["obiettivo"] if ultima else None,
+                    "squadre": len(ultima["classifica"]) if ultima else len(self.squadre)}
         fonte = {"vinte": c.vinte, "pari": c.pari, "perse": c.perse, "fatti": c.fatti, "differenza": c.diff,
                  "punti": c.punti}
         ordine = self.esito["classifica"] if self.esito else (c.classifica_finale or c.classifica_parziale())
@@ -2534,7 +2647,10 @@ class Lega:
                            "in_porta": [sc["in_porta"], so["in_porta"]], "chiave": m.get("chiave")})
         return {"righe": self._righe_classifica(fonte, ordine), "giornata": c.numero_giornata,
                 "giornate": len(c.giornate), "marcatori": self._marcatori(c.giocatori, 15),
-                "finale": self.esito is not None, "ultima": ultima}
+                "finale": self.esito is not None, "ultima": ultima,
+                "andamento": self._andamento(len(c.giornate)),   # tutta la stagione: le giornate da giocare restano vuote
+                "obiettivo": list(self.u.direttore.obiettivo),
+                "squadre": len(self.squadre)}
 
     def _coppa_utente(self, esito):
         """Fin dove è arrivato l'utente in coppa: 'vinta', 'finale', 'semifinali'... oppure None senza coppa."""

@@ -157,13 +157,15 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
   box-shadow: inset 0 0 0 1px rgba(15, 26, 20, .18); }
 
 /* barre */
-.barre { display: grid; gap: 7px; }
+/* minmax(0, 1fr): le etichette lunghe sotto le barre della filosofia non allargano la colonna oltre la scheda */
+.barre { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
 .barra-v { display: grid; grid-template-columns: 130px 1fr 34px; gap: 10px; align-items: center; font-size: 13px; }
 .barra-v .traccia { height: 8px; border-radius: 999px; background: #e8edea; overflow: hidden; }
 .barra-v .traccia div { height: 100%; background: var(--verde); border-radius: 999px; }
 .barra-v.filo .traccia { position: relative; overflow: visible; background: linear-gradient(90deg, #c7d7fe, #eef1ef 50%, #fed7aa); }
 .barra-v.filo .traccia div { position: absolute; top: -3px; width: 4px; height: 14px; background: var(--testo); }
-.estremi { display: flex; justify-content: space-between; font-size: 11px; color: var(--tenue); margin: -3px 0 4px 140px; padding-right: 44px; }
+.estremi { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--tenue); margin: -3px 0 4px 140px; padding-right: 44px; }
+.estremi span:last-child { text-align: right; }
 
 /* numeri grandi */
 .cifre { display: grid; grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); gap: 8px; }
@@ -273,6 +275,30 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
   font-size: 12px; font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
 .maglia b { display: block; font-size: 10px; color: var(--tenue); font-weight: 700; }
+/* squadra della stagione: il voto sotto il cognome, bordo giallo per i giocatori del tuo club */
+.maglia small { display: block; font-size: 10px; font-weight: 600; color: var(--tenue); }
+.maglia.mia { box-shadow: 0 0 0 2px var(--giallo), 0 1px 3px rgba(0, 0, 0, .18); }
+/* premi di fine stagione */
+.premio { padding: 8px 0; border-bottom: 1px solid var(--bordo); overflow-wrap: anywhere; }
+.premio small { display: block; font-size: 11px; font-weight: 700; color: var(--tenue); text-transform: uppercase; letter-spacing: .03em; }
+.premio a { font-weight: 700; }
+.premio.mio a { color: var(--verde-scuro); }
+.etichetta.premio { background: rgba(212, 160, 23, .18); color: var(--testo); }
+.stagione-storia { position: relative; padding-right: 30px; }
+.stagione-storia::after { content: "›"; position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--tenue); font-size: 20px; }
+/* andamento in classifica (LEG132): una linea sola, griglia leggera, zona dell'obiettivo in giallo */
+.andamento svg { display: block; width: 100%; height: auto; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.andamento .zona { fill: var(--giallo); opacity: .2; }
+.andamento .griglia { stroke: var(--bordo); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.andamento .asse { fill: var(--tenue); font-size: 11px; font-weight: 600; }
+.andamento .linea { fill: none; stroke: var(--verde); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.andamento .punto, .andamento .mirino circle { fill: var(--verde); stroke: var(--carta); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.andamento .fine { fill: var(--testo); font-size: 12px; font-weight: 800; }
+.andamento .mirino line { stroke: var(--tenue); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.andamento .tocco { fill: transparent; }
+.andamento .lettura { margin: 4px 0 2px; }
+.andamento .numeri summary { cursor: pointer; margin-top: 4px; }
+.andamento .numeri p { margin: 4px 0 0; }
 .vuoto { text-align: center; color: var(--tenue); padding: 30px 0; }
 
 /* scheda partita */
@@ -399,7 +425,7 @@ tr.riserva td { color: var(--tenue); }
   .aggiorna { background: var(--carta); border-color: #2c5a3f; }
   /* le maglie restano chiare sul prato: si leggono meglio */
   .maglia { background: #f4f6f5; color: #0f1a14; }
-  .maglia b { color: #5b6b63; }
+  .maglia b, .maglia small { color: #5b6b63; }
   .intesa { box-shadow: 0 0 0 1.5px var(--carta); } .maglia .intesa { box-shadow: 0 0 0 1.5px #f4f6f5; }
   .pallino { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25); }
   .evidenza-riga { background: rgba(224, 180, 58, .16); }
