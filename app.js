@@ -1077,11 +1077,15 @@ function htmlPremi(r) {
   return `<h3>Premi della stagione</h3><div class="carta">
       ${riga("Giocatore dell'anno", p.giocatore, numeri, gioc(p.giocatore || {}))}
       ${riga("Miglior giovane", p.giovane, (x) => `${x.eta} anni · ${numeri(x)}`, gioc(p.giovane || {}))}
+      ${riga("Rivelazione dell'anno", p.rivelazione, (x) => `voto medio ${num(x.voto, 2)}, ci si aspettava ${num(x.atteso, 2)} · ${x.eta} anni · ${x.pres} presenze · ${x.gol} gol · ${x.assist} assist`, gioc(p.rivelazione || {}))}
       ${riga("Miglior portiere", p.portiere, (x) => `voto medio ${num(x.voto, 2)} · ${x.pres} presenze`, gioc(p.portiere || {}))}
+      ${riga("Miglior difensore", p.difensore, numeri, gioc(p.difensore || {}))}
       ${riga("Capocannoniere", capo, (x) => `${x.gol} gol · ${x.ass} assist`, gioc(capo || {}))}
+      ${riga("Miglior assistman", p.assistman, (x) => `${x.assist} assist · ${x.gol} gol · ${x.pres} presenze`, gioc(p.assistman || {}))}
       ${riga("Tecnico dell'anno", p.tecnico, (x) => `previsto ${x.previsto}° a inizio stagione, ha chiuso ${x.posizione}°`, `data-tecnico="${esc((p.tecnico || {}).id || "")}"`)}
       <p class="tenue piccolo" style="margin-bottom:0">Ai giocatori va il voto medio più alto tra chi ha giocato almeno metà dei minuti di campionato (giovani: fino a 21 anni).
-        Al tecnico, la scalata più grande rispetto al posto previsto per il suo club.</p></div>
+        La rivelazione è chi ha reso di più rispetto al voto che ci si aspettava dalla sua stima, tra i meno stimati del suo ruolo.
+        Capocannoniere e assistman: più gol e più assist. Al tecnico, la scalata più grande rispetto al posto previsto per il suo club.</p></div>
     ${squadra}`;
 }
 
@@ -1953,8 +1957,9 @@ const GUIDA = [
     <p><b>Playoff</b>, se scelti alla creazione, tra le prime 4 o le prime 8: si giocano dopo l'ultima giornata. Quarti e semifinali con andata e ritorno, il ritorno in casa della meglio piazzata
       e conta il totale dei gol; la finale è secca, in campo neutro; in parità supplementari e rigori. Chi vince i playoff è il campione,
       ma la proprietà giudica sempre la posizione in campionato.</p>
-    <p><b>Premi</b>: giocatore dell'anno, miglior giovane (fino a 21 anni), miglior portiere e squadra della stagione in 4-3-3, per voto medio tra chi ha giocato almeno metà dei minuti;
-      poi il capocannoniere e il tecnico dell'anno, quello che ha guadagnato più posti rispetto al previsto. Li ritrovi nella Storia e nella scheda di ogni giocatore.
+    <p><b>Premi</b>: giocatore dell'anno, miglior giovane (fino a 21 anni), miglior portiere, miglior difensore e squadra della stagione in 4-3-3, per voto medio tra chi ha giocato almeno metà dei minuti.
+      La rivelazione dell'anno è chi ha reso di più rispetto al voto che ci si aspettava dalla stima della lega, tra i meno stimati del suo ruolo.
+      Poi il capocannoniere, il miglior assistman (più assist) e il tecnico dell'anno, quello che ha guadagnato più posti rispetto al previsto. Li ritrovi nella Storia e nella scheda di ogni giocatore.
       Dal riepilogo puoi condividere la stagione come immagine.</p>`],
   ["L'estate, passo per passo", `
     <ol><li><b>Tecnico e staff</b>: li confermi, rinnovi chi ha il contratto scaduto o scegli tra i liberi.</li>
@@ -2124,7 +2129,7 @@ async function immagineStagione(r) {
   const mia = r.classifica[u.posizione - 1] || {};
   const campione = r.campione === u.club;
   const tela = document.createElement("canvas");
-  tela.width = W; tela.height = 2600;
+  tela.width = W; tela.height = 3000;
   const c = tela.getContext("2d");
   c.fillStyle = IMG.sfondo; c.fillRect(0, 0, W, tela.height);
 
@@ -2206,26 +2211,33 @@ async function immagineStagione(r) {
   // premi: chi è del tuo club è in verde
   const p = r.premi || {}, capo = (r.marcatori || [])[0];
   const premi = [["Giocatore dell'anno", p.giocatore, (x) => `voto ${num(x.voto, 2)}`],
-    ["Miglior giovane", p.giovane, (x) => `${x.eta} anni`],
+    ["Miglior giovane", p.giovane, (x) => `${x.eta} anni · voto ${num(x.voto, 2)}`],
+    ["Rivelazione dell'anno", p.rivelazione, (x) => `voto ${num(x.voto, 2)} (atteso ${num(x.atteso, 2)})`],
+    ["Miglior portiere", p.portiere, (x) => `voto ${num(x.voto, 2)}`],
+    ["Miglior difensore", p.difensore, (x) => `voto ${num(x.voto, 2)}`],
     ["Capocannoniere", capo, (x) => `${x.gol} gol`],
-    ["Tecnico dell'anno", p.tecnico, (x) => `${x.previsto}° → ${x.posizione}°`]].filter(([, x]) => x);
+    ["Miglior assistman", p.assistman, (x) => `${x.assist} assist`],
+    ["Tecnico dell'anno", p.tecnico, (x) => `previsto ${x.previsto}°, chiude ${x.posizione}°`]].filter(([, x]) => x);
   const tuoi = (p.squadra || []).flat().filter((x) => x.club === u.club).map((x) => x.nome.split(" ").slice(-1)[0]);
   const riga11 = tuoi.length ? righeDi(c, `Nella squadra della stagione: ${tuoi.join(", ")}`, larga, 26) : [];
   if (premi.length) {
-    const hP = 96, h3 = 44 + 40 + premi.length * hP + (riga11.length ? 20 + riga11.length * 36 : 0) + 30;
+    const hP = 150, file = Math.ceil(premi.length / 2), cw = (larga - 48) / 2;   // due colonne
+    const h3 = 44 + 40 + file * hP + (riga11.length ? 20 + riga11.length * 36 : 0) + 30;
     cartaImg(c, P, y, W - P * 2, h3);
     let yp = y + 44;
     scrivi(c, "Premi della stagione", X0, yp + 30, { size: 32, peso: 800 });
     yp += 52;
+    c.fillStyle = IMG.bordo;
+    c.fillRect(X0 + cw + 23, yp + 14, 2, file * hP - 28);
+    for (let k = 1; k < file; k++) c.fillRect(X0, yp + k * hP, larga, 2);
     premi.forEach(([titolo, x, dato], i) => {
-      if (i) { c.fillStyle = IMG.bordo; c.fillRect(X0, yp, larga, 2); }
-      const tuo = x.club === u.club;
-      scrivi(c, titolo.toUpperCase(), X0, yp + 36, { size: 20, peso: 800, colore: IMG.tenue });
-      const wd = scrivi(c, dato(x), W - P - 44, yp + 78, { size: 26, peso: 700, colore: IMG.tenue, allinea: "right" });
-      const wnome = scrivi(c, x.nome, X0, yp + 78, { size: 32, peso: 800, colore: tuo ? IMG.scuro : IMG.testo, max: larga - wd - 220 });
-      scrivi(c, x.club, X0 + wnome + 14, yp + 78, { size: 26, peso: 600, colore: IMG.tenue, max: larga - wd - wnome - 40 });
-      yp += hP;
+      const xc = X0 + (i % 2) * (cw + 48), yc = yp + Math.floor(i / 2) * hP, tuo = x.club === u.club;
+      scrivi(c, titolo.toUpperCase(), xc, yc + 36, { size: 19, peso: 800, colore: tuo ? IMG.verde : IMG.tenue, max: cw });
+      scrivi(c, x.nome, xc, yc + 74, { size: 30, peso: 800, colore: tuo ? IMG.scuro : IMG.testo, max: cw });
+      scrivi(c, x.club, xc, yc + 106, { size: 22, peso: 600, colore: IMG.tenue, max: cw });
+      scrivi(c, dato(x), xc, yc + 136, { size: 22, peso: 700, colore: tuo ? IMG.scuro : IMG.testo, max: cw });
     });
+    yp += file * hP;
     if (riga11.length) {
       yp += 20;
       for (const testo of riga11) { scrivi(c, testo, X0, yp + 26, { size: 26, peso: 700, colore: IMG.scuro }); yp += 36; }

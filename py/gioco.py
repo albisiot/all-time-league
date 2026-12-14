@@ -100,7 +100,8 @@ PREMI_ETA_GIOVANE = 21    # miglior giovane: fino a 21 anni
 # squadra della stagione, 4-3-3: posto, posizioni che lo occupano, quanti
 SQUADRA_STAGIONE = (("POR", ("POR",), 1), ("TER", ("TER",), 2), ("DC", ("DC",), 2), ("MED", ("MED",), 1),
                     ("CC", ("CC", "TRQ"), 2), ("ALA", ("ALA",), 2), ("ATT", ("ATT",), 1))
-NOMI_PREMI = (("giocatore", "Giocatore dell'anno"), ("giovane", "Miglior giovane"), ("portiere", "Miglior portiere"))
+NOMI_PREMI = (("giocatore", "Giocatore dell'anno"), ("giovane", "Miglior giovane"), ("rivelazione", "Rivelazione dell'anno"),
+              ("portiere", "Miglior portiere"), ("difensore", "Miglior difensore"), ("assistman", "Miglior assistman"))
 
 
 def _posto_previsto(obiettivo, n):
@@ -1504,9 +1505,13 @@ class Lega:
             self.fase = "fine_stagione"
 
     def _premi_stagione(self, esito):
-        """LEG131: giocatore dell'anno, miglior giovane e miglior portiere (il voto medio più alto tra chi ha giocato
-        almeno metà dei minuti di campionato), squadra della stagione (4-3-3, i voti migliori per posizione) e
-        tecnico dell'anno (chi ha portato il club più in alto rispetto al posto previsto a inizio stagione)."""
+        """LEG131: giocatore dell'anno, miglior giovane, miglior portiere e miglior difensore (il voto medio più alto
+        tra chi ha giocato almeno metà dei minuti di campionato), squadra della stagione (4-3-3, i voti migliori per
+        posizione) e tecnico dell'anno (chi ha portato il club più in alto rispetto al posto previsto a inizio
+        stagione). LEG133: miglior assistman (più assist, poi più gol, poi meno minuti) e rivelazione dell'anno: tra
+        chi ha giocato metà dei minuti ed era nella metà meno stimata del suo ruolo (stima pubblica), escluso il
+        giocatore dell'anno, chi ha superato di più il voto atteso; il voto atteso è la retta dei voti sulla stima
+        pubblica, ruolo per ruolo (portieri, difensori, centrocampisti e attaccanti hanno voti diversi)."""
         possibili = esito["giornate"] * 90
         candidati = []
         for gid, p in esito["giocatori"].items():
@@ -1545,8 +1550,36 @@ class Lega:
             salto, _, s = max(tecnici, key=lambda x: x[:2])
             tecnico = {"id": s.tecnico.id, "nome": s.tecnico.nome, "club": self.nome(s.numero), "club_n": s.numero,
                        "previsto": posto[s.numero] + salto, "posizione": posto[s.numero]}
-        return {"giocatore": primo(lambda g: True), "giovane": primo(lambda g: g.eta <= PREMI_ETA_GIOVANE),
-                "portiere": primo(lambda g: g.posizione == "POR"),
+        giocatore = primo(lambda g: True)
+        rivelazione = None   # LEG133
+        per_ruolo, scarti = {}, []
+        for x in candidati:
+            per_ruolo.setdefault(x[3].ruolo, []).append(x)
+        for gruppo in per_ruolo.values():
+            if len(gruppo) < 3:
+                continue
+            xs = [cn.pubblico(x[3]) for x in gruppo]
+            ys = [x[0] for x in gruppo]
+            mx, my, mediana = statistics.fmean(xs), statistics.fmean(ys), statistics.median(xs)
+            var = sum((a - mx) ** 2 for a in xs)
+            b = sum((a - mx) * (v - my) for a, v in zip(xs, ys)) / var if var else 0.0
+            scarti += [(v - (my + b * (a - mx)), my + b * (a - mx), x) for a, v, x in zip(xs, ys, gruppo)
+                       if a <= mediana and not (giocatore and x[2] == giocatore["id"])]
+        if scarti:
+            _, atteso, x = max(scarti, key=lambda t: (t[0], t[2][0], t[2][1]))
+            rivelazione = dict(voce(x), atteso=round(atteso, 2))
+        assist = max(((p["assist"], p["gol"], -p["minuti"], gid) for gid, p in esito["giocatori"].items()
+                      if p.get("assist") and p.get("squadra") is not None and gid in self.per_id), default=None)
+        assistman = None
+        if assist is not None:
+            gid = assist[3]
+            g, p = self.per_id[gid], esito["giocatori"][gid]
+            assistman = {"id": gid, "nome": g.nome, "club": self.nome(p["squadra"]), "club_n": p["squadra"],
+                         "pos": g.posizione, "eta": g.eta, "voto": round(statistics.fmean(p["voti"]), 2) if p["voti"] else None,
+                         "pres": p["presenze"], "gol": p["gol"], "assist": p["assist"]}
+        return {"giocatore": giocatore, "giovane": primo(lambda g: g.eta <= PREMI_ETA_GIOVANE),
+                "rivelazione": rivelazione, "portiere": primo(lambda g: g.posizione == "POR"),
+                "difensore": primo(lambda g: g.ruolo == "Difensore"), "assistman": assistman,
                 "squadra": [linea for linea in squadra if linea], "tecnico": tecnico}
 
     def _notizie_premi(self, premi):
