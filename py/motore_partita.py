@@ -705,6 +705,7 @@ class InCampo:
         staff: staff medico del club {prep, riab, diag} per gli infortuni senza contatto (LEG85); None = senza."""
         self.nome, self.formazione, self.all, self.casa = nome, formazione, allenatore, casa
         self.intesa = intesa
+        self.andata = 0   # nel ritorno di una sfida dei playoff: i gol segnati all'andata (conta il totale)
         self.vantaggio_casa = 0.0 if casa is None else CASA if casa else -CASA
         f, c = allenatore.fil, allenatore.comp
         self.fattore_fatica = (0.85 + 0.3 * f["pressing"] / 100) * (1.15 - 0.3 * c["prep_fisica"] / 100)
@@ -1237,7 +1238,7 @@ class Partita:
         m = self.minuto
         for S in (self.casa, self.ospite):
             O = self.altra(S)
-            diff = S.gol - O.gol
+            diff = S.gol + S.andata - O.gol - O.andata   # nel ritorno dei playoff conta il totale delle due partite
             att = dif = S.bonus_tecnico + S.extra
             att, dif = att + S.spinta, dif - S.spinta   # LEG116: approccio della partita
             if m >= 60 and diff < 0:
@@ -1317,7 +1318,7 @@ class Partita:
         self.t, self.tempo = 2700.0, 2
         for S in (self.casa, self.ospite):
             self.controlla_infortuni(S)
-            S.diff_intervallo = S.gol - self.altra(S).gol
+            S.diff_intervallo = S.gol + S.andata - self.altra(S).gol - self.altra(S).andata
             self.cambi(S)
             S.valuta(45)
         self.contesto()
@@ -1335,7 +1336,7 @@ class Partita:
             att, linea, trans = self.possesso(att, self.altra(att), linea, trans)
         for S in (self.casa, self.ospite):
             self.controlla_infortuni(S)
-        if supplementari and self.casa.gol == self.ospite.gol:
+        if supplementari and self.casa.gol + self.casa.andata == self.ospite.gol + self.ospite.andata:
             self.supplementari()
         return self.chiudi()
 
@@ -1439,13 +1440,15 @@ class Partita:
 
 def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_ospite, seme, dati=None,
                   registro=False, salute=None, campo_neutro=False, rigori=False, intesa=None, supplementari=False,
-                  staff=(None, None), tattica_=None):
+                  staff=(None, None), tattica_=None, andata=None):
     """tattica_: (casa, ospite) piano partita e morale {bonus, spinta, morale} (LEG116, LEG118); None = senza.
     salute: {id: (energia che manca all'inizio, rischio)} per entrambe le squadre; None = senza infortuni.
     campo_neutro: nessun vantaggio di casa. supplementari: in parità dopo 90 minuti due tempi da 15 (coppa, LEG83),
     nell'esito "supplementari": True e "gol_90". rigori: in parità alla fine serie di rigori (coppa, LEG59),
     nell'esito come "rigori": (casa, ospite). intesa: intesa.StatoIntesa (LEG68-LEG72), None = senza.
-    staff: (casa, ospite) staff medico dei due club (LEG84-LEG85); None = senza."""
+    staff: (casa, ospite) staff medico dei due club (LEG84-LEG85); None = senza.
+    andata: nel ritorno di una sfida dei playoff, (gol della squadra di casa, gol dell'ospite) all'andata: la parità
+    per supplementari e rigori si conta sul totale delle due partite."""
     casa = InCampo(nome_casa, form_casa, all_casa, None if campo_neutro else True, salute, intesa, staff[0])
     ospite = InCampo(nome_ospite, form_ospite, all_ospite, None if campo_neutro else False, salute, intesa, staff[1])
     if tattica_ is not None:
@@ -1455,9 +1458,11 @@ def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_
                 S.spinta = x.get("spinta", 0.0)
                 S.extra = K * x.get("morale", 0.0)
                 S.approccio = x.get("approccio")
+    if andata:
+        casa.andata, ospite.andata = andata
     partita = Partita(casa, ospite, seme, registro)
     esito = partita.gioca(dati, supplementari)
-    if rigori and esito["gol"][0] == esito["gol"][1]:
+    if rigori and esito["gol"][0] + casa.andata == esito["gol"][1] + ospite.andata:
         esito["rigori"] = partita.serie_rigori()
     return esito
 
@@ -1719,6 +1724,8 @@ def calendario(n, rnd):
 ROSSO_DIRETTO_GIORNATE = ((1, 0.60), (2, 0.30), (3, 0.10))   # LEG63: il doppio giallo vale sempre 1
 GIALLI_PER_SQUALIFICA = {"campionato": 5, "coppa": 2}         # LEG64: conteggi separati
 TURNI_COPPA = ("Turno preliminare", "Ottavi", "Quarti", "Semifinali", "Finale")
+TURNI_PLAYOFF = ("Quarti", "Semifinali", "Finale")   # LEG129
+SQUADRE_PLAYOFF = (0, 4, 8)                          # 0 = senza playoff: campione chi chiude primo
 RIPOSO_COPPA = 95.0           # LEG60: in coppa il tecnico fa riposare sotto questa condizione (90 in campionato)
 
 
@@ -1781,6 +1788,64 @@ class Coppa:
         return any(i in (p["casa"], p["ospite"]) and p["passa"] != i for t in self.turni for p in t["partite"])
 
 
+class Playoff:
+    """Playoff a fine stagione (LEG129): le prime 4 o 8 della classifica, tabellone fisso (1ª-8ª, 4ª-5ª, 2ª-7ª, 3ª-6ª;
+    con 4 squadre 1ª-4ª e 2ª-3ª). Quarti e semifinali con andata e ritorno: l'andata in casa della peggio piazzata, il
+    ritorno della meglio piazzata; in parità nel totale dei gol (niente regola dei gol in trasferta) supplementari e
+    rigori nel ritorno. Finale secca in campo neutro, con supplementari e rigori. Chi vince è il campione."""
+
+    def __init__(self, classifica, n):
+        if n not in SQUADRE_PLAYOFF[1:]:
+            raise ValueError("Playoff con 4 o 8 squadre")
+        self.n = n
+        self.posto = {i: k + 1 for k, i in enumerate(classifica)}
+        s = list(classifica[:n])
+        coppie = [(s[0], s[7]), (s[3], s[4]), (s[1], s[6]), (s[2], s[5])] if n == 8 else [(s[0], s[3]), (s[1], s[2])]
+        self.nomi = TURNI_PLAYOFF[-(n.bit_length() - 1):]
+        self.turni = [{"nome": self.nomi[0], "sfide": [self._sfida(a, b) for a, b in coppie]}]
+        self.giocate = 0                  # giornate di playoff già giocate
+        self.vincitore = self.finalista = None
+
+    def _sfida(self, a, b):
+        alta, bassa = (a, b) if self.posto[a] < self.posto[b] else (b, a)
+        return {"alta": alta, "bassa": bassa, "partite": [], "passa": None}
+
+    @property
+    def finito(self):
+        return self.vincitore is not None
+
+    @property
+    def giornate(self):
+        """Giornate di playoff in tutto: due per turno, una per la finale."""
+        return 2 * (len(self.nomi) - 1) + 1
+
+    def prossima(self):
+        """(nome del turno, gara): gara 0 = andata o finale, 1 = ritorno."""
+        turno = self.turni[-1]
+        return turno["nome"], len(turno["sfide"][0]["partite"])
+
+    def squadre(self):
+        return [i for t in self.turni[:1] for x in t["sfide"] for i in (x["alta"], x["bassa"])]
+
+    def eliminata(self, i):
+        return any(x["passa"] is not None and x["passa"] != i and i in (x["alta"], x["bassa"])
+                   for t in self.turni for x in t["sfide"])
+
+    def avanza(self):
+        """Dopo una giornata: se il turno è chiuso, il turno dopo (vincitori in ordine di tabellone) o il campione."""
+        turno = self.turni[-1]
+        if any(x["passa"] is None for x in turno["sfide"]):
+            return
+        if turno["nome"] == "Finale":
+            x = turno["sfide"][0]
+            self.vincitore = x["passa"]
+            self.finalista = x["bassa"] if x["passa"] == x["alta"] else x["alta"]
+            return
+        vincitori = [x["passa"] for x in turno["sfide"]]
+        nome = self.nomi[len(self.turni)]
+        self.turni.append({"nome": nome, "sfide": [self._sfida(a, b) for a, b in zip(vincitori[::2], vincitori[1::2])]})
+
+
 class Campionato:
     """Doppio girone giocato una giornata alla volta (DEC16): gioca_campionato lo gioca tutto di seguito, il gioco
     (gioco.py) si ferma dopo ogni giornata e a metà stagione per le scelte dell'utente.
@@ -1825,6 +1890,9 @@ class Campionato:
         self.infortuni, self.indisponibili = [], 0
         self.allenamento = {}            # (id, piano) -> settimane di piano pesate con l'insegnamento (LEG88)
         self.coppa = Coppa(n, coppa, len(self.giornate), rnd) if coppa is not None else None
+        self.playoff = None              # Playoff a fine stagione (LEG129), con avvia_playoff
+        self.classifica_finale = None    # classifica definitiva, fissata quando cominciano i playoff
+        self.ultima_playoff = None       # l'ultima giornata dei playoff giocata
         self.tattica = tattica.StatoTattica(n) if tattica.ATTIVA else None   # LEG116-LEG119
         self.segui = set()               # squadre di cui conservare il dettaglio di ogni partita (il gioco: l'utente)
         self.dettagli = {}               # chiave -> dettaglio, per le partite delle squadre seguite
@@ -1856,6 +1924,9 @@ class Campionato:
         stato.setdefault("intesa", None)
         stato.setdefault("allenamento", {})   # salvataggi di prima della LEG88
         stato.setdefault("tattica", None)     # salvataggi di prima della LEG116: senza morale per questa stagione
+        stato.setdefault("playoff", None)     # LEG129
+        stato.setdefault("classifica_finale", None)
+        stato.setdefault("ultima_playoff", None)
         self.__dict__.update(stato)
 
     @property
@@ -2189,9 +2260,19 @@ class Campionato:
                         recupera(salute[s.id], s, sq["allenatore"], sq.get("eta", {}).get(s.id, 27), meta=True,
                                  prep=preparazione(sq["allenatore"], sq.get("staff")), carico=carico)
             self.turno_coppa(numero_giornata)
+        self._settimana(numero_giornata, infortunati, settimana_di_coppa)
+        self.numero_giornata += 1
+
+    def _settimana(self, numero_giornata, infortunati, settimana_di_coppa=False, attive=None):
+        """Fine settimana: recupero, rientri, ricadute e infortuni in allenamento, intesa, piani di allenamento e
+        morale. infortunati: chi era fuori a inizio settimana. attive: indici delle squadre che hanno giocato (nei
+        playoff); None = tutte."""
+        squadre, dati, rnd, salute, intesa, T = self.squadre, self.dati, self.rnd, self.salute, self.intesa, self.tattica
         if salute is not None:  # la settimana: recupero, rientri, ricadute, allenamento
             minuti = self.minuti_settimana
             for i, sq in enumerate(squadre):
+                if attive is not None and i not in attive:
+                    continue
                 allenatore, eta = sq["allenatore"], sq.get("eta", {})
                 prep = preparazione(allenatore, sq.get("staff"))
                 fattore_contatto = senza_contatto(prep, sq.get("staff"))
@@ -2220,10 +2301,11 @@ class Campionato:
             self.minuti_settimana = {}
         if intesa is not None:   # la settimana: intesa e familiarità crescono con la pratica condivisa (LEG69)
             intesa.settimana(squadre, lambda p, c, a: richieste_tendenze(p, c, a, dati),
-                             [intensita(sq, coppa=settimana_di_coppa)["pratica"] for sq in squadre])   # LEG107
-        for sq in squadre:   # la settimana: piani individuali di allenamento (LEG88)
+                             [intensita(sq, coppa=settimana_di_coppa)["pratica"] if attive is None or i in attive else 0.0
+                              for i, sq in enumerate(squadre)])   # LEG107; nei playoff solo chi gioca
+        for i, sq in enumerate(squadre):   # la settimana: piani individuali di allenamento (LEG88)
             piani = sq.get("piani")
-            if not piani:
+            if not piani or (attive is not None and i not in attive):
                 continue
             peso = allenamento.insegnamento(sq["allenatore"]) * intensita(sq, coppa=settimana_di_coppa)["piani"]
             in_rosa = {s.id for s, _ in sq["rosa"]}
@@ -2236,7 +2318,6 @@ class Campionato:
             sq.pop("priorita", None)
         if len(self.cache) > 400:
             self.cache.clear()
-        self.numero_giornata += 1
 
     def turno_coppa(self, numero_giornata):
         """Un turno della coppa (LEG59): sorteggio, partite secche, supplementari e rigori in parità (LEG83), finale
@@ -2290,10 +2371,95 @@ class Campionato:
             c.vincitore, c.finalista = p["passa"], p["ospite"] if p["passa"] == p["casa"] else p["casa"]
         self.ultima_coppa = turno
 
+    def avvia_playoff(self, n):
+        """Fine del campionato: classifica definitiva (con il sorteggio per le parità) e tabellone dei playoff."""
+        if not self.finito:
+            raise ValueError("Il campionato non è finito")
+        spareggio = [self.rnd.random() for _ in range(self.n)]
+        self.classifica_finale = self.ordina(spareggio)
+        self.playoff = Playoff(self.classifica_finale, n)
+
+    def gioca_playoff(self):
+        """Una giornata dei playoff: l'andata o il ritorno di ogni sfida del turno, oppure la finale. Squalifiche e
+        gialli sono quelli del campionato; il recupero della settimana vale solo per chi gioca."""
+        P, squadre, rnd, salute = self.playoff, self.squadre, self.rnd, self.salute
+        if P is None or P.finito:
+            raise ValueError("Nessuna partita di playoff da giocare")
+        nome, gara = P.prossima()
+        turno = P.turni[-1]
+        finale = nome == "Finale"
+        coppie = [((x["bassa"], x["alta"]) if gara == 0 and not finale else (x["alta"], x["bassa"]), x)
+                  for x in turno["sfide"]]
+        in_gioco = [i for (a, b), _ in coppie for i in (a, b)]
+        numero = len(self.giornate) + P.giocate   # per gli infortuni, dopo l'ultima giornata
+        if self.intesa is not None:
+            self.intesa.allinea_tecnici(squadre)
+            self.cache.clear()
+        T = self.tattica
+        priorita = {}
+        for i in in_gioco:   # i club del computer giocano al massimo; l'utente sceglie (di base anche lui al massimo)
+            sq = squadre[i]
+            priorita[i] = (sq.get("priorita") or "massima") if sq.get("utente") else "massima"
+            if T is not None:
+                T.conteggi["priorita"][priorita[i]] += 1
+        formazioni, in_gara, infortunati = {}, {}, set()
+        for i in in_gioco:
+            formazioni[i], dati_gara = self.schiera(i, self.squalificati, RIPOSO[0], priorita[i])
+            self.titolari_prima[i] = [(s.id, p) for s, _, p, _, _, _ in formazioni[i].titolari]
+            in_gara.update(dati_gara)
+            if salute is not None:
+                infortunati.update(g.id for g, _ in squadre[i]["rosa"] if salute[g.id].fuori > 0)
+        sconta(self.squalificati, {g.id for i in in_gioco for g, _ in squadre[i]["rosa"]})
+        self.dettagli_settimana = {}
+        giornata = {"nome": nome, "gara": gara, "partite": []}
+        for (a, b), sfida in coppie:
+            andata = None
+            if gara == 1:
+                g0 = sfida["partite"][0]["gol"]   # all'andata giocava in casa la peggio piazzata, cioè b
+                andata = (g0[1], g0[0])
+            decisiva = finale or gara == 1
+            piani, _ = self.piani(a, b, formazioni, neutro=finale)
+            e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
+                              squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
+                              rnd.getrandbits(32), self.dati, registro=bool(self.segui),
+                              salute=in_gara if salute is not None else None, campo_neutro=finale, rigori=decisiva,
+                              intesa=self.intesa, supplementari=decisiva and SUPPLEMENTARI,
+                              staff=(squadre[a].get("staff"), squadre[b].get("staff")), tattica_=piani, andata=andata)
+            if piani is not None:
+                e["approcci"] = (piani[0]["approccio"], piani[1]["approccio"])
+                e["priorita"] = (priorita[a], priorita[b])
+            if self.intesa is not None:
+                self.intesa.registra(e["giocatori"])
+            ga, gb = e["gol"]
+            rigori = e.get("rigori")
+            m = {"casa": a, "ospite": b, "gol": (ga, gb), "dts": bool(e.get("supplementari")), "gol_90": e.get("gol_90"),
+                 "rigori": rigori, "approcci": e.get("approcci"), "priorita": e.get("priorita"), "passa": None,
+                 "totale": None, "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]],
+                 "chiave": self.conserva(f"p{len(P.turni)}{'ar'[gara] if not finale else 'f'}-{a}-{b}", e, a, b)}
+            if decisiva:
+                ta, tb = (ga + andata[0], gb + andata[1]) if andata else (ga, gb)
+                m["totale"] = (ta, tb) if andata else None
+                m["passa"] = sfida["passa"] = a if (ta, rigori[0] if rigori else 0) > (tb, rigori[1] if rigori else 0) else b
+            sfida["partite"].append(m)
+            giornata["partite"].append(m)
+            self.dopo_partita(e, self.gialli, self.squalificati, GIALLI_PER_SQUALIFICA["campionato"], numero)
+        self.ultima_playoff = giornata
+        self._settimana(numero, infortunati, attive=set(in_gioco))
+        P.giocate += 1
+        P.avanza()
+        return giornata
+
     def esito(self):
         """Classifica finale (indici), punti, statistiche per giocatore (con l'indice della sua squadra) e partite."""
-        spareggio = [self.rnd.random() for _ in range(self.n)]
-        classifica = self.ordina(spareggio)
+        if self.classifica_finale is not None:   # fissata all'inizio dei playoff
+            classifica = self.classifica_finale
+        else:
+            spareggio = [self.rnd.random() for _ in range(self.n)]
+            classifica = self.ordina(spareggio)
+        P = self.playoff
+        playoff = None
+        if P is not None:
+            playoff = {"n": P.n, "vincitore": P.vincitore, "finalista": P.finalista, "turni": P.turni}
         coppa = None
         if self.coppa is not None:
             coppa = {"vincitore": self.coppa.vincitore, "finalista": self.coppa.finalista, "turni": self.coppa.turni}
@@ -2302,7 +2468,7 @@ class Campionato:
                 "giocatori": self.giocatori, "partite": self.partite, "giornate": 2 * (self.n - 1),
                 "infortuni": self.infortuni, "indisponibili": self.indisponibili / (self.n * len(self.giornate)), "emergenze": getattr(self, "emergenze", 0),
                 "intensita": [sq.get("intensita", "normale") for sq in self.squadre],
-                "coppa": coppa, "sanzioni": dict(self.sanzioni), "allenamento": dict(self.allenamento),
+                "coppa": coppa, "playoff": playoff, "sanzioni": dict(self.sanzioni), "allenamento": dict(self.allenamento),
                 "allenatori": [sq["allenatore"] for sq in self.squadre],
                 "staff": [sq.get("staff") for sq in self.squadre],
                 "tattica": (None if self.tattica is None else
@@ -2310,7 +2476,7 @@ class Campionato:
 
 
 def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None, coppa=None,
-                     squalifiche=None, intesa=None, rose_meta=None):
+                     squalifiche=None, intesa=None, rose_meta=None, playoff=0):
     """squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Restituisce classifica (indici), punti,
     statistiche per giocatore (con l'indice della sua squadra), partite, coppa e squalifiche.
 
@@ -2321,7 +2487,8 @@ def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, sa
     coppa: ordine della stagione prima ([] = sorteggio), None = senza coppa. squalifiche: quelle della carriera
     (vedi Campionato). intesa: intesa.StatoIntesa della carriera, aggiornata sul posto; None = senza.
     rose_meta(classifica): dopo il girone d'andata, scambi di metà stagione (LEG93); restituisce {indice: rosa
-    nuova come da rosa_per_motore} per i club che hanno cambiato rosa."""
+    nuova come da rosa_per_motore} per i club che hanno cambiato rosa. playoff: 4 o 8 squadre ai playoff dopo
+    l'ultima giornata (LEG129), 0 = senza."""
     c = Campionato(squadre, dati, rnd, raccogli_partite, salute, coppa, squalifiche, intesa)
     while not c.finito:
         if a_meta is not None and c.a_meta:
@@ -2330,6 +2497,10 @@ def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, sa
         if rose_meta is not None and c.a_meta:
             c.aggiorna_rose(rose_meta(c.classifica_parziale()))
         c.gioca_giornata()
+    if playoff:
+        c.avvia_playoff(playoff)
+        while not c.playoff.finito:
+            c.gioca_playoff()
     return c.esito()
 
 

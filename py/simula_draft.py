@@ -151,6 +151,7 @@ class Regole:
     lotteria_squadre: int = 6
     lotteria_pesi: tuple = (25, 20, 16, 13, 10, 8)
     lotteria_scelte: int = 4
+    playoff: int = 0         # LEG129: con il motore, squadre ai playoff dopo l'ultima giornata (4 o 8); 0 = senza
     errore_stima: float = 3.0  # senza conoscenza: deviazione standard dell'errore di valutazione dei club
     conoscenza: bool = True    # stime dei club secondo la conoscenza di ogni giocatore (conoscenza.py, DEC08)
     direttori: bool = True     # direttori sportivi del computer (direttore.py, DEC14); False = esoneri di LEG22
@@ -734,18 +735,25 @@ def draft_iniziale(squadre, bacino, regole, rnd, ordine=None):
     return candidati.rimasti(), prime_scelte
 
 
-def ordine_annuale(classifica, regole, rnd):
-    """classifica: squadre dalla prima all'ultima. Restituisce l'ordine di scelta."""
+def ordine_annuale(classifica, regole, rnd, dettagli=None):
+    """classifica: squadre dalla prima all'ultima. Restituisce l'ordine di scelta. Con la lotteria le ultime
+    lotteria_squadre sorteggiano le prime lotteria_scelte scelte con i pesi dati (dalla peggiore in su; chi è
+    estratto esce dall'urna), poi l'ordine inverso. dettagli: dict da riempire con partecipanti (squadra, peso) ed
+    estratte, per mostrare l'estrazione."""
     inverso = classifica[::-1]
     if regole.ordine != "lotteria":
         return inverso
     partecipanti = inverso[:regole.lotteria_squadre]
     pesi = list(regole.lotteria_pesi[:len(partecipanti)])
+    if dettagli is not None:
+        dettagli["partecipanti"] = list(zip(partecipanti, pesi))
     estratte = []
     for _ in range(min(regole.lotteria_scelte, len(partecipanti))):
         i = rnd.choices(range(len(partecipanti)), weights=pesi)[0]
         estratte.append(partecipanti.pop(i))
         pesi.pop(i)
+    if dettagli is not None:
+        dettagli["estratte"] = list(estratte)
     return estratte + [s for s in inverso if s not in estratte]
 
 
@@ -996,6 +1004,16 @@ def statistiche_competizioni(squadre, esito):
             p["ospite"] if p["passa"] == p["casa"] else p["casa"]) for p in partite) / len(partite)
         out["premi"] = {squadre[c["vincitore"]].numero: dr.PREMIO_COPPA[0],
                         squadre[c["finalista"]].numero: dr.PREMIO_COPPA[1]}
+    out["premi_coppa"] = dict(out["premi"])
+    p = esito.get("playoff")
+    out["premi_playoff"] = {}
+    if p and p["vincitore"] is not None:   # LEG129: anche i playoff portano fiducia
+        out["playoff_campione"] = esito["classifica"].index(p["vincitore"]) + 1
+        out["playoff_finalista"] = esito["classifica"].index(p["finalista"]) + 1
+        out["premi_playoff"] = {squadre[p["vincitore"]].numero: dr.PREMIO_PLAYOFF[0],
+                                squadre[p["finalista"]].numero: dr.PREMIO_PLAYOFF[1]}
+        for numero, premio in out["premi_playoff"].items():
+            out["premi"][numero] = out["premi"].get(numero, 0) + premio
     return out
 
 
@@ -1040,7 +1058,8 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
 
         esito = motore_partita.gioca_campionato(per_motore, dati, rnd, a_meta=cambi if a_meta else None,
                                                 salute=salute, coppa=coppa, squalifiche=squalifiche,
-                                                intesa=intesa, rose_meta=rose_meta if scambi_meta else None)
+                                                intesa=intesa, rose_meta=rose_meta if scambi_meta else None,
+                                                playoff=regole.playoff)
         return [squadre[i] for i in esito["classifica"]], rose, esito
     forze = {s.numero: rose[s.numero] + (effetto_tecnico(s, regole) if regole else 0.0) for s in squadre}
     punti, differenza = Counter(), Counter()
@@ -1313,6 +1332,9 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             ordine_coppa = [squadre.index(s) for s in classifica]
         stagione = {
             "classifica": [s.numero for s in classifica],
+            # LEG129: con i playoff il campione è chi li vince
+            "campione": (squadre[esito["playoff"]["vincitore"]].numero if esito is not None and esito.get("playoff")
+                         else classifica[0].numero),
             "forza_media": statistics.fmean(forze.values()),
             "forza_max": max(forze.values()), "forza_min": min(forze.values()),
             "eta_media": statistics.fmean(g.eta for s in squadre for g in s.rosa),
@@ -1528,9 +1550,10 @@ def analizza(risultati, regole):
             s_iniziali.append(r["s_iniziali"][squadra])
             if r["stagioni"]:
                 classifiche = [st["classifica"] for st in r["stagioni"]]
+                campioni_r = [st.get("campione", st["classifica"][0]) for st in r["stagioni"]]
                 rank1.append(classifiche[0].index(squadra) + 1)
-                titoli1 += classifiche[0][0] == squadra
-                titoli13 += sum(c[0] == squadra for c in classifiche[:3])
+                titoli1 += campioni_r[0] == squadra
+                titoli13 += sum(c == squadra for c in campioni_r[:3])
                 for i, c in enumerate(classifiche, start=1):
                     rank_fasce["1-3" if i <= 3 else "4-6" if i <= 6 else "7-10"].append(c.index(squadra) + 1)
         per_posizione.append({
@@ -1659,8 +1682,9 @@ def analizza(risultati, regole):
     forze_iniziali = [p["Forza media dopo il draft"] for p in per_posizione]
     prime = Counter(r["prime_scelte"][0] for r in risultati)
     nome_frequente, volte = prime.most_common(1)[0]
-    campioni = [len({st["classifica"][0] for st in r["stagioni"]}) for r in risultati if r["stagioni"]]
-    max_titoli = [Counter(st["classifica"][0] for st in r["stagioni"]).most_common(1)[0][1]
+    campione = lambda st: st.get("campione", st["classifica"][0])   # LEG129: con i playoff chi li vince
+    campioni = [len({campione(st) for st in r["stagioni"]}) for r in risultati if r["stagioni"]]
+    max_titoli = [Counter(campione(st) for st in r["stagioni"]).most_common(1)[0][1]
                   for r in risultati if r["stagioni"]]
     titoli_top3 = sum(p["Titoli stagione 1 (%)"] for p in per_posizione[:3])
     sintesi = {
@@ -1741,6 +1765,11 @@ def analizza(risultati, regole):
         sintesi["Squadre senza tecnico (totale)"] = sum(x["Squadre senza tecnico (totale)"] for x in per_stagione)
     esempi = [p for r in risultati for p in r["problemi"]][:5]
     esempi += [p for r in risultati for st in r["stagioni"] for p in st["problemi"]][:5]
+    if regole.playoff:   # LEG129
+        posti = [st["classifica"].index(campione(st)) + 1 for r in risultati for st in r["stagioni"]]
+        if posti:
+            sintesi["Playoff: campione primo in campionato (%)"] = round(100 * sum(p == 1 for p in posti) / len(posti), 1)
+            sintesi["Playoff: posizione in campionato del campione (media)"] = round(statistics.fmean(posti), 2)
     sintesi["Esempi di problemi"] = "; ".join(esempi) or "nessuno"
     return sintesi, per_posizione, per_stagione
 
@@ -1967,6 +1996,8 @@ def main():
                         help="i direttori non danno il mandato al tecnico (LEG32)")
     parser.add_argument("--senza-salute", action="store_true",
                         help="con il motore: senza condizione tra le partite e infortuni (DEC09)")
+    parser.add_argument("--playoff", type=int, default=0, choices=(0, 4, 8),
+                        help="con il motore: playoff tra le prime 4 o 8 dopo l'ultima giornata (LEG129); 0 = senza")
     parser.add_argument("--senza-coppa", action="store_true",
                         help="con il motore: senza la coppa della lega (DEC12)")
     parser.add_argument("--senza-staff", action="store_true",
@@ -2035,7 +2066,7 @@ def main():
                   conoscenza=not args.senza_conoscenza,
                   direttori=not args.senza_direttori, livello_ia=dr.LIVELLI[args.livello_ia],
                   mandato=not args.senza_mandato, salute=not args.senza_salute, coppa=not args.senza_coppa,
-                  staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, tattica=not args.senza_tattica, doppi_ruoli=not args.prima_calciatori, anticipati=not args.senza_anticipati, rinnovi_scadenza=not args.senza_rinnovi_scadenza, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
+                  playoff=args.playoff, staff_medico=not args.senza_staff, osservatori=not args.senza_osservatori, adattamento=not args.senza_adattamento, dettagli_salute=not args.senza_dettagli_salute, cassa=not args.senza_cassa, tattica=not args.senza_tattica, doppi_ruoli=not args.prima_calciatori, anticipati=not args.senza_anticipati, rinnovi_scadenza=not args.senza_rinnovi_scadenza, allenamento=not args.senza_allenamento, scambi_computer=not args.senza_scambi_computer, margine_tetto=mercato.TETTI[args.tetto], soglie_fasce=soglie_fasce_tecnici(carica_tecnici()))
     configurazioni = [
         base,
         replace(base, nome=f"{n} squadre, lotteria", ordine="lotteria"),

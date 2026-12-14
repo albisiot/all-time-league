@@ -292,6 +292,14 @@ function vistaIniziale(lista) {
         <div class="tenue piccolo" style="margin-top:4px">Uguale per tutti i club, ricalcolato ogni estate sul monte ingaggi medio della lega. Senza tetto conta di più il ruolo promesso e la forza della squadra.
           Con il tetto normale circa 4 club su 10 non hanno spazio per rinnovare tutti i giocatori in scadenza dopo la prima stagione; con il largo quasi tutti.
           Con il tetto largo la cassa del club è 3 volte più grande (senza tetto 4 volte): basta per qualunque tecnico e il miglior staff.</div></div>
+      <div class="riga-form"><label>Playoff a fine stagione</label><select id="n-playoff">
+          <option value="0" selected>Nessuno</option><option value="4">Tra le prime 4</option><option value="8">Tra le prime 8</option></select>
+        <div class="tenue piccolo" style="margin-top:4px">Dopo l'ultima giornata. Quarti e semifinali con andata e ritorno (il ritorno in casa della meglio piazzata, conta il totale dei gol), finale secca in campo neutro; in parità supplementari e rigori.
+          Chi vince i playoff è il campione. La proprietà giudica sempre la posizione in campionato; vincere o arrivare in finale dà un po' di fiducia in più.</div></div>
+      <div class="riga-form"><label>Ordine del draft annuale</label><select id="n-ordine">
+          <option value="inverso" selected>Inverso alla classifica</option><option value="lotteria">Lotteria tra le ultime</option></select>
+        <div class="tenue piccolo" style="margin-top:4px">Con l'ordine inverso la peggiore sceglie per prima. Con la lotteria le ultime si sorteggiano le prime scelte, con le probabilità che decidi tu.</div>
+        <div id="n-lotteria" class="tetto-libero" hidden></div></div>
       <label class="riga-form"><input type="checkbox" id="n-esonero" checked> La proprietà può esonerarti</label>
       ${salvataggi.length ? `<div class="riga-form"><label>Dove salvarla</label><select id="n-slot">${salvataggi.map(({ slot, info }) => `<option value="${slot}" ${slot === predefinito ? "selected" : ""}>Carriera ${slot} · ${info ? `${esc(info.club)}, stagione ${info.stagione} (la sostituisce)` : "libera"}</option>`).join("")}</select></div>` : ""}
       <div class="bottoni"><button class="bottone" data-azione="nuova">Crea la lega</button></div>
@@ -306,7 +314,15 @@ async function nuovaCarriera() {
     nome: $("#n-nome").value, colori: [$("#n-c1").value, $("#n-c2").value], squadre: Number($("#n-squadre").value),
     livello: $("#n-livello").value, posizione: $("#n-posizione").value ? Number($("#n-posizione").value) : null,
     esonero: $("#n-esonero").checked, tetto: $("#n-tetto").value, giocatori: $("#n-giocatori").value, slot,
+    playoff: Number($("#n-playoff").value),
   };
+  if ($("#n-ordine").value === "lotteria") {   // LEG130
+    const pesi = pesiScritti(), scelte = Number($("#n-lot-k").value), max = massimoLotteria();
+    if (pesi.length < 2 || pesi.length > max) return avviso(`Alla lotteria partecipano da 2 a ${max} squadre`);
+    if (pesi.some((x) => !Number.isFinite(x) || x <= 0 || x > 100)) return avviso("Ogni probabilità della lotteria va da più di 0 a 100");
+    if (!Number.isInteger(scelte) || scelte < 1 || scelte > pesi.length) return avviso(`Le scelte sorteggiate vanno da 1 a ${pesi.length}`);
+    args.lotteria = { pesi, scelte };
+  }
   if (args.tetto === "Personalizzato") {
     const valore = Number(String($("#n-tetto-valore").value).replace(",", "."));
     if (!$("#n-tetto-valore").value || !Number.isFinite(valore) || valore < 15 || valore > 60) return avviso("Il tetto ingaggi va da 15 a 60 crediti");
@@ -388,7 +404,7 @@ function vistaUfficio(v) {
   const viste = {
     tecnico_iniziale: ufficioTecnicoIniziale, staff_iniziale: ufficioStaffIniziale, draft_iniziale: ufficioDraft, draft: ufficioDraft,
     pre_stagione: ufficioPreStagione, stagione: ufficioStagione, meta_stagione: ufficioMeta,
-    fine_stagione: ufficioFineStagione, esonerato: ufficioEsonerato, fine_carriera: ufficioFineCarriera,
+    playoff: ufficioPlayoff, fine_stagione: ufficioFineStagione, esonerato: ufficioEsonerato, fine_carriera: ufficioFineCarriera,
     tecnico: ufficioTecnico, rinnovi: ufficioRinnovi, scambi: ufficioScambi, svincolati: ufficioSvincolati,
     completamento: ufficioCompletamento,
   };
@@ -635,13 +651,15 @@ function ufficioDraft() {
       <div class="bottoni"><button class="bottone secondario piccolo" data-azione="tabellone">Tabellone di tutte le scelte</button></div></div>`;
   const mie = d.mie.length ? `Le tue prossime scelte: n. ${d.mie.join(", ")}.` : "Non hai altre scelte.";
   if (!d.avviato) {
+    const coperta = annuale && d.lotteria && !lotteriaVista(d.lotteria);   // LEG130: prima l'estrazione
     return `<div class="carta evidenza"><h2>${titolo}: l'ordine delle scelte</h2>
-        <p>${d.totale} scelte in ${Math.ceil(d.totale / stato.club_tutti.length)} giri. ${mie}</p>
+        <p>${d.totale} scelte in ${Math.ceil(d.totale / stato.club_tutti.length)} giri. ${coperta ? "L'ordine lo decide la lotteria qui sotto." : mie}</p>
         ${contaRuoli(d.ruoli, d.minimi, d.obiettivo)}
         <p class="tenue piccolo">${annuale ? "Le scelte segnate con «da» sono passate di mano con uno scambio. " : ""}Quando cominci, il draft va avanti una scelta alla volta e si ferma sempre al tuo turno.</p>
         <div class="bottoni"><button class="bottone" data-azione="avvia-draft">Inizia il draft</button>
           <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button></div></div>
-      <div id="tabellone"><div class="vuoto">Carico l'ordine…</div></div>`;
+      ${annuale && d.lotteria ? cartaLotteria(d.lotteria, !coperta) : ""}
+      ${coperta ? "" : `<div id="tabellone"><div class="vuoto">Carico l'ordine…</div></div>`}`;
   }
   if (!d.tocca) {
     return `<div class="carta evidenza"><h2>${titolo}: sceglie ${esc(d.turno_di)}</h2>
@@ -749,7 +767,49 @@ function aggiornaVerso() {
 document.addEventListener("change", (ev) => {
   if (ev.target.id === "m-dim") aggiornaVerso();
   if (ev.target.id === "n-tetto") $("#n-tetto-libero").hidden = ev.target.value !== "Personalizzato";   // la cifra scelta a mano
+  if (["n-ordine", "n-squadre", "n-playoff"].includes(ev.target.id)) disegnaLotteria();
+  if (ev.target.id === "n-lot-n") disegnaLotteria(Number(ev.target.value) || 2);
+  if (ev.target.id === "n-lot-k") ev.target.value = Math.max(1, Math.min(pesiScritti().length, Math.round(Number(ev.target.value) || 1)));
 });
+// Nuova carriera: lotteria del draft con le probabilità scelte (LEG130)
+const PESI_LOTTERIA = [25, 21, 18, 15, 12, 9];
+function pesiPredefiniti(n) {
+  if (n === 6) return PESI_LOTTERIA.slice();
+  const tot = (n * (n + 1)) / 2;
+  return Array.from({ length: n }, (_, k) => Math.max(1, Math.round((100 * (n - k)) / tot)));
+}
+const dalFondo = (k) => (k === 0 ? "Ultima" : k === 1 ? "Penultima" : `${k + 1}ª dal fondo`);
+const massimoLotteria = () => Number($("#n-squadre").value) - Number($("#n-playoff").value);
+const pesiScritti = () => [...document.querySelectorAll(".lot-peso")].map((x) => Number(String(x.value).replace(",", ".")));
+function disegnaLotteria(n = null) {
+  const box = $("#n-lotteria");
+  if (!box) return;
+  box.hidden = $("#n-ordine").value !== "lotteria";
+  if (box.hidden) return;
+  const max = massimoLotteria();
+  const prima = [...box.querySelectorAll(".lot-peso")].map((x) => x.value);
+  n = Math.max(2, Math.min(max, n ?? (prima.length || 6)));
+  const pesi = prima.length === n ? prima : pesiPredefiniti(n);
+  const k = Math.max(1, Math.min(n, Number(($("#n-lot-k") || {}).value) || 4));
+  box.innerHTML = `<div class="due"><div><label for="n-lot-n">Squadre in lotteria</label><input id="n-lot-n" type="number" inputmode="numeric" min="2" max="${max}" value="${n}"></div>
+      <div><label for="n-lot-k">Scelte sorteggiate</label><input id="n-lot-k" type="number" inputmode="numeric" min="1" max="${n}" value="${k}"></div></div>
+    <label>Probabilità della prima scelta, in %</label>
+    <div class="pesi-lotteria">${pesi.map((p, i) => `<div><span class="tenue piccolo">${dalFondo(i)}</span><input class="lot-peso" type="number" inputmode="decimal" min="0.1" max="100" step="0.1" value="${esc(p)}"></div>`).join("")}</div>
+    <div id="n-lot-quote" class="tenue piccolo"></div>
+    <div class="tenue piccolo" style="margin-top:4px">Le prime scelte si estraggono una alla volta: chi esce lascia l'urna e le altre si dividono le sue probabilità.
+      Dopo le scelte sorteggiate si continua in ordine inverso alla classifica.${Number($("#n-playoff").value) ? " Con i playoff partecipano solo squadre rimaste fuori." : ""}</div>`;
+  quoteLotteria();
+}
+function quoteLotteria() {
+  const out = $("#n-lot-quote");
+  if (!out) return;
+  const v = pesiScritti();
+  if (v.some((x) => !Number.isFinite(x) || x <= 0 || x > 100)) { out.textContent = "Ogni probabilità va da più di 0 a 100."; return; }
+  const tot = v.reduce((a, b) => a + b, 0);
+  out.textContent = Math.abs(tot - 100) < 0.05 ? "In tutto fa 100%." : `In tutto fa ${num(tot, 1)}%: il gioco le riporta a 100, cioè ${v.map((x) => num((100 * x) / tot, 1) + "%").join(", ")}.`;
+}
+document.addEventListener("input", (ev) => { if (ev.target.classList && ev.target.classList.contains("lot-peso")) quoteLotteria(); });
+
 
 function partite(ultima) {
   const tua = (m) => m.casa === stato.utente || m.ospite === stato.utente;
@@ -821,8 +881,9 @@ function cartaTattica() {
       <p class="tenue piccolo">Il morale va da 0 a 100: sale e scende con i risultati rispetto alle attese e torna piano verso 60. Vale da −0,4 punti (a 20) a +0,3 (a 90) per tutti i giocatori in campo.
         L'approccio di ogni partita lo sceglie il tecnico, da come vede la differenza di forza: chi analizza bene gli avversari sbaglia meno${t.ultimo_approccio ? `; nell'ultima partita è stato ${APPROCCI[t.ultimo_approccio]}` : ""}.</p>
       <h3>Priorità della prossima partita</h3>${sceltaPriorita(t.priorita, false)}
+      ${stato.fase === "playoff" ? '<p class="tenue piccolo">Nei playoff si parte da massima, come fanno tutti i club; la scelta vale per una partita.</p>' : ""}
       ${stato.coppa_viva ? `<h3>Priorità in coppa</h3>${sceltaPriorita(t.priorita_coppa, true)}<p class="tenue piccolo">Vale per tutti i turni di coppa, finché non la cambi.</p>` : ""}
-      <h3>Discorso alla squadra</h3>${discorso}</div>`;
+      ${t.girone == null ? "" : `<h3>Discorso alla squadra</h3>${discorso}`}</div>`;
 }
 
 function ufficioStagione() {
@@ -866,15 +927,108 @@ function ufficioMeta() {
     <h3>Tecnici liberi</h3><p class="tenue piccolo">Chi arriva ora costa metà stipendio per questa stagione${stato.tecnico && stato.tecnico.uscita ? `; l'esonero di ${esc(stato.tecnico.nome)} costa ${num(stato.tecnico.uscita)} crediti` : ""}.</p>${sceltaDurata()}${elencoTecnici(stato.tecnici)}`;
 }
 
+// Playoff (LEG129): tabellone con andata, ritorno e finale. I risultati si leggono dalla meglio piazzata.
+const FERMATO = { finale: "in finale", semifinali: "in semifinale", quarti: "ai quarti" };
+function gareSfida(x, finale) {
+  return x.partite.map((m, i) => {
+    const dritto = m.casa === x.alta;
+    const giro = (v) => (v ? (dritto ? v : [v[1], v[0]]) : null);
+    const g = giro(m.gol), tot = giro(m.totale), rig = giro(m.rigori);
+    const extra = [m.dts ? "d.t.s." : "", tot ? `totale ${tot[0]}–${tot[1]}` : "", rig ? `${rig[0]}–${rig[1]} ai rigori` : ""].filter(Boolean).join(", ");
+    return `<span class="gara ${m.chiave ? "toccabile" : ""}" ${m.chiave ? `data-partita="${esc(m.chiave)}"` : ""}>${finale ? "Finale" : i === 0 ? "Andata" : "Ritorno"} <b>${g[0]}–${g[1]}</b>${extra ? ` <span class="tenue">(${extra})</span>` : ""}</span>`;
+  }).join("");
+}
+function htmlSfida(x, finale) {
+  const mia = x.alta === stato.utente || x.bassa === stato.utente;
+  const riga = (n, nome, pos) => `<div class="sq ${x.passa === n ? "passa" : x.passa != null ? "fuori" : ""}"><span class="seme">${pos}</span>${esc(nome)}</div>`;
+  return `<div class="sfida ${mia ? "mia" : ""}">${riga(x.alta, x.na, x.pa)}${riga(x.bassa, x.nb, x.pb)}
+    ${x.partite.length ? `<div class="gare">${gareSfida(x, finale)}</div>` : ""}</div>`;
+}
+function htmlPlayoff(p) {
+  const fatti = p.turni.map((t) => `<h3>Playoff · ${esc(t.nome.toLowerCase())}</h3><div class="carta">${t.sfide.map((x) => htmlSfida(x, t.nome === "Finale")).join("")}</div>`);
+  const futuri = (p.nomi || []).slice(p.turni.length).map((n) => `<h3>Playoff · ${esc(n.toLowerCase())}</h3><div class="carta tenue piccolo">Da giocare.</div>`);
+  return fatti.join("") + futuri.join("") + `<p class="tenue piccolo">Il numero è la posizione in campionato; i risultati si leggono dalla squadra meglio piazzata.
+    L'andata si gioca in casa della peggio piazzata, il ritorno della meglio piazzata; la finale è secca, in campo neutro.</p>`;
+}
+function ufficioPlayoff() {
+  const p = stato.playoff, x = p.prossima, club = esc(stato.club.nome);
+  const vivo = p.dentro && !p.eliminato;
+  let titolo = x ? `Playoff: ${esc(x.nome.toLowerCase())}` : "Playoff";
+  if (x && x.avv) titolo = `${esc(x.nome)}: ${x.casa === false ? `${esc(x.avv)} – ${club}` : `${club} – ${esc(x.avv)}`}`;
+  let testo;
+  if (!p.dentro) testo = `Hai chiuso il campionato al ${p.posto}° posto: i playoff li giocano le prime ${p.n}. Puoi seguirli una giornata alla volta o andare subito alla fine.`;
+  else if (p.eliminato) testo = "Sei fuori dai playoff: puoi seguirli fino alla finale o andare subito alla fine.";
+  else if (x.finale) testo = "Finale secca in campo neutro: in parità supplementari e rigori. Chi vince è il campione.";
+  else if (x.andata) testo = `All'andata: ${club} ${x.andata[0]}–${x.andata[1]} ${esc(x.avv)}. Conta il totale dei gol delle due partite; in parità supplementari e rigori.`;
+  else testo = `Andata ${x.casa ? "in casa tua" : `in casa di ${esc(x.avv)}`}; il ritorno si gioca in casa della meglio piazzata e conta il totale dei gol.`;
+  return `<div class="carta evidenza"><h2>${titolo}</h2>
+      <div class="cifre"><div class="cifra"><b>${p.posto}°</b><span>in campionato</span></div>
+        <div class="cifra"><b>${p.giocate}/${p.giornate}</b><span>giornate di playoff</span></div>
+        <div class="cifra parola"><b>${esc(p.primo)}</b><span>1° in campionato</span></div></div>
+      <p class="piccolo">${testo}</p>
+      <div class="bottoni"><button class="bottone" data-azione="gioca-giornata">${vivo ? "Gioca la partita" : "Gioca la giornata"}</button>
+        <button class="bottone secondario" data-azione="gioca-tutto">Fino alla fine</button></div></div>
+    ${htmlPlayoff(p)}${vivo ? cartaTattica() : ""}`;
+}
+function legaPlayoff(p) {
+  if (!p) return `<div class="vuoto">I playoff si giocano dopo l'ultima giornata, tra le prime ${stato.regole_lega.playoff}.</div>`;
+  const testa = p.archivio ? `<div class="carta"><h2>Playoff della stagione ${p.stagione}</h2><p>${esc(p.vincitore)} campione, in finale con ${esc(p.finalista)}.</p></div>`
+    : `<div class="carta ${p.vincitore ? "evidenza" : ""}"><h2>${p.vincitore ? `${esc(p.vincitore)} vince i playoff` : `Playoff · ${p.giocate}/${p.giornate} giornate`}</h2>
+        <p class="tenue piccolo">1° in campionato: ${esc(p.primo)}.</p></div>`;
+  return testa + htmlPlayoff(p);
+}
+
+// Lotteria del draft (LEG130): le estratte si scoprono una alla volta, dall'ultima sorteggiata alla prima
+// Estrazione già scoperta: si ricorda per carriera e stagione, anche chiudendo l'app
+const chiaveLotteria = () => `atl-lotteria-${slotAttivo}-${stato.club.nome}`;
+function lotteriaVista(lot) {
+  try { return localStorage.getItem(chiaveLotteria()) === String(lot.stagione); } catch (e) { return lotteriaScoperta === lot.stagione; }
+}
+let lotteriaScoperta = null;   // senza localStorage
+function cartaLotteria(lot, scoperta) {
+  const per = new Map(lot.partecipanti.map((x) => [x.n, x]));
+  const chi = (x) => `${esc(x.nome)} <span class="tenue piccolo">${x.posto}° · ${num(x.quota, 1)}%</span>`;
+  const righe = lot.estratte.map((n, i) => `<div class="estratta ${scoperta && n === stato.utente ? "mia" : ""}" data-k="${i}"><b>${i + 1}ª scelta</b><span class="chi">${scoperta ? chi(per.get(n)) : "?"}</span></div>`).join("");
+  const tabella = `<table><tr><th class="club">Squadra</th><th>Pos.</th><th title="Probabilità della prima scelta">1ª scelta</th><th>Sceglie</th></tr>
+      ${lot.partecipanti.map((x) => `<tr class="${x.n === stato.utente ? "mia" : ""}"><td class="club">${esc(x.nome)}</td><td>${x.posto}°</td><td>${num(x.quota, 1)}%</td><td>${x.scelta}ª</td></tr>`).join("")}</table>`;
+  return `<div class="carta" id="carta-lotteria"><h2>Lotteria del draft</h2>
+      <p class="tenue piccolo">Le ultime ${lot.partecipanti.length} della classifica si giocano le prime ${lot.scelte} scelte; dopo, l'ordine è inverso alla classifica.</p>
+      <div class="estrazione">${righe}</div>
+      ${scoperta ? tabella : `<div class="bottoni"><button class="bottone" data-azione="scopri-lotteria">Scopri l'estrazione</button></div>`}</div>`;
+}
+async function scopriLotteria() {
+  const lot = stato.draft && stato.draft.lotteria;
+  if (!lot) return;
+  const b = $('[data-azione="scopri-lotteria"]');
+  if (b) b.disabled = true;
+  const per = new Map(lot.partecipanti.map((x) => [x.n, x]));
+  for (let i = lot.estratte.length - 1; i >= 0; i--) {
+    await pausa(i === 0 ? 1400 : 900);
+    const el = $(`.estratta[data-k="${i}"]`);
+    if (!el) return;
+    const x = per.get(lot.estratte[i]);
+    el.querySelector(".chi").innerHTML = `${esc(x.nome)} <span class="tenue piccolo">${x.posto}° · ${num(x.quota, 1)}%</span>`;
+    el.classList.add("scoperta");
+    if (x.n === stato.utente) el.classList.add("mia");
+  }
+  await pausa(800);
+  lotteriaScoperta = lot.stagione;
+  try { localStorage.setItem(chiaveLotteria(), String(lot.stagione)); } catch (e) { /* resta in memoria */ }
+  disegna();
+}
+
 function riepilogo(r) {
   const u = r.utente;
   const esito = u.posizione < u.obiettivo[0] ? "sopra l'obiettivo" : u.posizione > u.obiettivo[1] ? "sotto l'obiettivo" : "obiettivo centrato";
   return `<div class="carta evidenza"><h2>Stagione ${r.stagione}: ${u.posizione}° posto</h2>
       <p>${esc(u.club)} · obiettivo ${u.obiettivo[0]}°–${u.obiettivo[1]}° · <b>${esito}</b></p>
       <div class="cifre"><div class="cifra"><b>${u.fiducia_prima} → ${u.fiducia_dopo}</b><span>fiducia</span></div>
-        <div class="cifra"><b>${esc(r.campione)}</b><span>campione</span></div>
+        <div class="cifra"><b>${esc(r.campione)}</b><span>campione${r.playoff ? " (playoff)" : ""}</span></div>
+        ${r.playoff ? `<div class="cifra"><b>${esc(r.primo)}</b><span>1° in campionato</span></div>` : ""}
         ${r.coppa ? `<div class="cifra"><b>${esc(r.coppa)}</b><span>coppa${u.coppa ? ` · tu: ${esc(u.coppa)}` : ""}</span></div>` : ""}</div>
+      ${r.playoff ? `<p class="piccolo">Playoff: ${u.playoff === "campione" ? "<b>hai vinto il titolo</b>" : u.playoff ? `ti sei fermato ${FERMATO[u.playoff] || u.playoff}` : "non li hai giocati"}.</p>` : ""}
       <p class="tenue piccolo">Tecnico: ${esc(u.tecnico)} · mandato: ${esc(u.mandato)}</p></div>
+    ${r.playoff ? htmlPlayoff(r.playoff) : ""}
     <h3>Classifica finale</h3><div class="carta">${tabellaClassifica(r.classifica, 0, u.obiettivo)}</div>
     <h3>Marcatori</h3><div class="carta">${r.marcatori.map((m, i) => `<div class="piccolo">${i + 1}. <a data-giocatore="${esc(m.id)}">${esc(m.nome)}</a> <span class="tenue">${esc(m.club)}</span> — ${m.gol} gol</div>`).join("")}</div>`;
 }
@@ -1113,7 +1267,7 @@ async function vistaRosa(v) {
 }
 
 // La lega è divisa in sezioni (una alla volta) invece di una pagina lunga otto schermate.
-const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["sempre", "Di sempre"], ["calendario", "Calendario"], ["draft", "Draft"], ["club", "Club"]];
+const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["playoff", "Playoff"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["sempre", "Di sempre"], ["calendario", "Calendario"], ["draft", "Draft"], ["club", "Club"]];
 let sezioneLega = "classifica";
 async function vistaLega(v) {
   v.innerHTML = `<div class="vuoto">Carico…</div>`;
@@ -1148,8 +1302,11 @@ async function vistaLega(v) {
     },
     club: () => `<div class="lista">${stato.club_tutti.map((k) => `<button class="voce ${k.n === stato.utente ? "mia" : ""}" data-club="${k.n}">${stemma(k.colori, k.nome)}<div class="corpo"><div class="nome">${esc(k.nome)}</div></div></button>`).join("")}</div>`,
   };
-  const corpo = sezioneLega === "draft" ? await legaDraft() : sezioneLega === "sempre" ? legaSempre(await chiama("sempre")) : sezioni[sezioneLega]();
-  v.innerHTML = `<div class="filtri">${SEZIONI_LEGA.map(([k, t]) => `<button class="chip ${sezioneLega === k ? "attiva" : ""}" data-azione="sezione-lega" data-sezione="${k}">${t}</button>`).join("")}</div>
+  const conPlayoff = Boolean((stato.regole_lega || {}).playoff);
+  if (sezioneLega === "playoff" && !conPlayoff) sezioneLega = "classifica";
+  const corpo = sezioneLega === "draft" ? await legaDraft() : sezioneLega === "sempre" ? legaSempre(await chiama("sempre"))
+    : sezioneLega === "playoff" ? legaPlayoff(await chiama("playoff")) : sezioni[sezioneLega]();
+  v.innerHTML = `<div class="filtri">${SEZIONI_LEGA.filter(([k]) => k !== "playoff" || conPlayoff).map(([k, t]) => `<button class="chip ${sezioneLega === k ? "attiva" : ""}" data-azione="sezione-lega" data-sezione="${k}">${t}</button>`).join("")}</div>
     ${corpo}`;
   if (sezioneLega === "draft") caricaTabellone().catch((e) => avviso(e.message));
 }
@@ -1164,15 +1321,18 @@ const chipSempre = (azione, valore, testo, attiva) => `<button class="chip ${att
 const tuoi = (n) => n === stato.utente;
 
 function sempreAlbo(s) {
-  const titoli = s.titoli.filter((t) => t.campionati || t.coppe || t.secondi || t.terzi);
+  const titoli = s.titoli.filter((t) => t.campionati || t.coppe || t.primi || t.secondi || t.terzi);
+  const po = s.con_playoff;   // LEG129: con i playoff il primo posto in campionato si conta a parte
   return `<h3 style="margin-top:0">Titoli</h3><div class="carta">
-      <table><tr><th class="club">Club</th><th title="Campionati vinti">Camp.</th><th>Coppe</th><th>2°</th><th>3°</th></tr>
+      <table><tr><th class="club">Club</th><th title="${po ? "Titoli di campione: con i playoff, chi li vince" : "Campionati vinti"}">${po ? "Titoli" : "Camp."}</th><th>Coppe</th>${po ? '<th title="Primo posto in campionato">1°</th>' : ""}<th>2°</th><th>3°</th></tr>
         ${titoli.map((t) => `<tr class="${tuoi(t.n) ? "mia" : ""}" data-club="${t.n}"><td class="club">${pallino(t.colori)}${esc(t.nome)}</td>
-          <td><b>${t.campionati}</b></td><td>${t.coppe}</td><td>${t.secondi}</td><td>${t.terzi}</td></tr>`).join("")}</table>
-      <p class="tenue piccolo">Campionati vinti, coppe e piazzamenti sul podio in ${s.stagioni} ${s.stagioni === 1 ? "stagione" : "stagioni"}. Tocca un club per la rosa.</p></div>
+          <td><b>${t.campionati}</b></td><td>${t.coppe}</td>${po ? `<td>${t.primi}</td>` : ""}<td>${t.secondi}</td><td>${t.terzi}</td></tr>`).join("")}</table>
+      <p class="tenue piccolo">${po ? "Titoli di campione (con i playoff li vince chi vince i playoff), coppe e piazzamenti in campionato" : "Campionati vinti, coppe e piazzamenti sul podio"} in ${s.stagioni} ${s.stagioni === 1 ? "stagione" : "stagioni"}. Tocca un club per la rosa.</p></div>
     <h3>Stagione per stagione</h3><div class="carta">${aPezzi(s.albo.map((a) => {
       const capo = a.capocannoniere;
-      return `<div class="notizia"><small>S${a.stagione}</small><b class="${a.campione_n === stato.utente ? "t-verde" : ""}">${esc(a.campione)}</b> campione${a.punti != null ? ` con ${a.punti} punti` : ""}${a.secondo ? ` (2° ${esc(a.secondo)})` : ""}.
+      return `<div class="notizia"><small>S${a.stagione}</small><b class="${a.campione_n === stato.utente ? "t-verde" : ""}">${esc(a.campione)}</b> campione${a.playoff
+          ? ` ai playoff${a.finalista_playoff ? `, in finale con ${esc(a.finalista_playoff)}` : ""}. In campionato 1° ${esc(a.primo)}${a.punti != null ? ` con ${a.punti} punti` : ""}`
+          : `${a.punti != null ? ` con ${a.punti} punti` : ""}${a.secondo ? ` (2° ${esc(a.secondo)})` : ""}`}.
         ${a.coppa ? `Coppa a <b>${esc(a.coppa)}</b>${a.finalista ? ` in finale con ${esc(a.finalista)}` : ""}.` : ""}
         ${capo ? `Capocannoniere <a data-giocatore="${esc(capo.id)}">${esc(capo.nome)}</a> (${esc(capo.club)}), ${capo.gol} gol.` : ""}
         <span class="tenue piccolo">${esc(a.tu.club)}: ${a.tu.posizione}° (obiettivo ${a.tu.obiettivo[0]}°–${a.tu.obiettivo[1]}°).</span></div>`;
@@ -1613,6 +1773,7 @@ async function eseguiAzione(nome, el) {
     case "avvia-draft": return azione("avvia_draft", {}, null);
     case "avanza-draft": return azione("avanza_draft", { modo: el.dataset.modo }, el.dataset.modo === "una" ? null : "Le altre squadre scelgono…");
     case "avanza-calma": return avanzaConCalma();
+    case "scopri-lotteria": return scopriLotteria();
     case "pausa-draft": draftInCorso = false; return disegna();
     case "tabellone": return apriTabellone().catch((e) => avviso(e.message));
     case "sezione-mercato": sezioneMercato = el.dataset.sezione; return disegna();

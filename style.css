@@ -184,6 +184,32 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 .partita.mia .ris { background: var(--verde-chiaro); }
 .marcatori { grid-column: 1 / -1; font-size: 12px; color: var(--tenue); text-align: center; margin-top: -4px; }
 
+/* playoff: tabellone (LEG129) */
+.sfida { padding: 8px 0; border-bottom: 1px solid var(--bordo); font-size: 14px; }
+.sfida:last-child { border-bottom: 0; }
+.sfida .sq { display: flex; align-items: center; gap: 8px; padding: 2px 0; min-width: 0; overflow-wrap: anywhere; }
+.sfida .seme { flex: none; min-width: 24px; text-align: center; font-size: 12px; font-weight: 700; color: var(--tenue);
+  background: var(--carta2); border-radius: 6px; padding: 1px 4px; }
+.sfida .sq.passa { font-weight: 800; }
+.sfida .sq.fuori { color: var(--tenue); }
+.sfida.mia .sq { color: var(--verde-scuro); }
+.sfida.mia .sq.fuori { color: var(--tenue); }
+.sfida .gare { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 0 32px; font-size: 12px; }
+.sfida .gara b { font-weight: 800; }
+.sfida .gara.toccabile { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+
+/* lotteria del draft (LEG130) */
+.estrazione { display: grid; gap: 6px; margin: 10px 0; }
+.estratta { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 12px; background: var(--carta2); min-width: 0; }
+.estratta b { flex: none; font-size: 13px; }
+.estratta .chi { min-width: 0; overflow-wrap: anywhere; }
+.estratta.scoperta { animation: scopri .45s ease-out; }
+.estratta.mia { background: var(--verde-chiaro); color: var(--verde-scuro); font-weight: 700; }
+@keyframes scopri { from { transform: scale(.96); opacity: .4; } to { transform: none; opacity: 1; } }
+.pesi-lotteria { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin: 4px 0 6px; }
+.pesi-lotteria span { display: block; margin-bottom: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pesi-lotteria input { width: 100%; margin: 0; }
+
 /* foglio (schede di giocatori e tecnici) */
 /* iPhone: con una scheda aperta la pagina sotto non deve scorrere. Trascinando lo sfondo scuro non succede nulla;
    dentro la scheda si scorre solo in verticale e, arrivati in fondo, il movimento non passa alla pagina. */

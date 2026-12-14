@@ -183,7 +183,8 @@ class Lega:
     calciatori e i tecnici inventati (self.inventati, in forma compatta), che sono di questa carriera soltanto."""
 
     def __init__(self, nome_club="", colori=None, squadre=24, livello="Normale", posizione=None, seme=None,
-                 esonero=True, tetto="Normale", tetto_valore=None, giocatori="storici", avanzamento=None):
+                 esonero=True, tetto="Normale", tetto_valore=None, giocatori="storici", avanzamento=None,
+                 playoff=0, lotteria=None):
         self.seme = seme if seme is not None else random.randrange(2 ** 31)
         self.rnd = rnd = random.Random(self.seme)
         self.livello, self.esonero = livello, esonero
@@ -205,6 +206,24 @@ class Lega:
         self.tipo_tetto = tetto     # LEG67: Stretto, Normale, Largo, Nessuno o Personalizzato
         if giocatori not in ("storici", "inventati"):
             raise ValueError("Scegli calciatori storici o inventati")
+        playoff = int(playoff or 0)   # LEG129: playoff tra le prime 4 o 8 dopo l'ultima giornata
+        if playoff not in mp.SQUADRE_PLAYOFF:
+            raise ValueError("I playoff si giocano tra le prime 4 o le prime 8")
+        pesi, scelte = (), 0          # LEG130: lotteria del draft annuale tra le ultime, con le probabilità scelte
+        if lotteria:
+            try:
+                pesi = tuple(float(x) for x in lotteria.get("pesi", ()))
+                scelte = int(lotteria.get("scelte", 0))
+            except (TypeError, ValueError, AttributeError):
+                raise ValueError("Probabilità della lotteria non valide") from None
+            fuori = squadre - playoff
+            if not 2 <= len(pesi) <= fuori:
+                raise ValueError(f"Alla lotteria partecipano da 2 a {fuori} squadre"
+                                 + (" (quelle fuori dai playoff)" if playoff else ""))
+            if any(not 0 < x <= 100 for x in pesi):
+                raise ValueError("Ogni probabilità della lotteria va da più di 0 a 100")
+            if not 1 <= scelte <= len(pesi):
+                raise ValueError(f"Le scelte sorteggiate vanno da 1 a {len(pesi)}")
         # calciatori e tecnici inventati: generati per questa carriera e salvati con lei (inventati.py)
         self.inventati = None
         if giocatori == "inventati":
@@ -213,7 +232,10 @@ class Lega:
         _usa(_dati_di(self.inventati))
         self.regole = sd.Regole(nome="gioco", squadre=squadre, limite_svincolati=None,
                                 livello_ia=dr.LIVELLI[livello], margine_tetto=margine,
-                                soglie_fasce=sd.soglie_fasce_tecnici(CATALOGO_TECNICI))
+                                soglie_fasce=sd.soglie_fasce_tecnici(CATALOGO_TECNICI), playoff=playoff,
+                                ordine="lotteria" if pesi else "inverso",
+                                **({"lotteria_squadre": len(pesi), "lotteria_pesi": pesi, "lotteria_scelte": scelte}
+                                   if pesi else {}))
         self.giocatori = sd.crea_giocatori(CATALOGO, rnd)
         self.per_id = {g.id: g for g in self.giocatori}
         bacino, self.riserva = sd.estrai_bacino(self.giocatori, self.regole, rnd)
@@ -274,6 +296,8 @@ class Lega:
         self.offerte, self.esito_mercato = {}, []
         self.movimenti = []          # LEG128: scambi, acquisti, firme e rinnovi anticipati della lega
         self.archivio_draft = []     # LEG123: i draft conclusi
+        self.lotteria = None         # LEG130: l'estrazione del draft in corso
+        self.lotterie = []           # LEG130: tutte le estrazioni della carriera
         self.prossima_classe = None  # LEG124: classe del draft della prossima estate
         scambi.AL_ESEGUI = self._registra_scambio
         self.ultima_classifica = list(ordine)
@@ -338,6 +362,8 @@ class Lega:
             if self.per_motore:
                 self.per_motore[self.utente].update(intensita="normale", intensita_auto=False)
         self.__dict__.setdefault("rapporto", None)
+        self.__dict__.setdefault("lotteria", None)   # LEG130
+        self.__dict__.setdefault("lotterie", [])
         volte = cassa_.imposta_scala(self.regole.margine_tetto)   # la cassa segue il tetto ingaggi della lega
         prima = self.__dict__.get("entrata_cassa")
         if prima is None:   # salvate quando l'entrata era 6,5 (per le volte del tetto, se c'erano già)
@@ -1008,7 +1034,10 @@ class Lega:
         return "; ".join(parti) or "nessuna richiesta"
 
     def gioca(self, fino="giornata", avanzamento=None):
-        """fino: 'giornata' oppure 'tutto' (si ferma comunque a metà stagione per la scelta sul tecnico)."""
+        """fino: 'giornata' oppure 'tutto' (si ferma comunque a metà stagione per la scelta sul tecnico e dopo
+        l'ultima giornata, se ci sono i playoff)."""
+        if self.fase == "playoff":
+            return self.gioca_playoff(fino, avanzamento)
         if self.fase != "stagione":
             raise ValueError("Ora non si gioca")
         c = self.campionato
@@ -1026,7 +1055,129 @@ class Lega:
             if fino == "giornata":
                 break
         if c.finito:
+            if self.regole.playoff and c.playoff is None:
+                self._apri_playoff()
+                return
             self._chiudi_stagione()
+
+    # ------------------------------------------------------------ playoff (LEG129)
+    def _apri_playoff(self):
+        c = self.campionato
+        c.avvia_playoff(self.regole.playoff)
+        P = c.playoff
+        dentro = sorted(P.squadre(), key=P.posto.get)
+        self.fase = "playoff"
+        self.notizia(f"Fine del campionato: {self.nome(c.classifica_finale[0])} chiude al primo posto. Ai playoff: "
+                     + ", ".join(f"{self.nome(i)} ({P.posto[i]}ª)" for i in dentro) + ".", "lega")
+        pos = P.posto[self.utente]
+        self.notizia(f"{self.nome(self.utente)} chiude il campionato al {pos}° posto"
+                     + (": sei ai playoff." if self.utente in dentro else ": niente playoff per te quest'anno."), "utente")
+
+    def gioca_playoff(self, fino="giornata", avanzamento=None):
+        """Una giornata dei playoff (andata, ritorno o finale), oppure tutte; alla fine si chiude la stagione."""
+        if self.fase != "playoff":
+            raise ValueError("Ora non si giocano i playoff")
+        c = self.campionato
+        P = c.playoff
+        while not P.finito:
+            giornata = c.gioca_playoff()
+            self._dopo_playoff(giornata)
+            if avanzamento is not None:
+                avanzamento(P.giocate, P.giornate, f"Playoff: {giornata['nome'].lower()}")
+            if fino == "giornata":
+                break
+        if P.finito:
+            self._chiudi_stagione()
+
+    @staticmethod
+    def _nome_gara(nome, gara):
+        return nome if nome == "Finale" else f"{nome}, {'andata' if gara == 0 else 'ritorno'}"
+
+    def _dopo_playoff(self, giornata):
+        c = self.campionato
+        P = c.playoff
+        quando = self._nome_gara(giornata["nome"], giornata["gara"]).lower()
+        for m in giornata["partite"]:
+            self._registra_partita(m, "Playoff", quando)
+            if self.utente not in (m["casa"], m["ospite"]):
+                continue
+            ris = f"{m['gol'][0]}–{m['gol'][1]}"
+            if m.get("dts"):
+                ris += " dopo i supplementari"
+            if m.get("totale"):
+                ris += f" (totale {m['totale'][0]}–{m['totale'][1]})"
+            if m.get("rigori"):
+                ris += f", {m['rigori'][0]}–{m['rigori'][1]} ai rigori"
+            esito = ""
+            if m["passa"] is not None:
+                esito = (" Sei campione!" if giornata["nome"] == "Finale" else " Passi il turno.") \
+                    if m["passa"] == self.utente else " Sei eliminato."
+            self.notizia(f"Playoff, {quando}: {self.nome(m['casa'])}–{self.nome(m['ospite'])} {ris}.{esito}", "utente")
+        self._notizie_infortuni(len(c.giornate) + P.giocate - 1)
+        if P.finito:
+            self.notizia(f"{self.nome(P.vincitore)} vince i playoff contro {self.nome(P.finalista)}.", "lega")
+
+    def _turni_playoff(self, turni, posto, dettagli=False):
+        """Il tabellone per l'app: sfide con i nomi, le posizioni in campionato e le partite giocate."""
+        c = self.campionato
+        out = []
+        for t in turni:
+            sfide = []
+            for x in t["sfide"]:
+                partite = []
+                for m in x["partite"]:
+                    p = {"casa": m["casa"], "ospite": m["ospite"], "gol": list(m["gol"]), "dts": bool(m.get("dts")),
+                         "rigori": list(m["rigori"]) if m.get("rigori") else None,
+                         "totale": list(m["totale"]) if m.get("totale") else None}
+                    if dettagli:
+                        p["marcatori"] = [[self.per_id[gid].nome if gid in self.per_id else gid, n,
+                                           c.squadra_del_giocatore.get(gid) == m["casa"]] for gid, n in m["marcatori"]]
+                        k = m.get("chiave")
+                        p["chiave"] = k if k in c.dettagli or k in c.dettagli_settimana else None
+                    partite.append(p)
+                sfide.append({"alta": x["alta"], "bassa": x["bassa"], "na": self.nome(x["alta"]), "nb": self.nome(x["bassa"]),
+                              "pa": posto[x["alta"]], "pb": posto[x["bassa"]], "passa": x["passa"], "partite": partite})
+            out.append({"nome": t["nome"], "sfide": sfide})
+        return out
+
+    def vista_playoff(self):
+        """Tabellone dei playoff in corso, con la prossima partita dell'utente."""
+        c = self.campionato
+        P = c.playoff if c is not None else None
+        if P is None:   # fuori dai playoff: quelli dell'ultima stagione che li ha avuti
+            ultima = next((r for r in reversed(self.storia) if r.get("playoff")), None)
+            return {"archivio": True, "stagione": ultima["stagione"], **ultima["playoff"]} if ultima else None
+        u = self.utente
+        d = {"n": P.n, "nomi": list(P.nomi), "turni": self._turni_playoff(P.turni, P.posto, True),
+             "giocate": P.giocate, "giornate": P.giornate, "posto": P.posto[u], "dentro": u in P.squadre(),
+             "eliminato": P.eliminata(u), "primo": self.nome(c.classifica_finale[0]),
+             "vincitore": self.nome(P.vincitore), "finalista": self.nome(P.finalista), "prossima": None}
+        if not P.finito:
+            nome_t, gara = P.prossima()
+            finale = nome_t == "Finale"
+            d["prossima"] = {"turno": nome_t, "gara": gara, "finale": finale, "nome": self._nome_gara(nome_t, gara)}
+            mia = next((x for x in P.turni[-1]["sfide"] if u in (x["alta"], x["bassa"])), None)
+            if mia:
+                casa = mia["alta"] if (gara == 1 or finale) else mia["bassa"]
+                d["prossima"]["avv"] = self.nome(mia["bassa"] if u == mia["alta"] else mia["alta"])
+                d["prossima"]["casa"] = None if finale else casa == u
+                if gara == 1:
+                    g0 = mia["partite"][0]
+                    mio = 0 if g0["casa"] == u else 1
+                    d["prossima"]["andata"] = [g0["gol"][mio], g0["gol"][1 - mio]]
+        return d
+
+    def _playoff_utente(self, po):
+        """Fin dove è arrivato l'utente nei playoff: 'campione', 'finale', 'semifinali', 'quarti'; None se non c'era."""
+        if not po:
+            return None
+        if po["vincitore"] == self.utente:
+            return "campione"
+        ultimo = None
+        for t in po["turni"]:
+            if any(self.utente in (x["alta"], x["bassa"]) for x in t["sfide"]):
+                ultimo = t["nome"]
+        return ultimo.lower() if ultimo else None
 
     RECORD_PARTITE = 8   # statistiche di sempre: partite tenute per ogni record (scarto più largo, più gol)
 
@@ -1050,6 +1201,14 @@ class Lega:
             self._registra_partita(m, "Campionato", f"giornata {n + 1}")
             if self.utente in (m["casa"], m["ospite"]):
                 self.risultati[n + 1] = f"{m['gol'][0]}–{m['gol'][1]}"
+        self._notizie_infortuni(n)
+        turno = c.ultima_coppa
+        if turno:  # coppa in settimana (LEG59-LEG60)
+            self._notizie_coppa(turno)
+
+    def _notizie_infortuni(self, n):
+        """Infortuni della giornata n (in partita e in allenamento): storia del giocatore e notizia per l'utente."""
+        c = self.campionato
         for gid, squadra, gravita, _, causa, giornata, *resto in c.infortuni:
             if giornata != n:
                 continue
@@ -1065,21 +1224,23 @@ class Lega:
                 self.notizia(f"Infortunio ({tipo}{gravita}, {'in allenamento' if causa == 'allenamento' else 'in partita'}"
                              f"{', ricaduta nello stesso muscolo' if ricaduta else ''}): "
                              f"{self.per_id[gid].nome}, fuori {durata}.", "utente")
-        turno = c.ultima_coppa
-        if turno:  # coppa in settimana (LEG59-LEG60)
-            for p in turno["partite"]:
-                if self.utente in (p["casa"], p["ospite"]):
-                    ris = f"{p['gol'][0]}–{p['gol'][1]}"
-                    if p.get("dts"):  # LEG83
-                        ris += " dopo i supplementari"
-                    if p["rigori"]:
-                        ris += f", {p['rigori'][0]}–{p['rigori'][1]} ai rigori"
-                    esito = ("vinci la coppa" if turno["nome"] == "Finale" else "passi il turno") \
-                        if p["passa"] == self.utente else "sei eliminato"
-                    self.notizia(f"Coppa, {turno['nome'].lower()}: {self.nome(p['casa'])}–{self.nome(p['ospite'])} "
-                                 f"{ris}. {esito.capitalize()}.", "utente")
-            if turno["nome"] == "Finale":
-                self.notizia(f"{self.nome(c.coppa.vincitore)} vince la coppa.", "lega")
+
+    def _notizie_coppa(self, turno):
+        """Coppa in settimana (LEG59-LEG60): il turno dell'utente e la vincitrice."""
+        c = self.campionato
+        for p in turno["partite"]:
+            if self.utente in (p["casa"], p["ospite"]):
+                ris = f"{p['gol'][0]}–{p['gol'][1]}"
+                if p.get("dts"):  # LEG83
+                    ris += " dopo i supplementari"
+                if p["rigori"]:
+                    ris += f", {p['rigori'][0]}–{p['rigori'][1]} ai rigori"
+                esito = ("vinci la coppa" if turno["nome"] == "Finale" else "passi il turno") \
+                    if p["passa"] == self.utente else "sei eliminato"
+                self.notizia(f"Coppa, {turno['nome'].lower()}: {self.nome(p['casa'])}–{self.nome(p['ospite'])} "
+                             f"{ris}. {esito.capitalize()}.", "utente")
+        if turno["nome"] == "Finale":
+            self.notizia(f"{self.nome(c.coppa.vincitore)} vince la coppa.", "lega")
 
     def risolvi_meta(self):
         """Fine del girone d'andata: i club del computer decidono come in carriera() (LEG33), poi si riparte."""
@@ -1111,14 +1272,17 @@ class Lega:
         sq["obiettivo"] = tuple(s.direttore.obiettivo) if s.direttore else None
 
     def imposta_priorita(self, priorita, coppa=False):
-        """LEG117: priorità della prossima partita di campionato, oppure di tutte le partite di coppa."""
-        if self.fase not in ("stagione", "meta_stagione") or self.campionato is None:
+        """LEG117: priorità della prossima partita di campionato, oppure di tutte le partite di coppa. Nei playoff
+        (LEG129) vale per la prossima partita e di base è massima."""
+        if self.fase not in ("stagione", "meta_stagione", "playoff") or self.campionato is None:
             raise ValueError("La priorità si sceglie durante la stagione")
         if priorita not in tattica.PRIORITA:
             raise ValueError("Priorità sconosciuta")
         sq = self.per_motore[self.utente]
         if coppa:
             sq["priorita_coppa"] = None if priorita == "normale" else priorita
+        elif self.fase == "playoff":
+            sq["priorita"] = priorita
         else:
             sq["priorita"] = None if priorita == "normale" else priorita
 
@@ -1138,7 +1302,8 @@ class Lega:
         sq = self.per_motore[i]
         m = T.morale[i]
         d = {"morale": round(m), "effetto": round(tattica.effetto_morale(m), 2), "motivo": T.motivo[i],
-             "priorita": sq.get("priorita") or "normale", "priorita_coppa": sq.get("priorita_coppa") or "normale",
+             "priorita": sq.get("priorita") or ("massima" if self.fase == "playoff" else "normale"),
+             "priorita_coppa": sq.get("priorita_coppa") or "normale",
              "priorita_nomi": list(tattica.PRIORITA),
              "toni": [[k, tattica.NOMI_TONI[k]] for k in tattica.TONI],
              "discorsi": [{"girone": g + 1, "tono": tattica.NOMI_TONI[tono], "delta": round(delta, 1)}
@@ -1209,15 +1374,21 @@ class Lega:
                 g = self.per_id.get(gid)
                 squadra = c.squadra_del_giocatore.get(gid, g.squadra if g is not None else None)
                 self.gol_coppa.setdefault(gid, []).append([self.stagione, squadra, gol])
+        po = esito.get("playoff")   # LEG129: con i playoff il campione è chi li vince
+        campione = po["vincitore"] if po else esito["classifica"][0]
+        posto = {i: k + 1 for k, i in enumerate(esito["classifica"])}
         record = {"stagione": self.stagione, "classifica": self._righe_classifica(esito, esito["classifica"]),
-                  "campione": self.nome(esito["classifica"][0]),
+                  "campione": self.nome(campione), "campione_n": campione, "primo": self.nome(esito["classifica"][0]),
+                  "playoff": ({"n": po["n"], "vincitore": self.nome(po["vincitore"]), "finalista": self.nome(po["finalista"]),
+                               "turni": self._turni_playoff(po["turni"], posto)} if po else None),
                   "coppa_n": coppa["vincitore"] if coppa else None,
                   "finalista": self.nome(coppa["finalista"]) if coppa and coppa.get("finalista") is not None else None,
                   "marcatori": self._marcatori(esito["giocatori"], 10),
                   "utente": {"club": self.nome(self.utente), "posizione": posizione, "obiettivo": list(obiettivo),
                              "fiducia_prima": round(fiducia_prima),
                              "tecnico": u.tecnico.nome if u.tecnico else "traghettatore",
-                             "mandato": self.descrivi_mandato(), "coppa": self._coppa_utente(esito)},
+                             "mandato": self.descrivi_mandato(), "coppa": self._coppa_utente(esito),
+                             "playoff": self._playoff_utente(po)},
                   "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
         self._rapporto_analista(esito["giocatori"], esito["giornate"], "fine stagione")   # prima della conoscenza nuova
         cn.fine_stagione(self.squadre, [self.per_id[i] for i in titolari if i in self.per_id], self.per_id)
@@ -1262,7 +1433,9 @@ class Lega:
                          + ". In estate rinnovali o scegli qualcun altro.", "utente")
         premio = competizioni["premi"].get(self.utente)
         if premio and u.direttore is direttori[self.utente]:
-            self.notizia(f"La proprietà apprezza il cammino in coppa: fiducia +{premio}.", "utente")
+            dove = " e ".join(x for x, k in (("in coppa", "premi_coppa"), ("nei playoff", "premi_playoff"))
+                              if competizioni.get(k, {}).get(self.utente))
+            self.notizia(f"La proprietà apprezza il cammino {dove or 'in coppa'}: fiducia +{premio}.", "utente")
         esonerato = u.direttore is not direttori[self.utente]
         for s in self.squadre:
             if s.numero == self.utente:
@@ -1279,7 +1452,8 @@ class Lega:
         record["utente"]["fiducia_dopo"] = 0 if esonerato else round(u.direttore.fiducia)
         record["utente"]["esonerato"] = esonerato and self.esonero
         self.storia.append(record)
-        self.notizia(f"{record['campione']} vince la stagione {self.stagione}.", "lega")
+        self.notizia(f"{record['campione']} vince i playoff ed è campione della stagione {self.stagione}." if po
+                     else f"{record['campione']} vince la stagione {self.stagione}.", "lega")
         self.notizia(f"{self.nome(self.utente)} chiude al {posizione}° posto (obiettivo {obiettivo[0]}°–{obiettivo[1]}°).",
                      "utente")
         self.riepilogo = record
@@ -1425,9 +1599,32 @@ class Lega:
         self.notizia(f"Hai tagliato {g.nome}.", "utente")
 
     # ------------------------------------------------------------ draft annuale (LEG09-LEG10)
+    def _registra_lotteria(self, estrazione, ordine):
+        """LEG130: chi partecipava con quale probabilità della prima scelta, chi è stato estratto e la notizia."""
+        posto = {s.numero: k + 1 for k, s in enumerate(self.ultima_classifica)}
+        totale = sum(p for _, p in estrazione["partecipanti"])
+        estratte = [s.numero for s in estrazione["estratte"]]
+        scelta = {s.numero: k + 1 for k, s in enumerate(ordine)}
+        lot = {"stagione": self.stagione, "scelte": len(estratte),
+               "partecipanti": [{"n": s.numero, "nome": self.nome(s.numero), "posto": posto[s.numero],
+                                 "quota": round(100 * p / totale, 1), "scelta": scelta[s.numero]}
+                                for s, p in estrazione["partecipanti"]],
+               "estratte": estratte}
+        self.lotterie.append(lot)
+        primo = next(x for x in lot["partecipanti"] if x["n"] == estratte[0])
+        self.notizia(f"Lotteria del draft: la prima scelta va a {primo['nome']} ({primo['posto']}ª in classifica, "
+                     f"{_crediti(primo['quota'])}% di probabilità).", "lega")
+        mio = next((x for x in lot["partecipanti"] if x["n"] == self.utente), None)
+        if mio:
+            self.notizia(f"Lotteria del draft: sceglierai per {mio['scelta']}° (eri {mio['posto']}° in classifica, "
+                         f"{_crediti(mio['quota'])}% di probabilità per la prima scelta).", "utente")
+        return lot
+
     def _prepara_draft(self):
-        ordine = sd.ordine_annuale(self.ultima_classifica, self.regole, self.rnd)
+        estrazione = {}
+        ordine = sd.ordine_annuale(self.ultima_classifica, self.regole, self.rnd, estrazione)
         self.ordine_annuale = ordine
+        self.lotteria = self._registra_lotteria(estrazione, ordine) if estrazione else None
         if self.prossima_classe is not None:   # LEG124: formata a inizio stagione
             classe, self.prossima_classe = self.prossima_classe, None
         else:
@@ -2202,16 +2399,19 @@ class Lega:
         storia = self.storia
         # albo d'oro e titoli
         albo, titoli = [], {}
+        con_playoff = any(r.get("playoff") for r in storia)   # LEG129: il primo posto si conta a parte
         def titolo(n):
             return titoli.setdefault(n, {"n": n, "nome": self.nome(n), "colori": self.club[n]["colori"],
-                                         "campionati": 0, "coppe": 0, "secondi": 0, "terzi": 0})
+                                         "campionati": 0, "coppe": 0, "primi": 0, "secondi": 0, "terzi": 0})
         for r in storia:
             righe = r.get("classifica") or []
-            if righe:
-                for pos, x in enumerate(righe[:3]):
-                    titolo(x["n"])[("campionati", "secondi", "terzi")[pos]] += 1
-            elif self._numero_club(r["campione"]) is not None:
-                titolo(self._numero_club(r["campione"]))["campionati"] += 1
+            for pos, x in enumerate(righe[:3]):   # piazzamenti in campionato
+                titolo(x["n"])[("primi", "secondi", "terzi")[pos]] += 1
+            campione = r.get("campione_n")        # con i playoff chi li vince, senza la prima in classifica
+            if campione is None:
+                campione = righe[0]["n"] if righe else self._numero_club(r["campione"])
+            if campione is not None:
+                titolo(campione)["campionati"] += 1
             n_coppa = r.get("coppa_n")
             if n_coppa is None and r.get("coppa"):
                 n_coppa = self._numero_club(r["coppa"])
@@ -2219,12 +2419,15 @@ class Lega:
                 titolo(n_coppa)["coppe"] += 1
             u = r["utente"]
             albo.append({"stagione": r["stagione"], "campione": r["campione"],
-                         "campione_n": righe[0]["n"] if righe else self._numero_club(r["campione"]),
+                         "campione_n": campione, "primo": righe[0]["nome"] if righe else None,
+                         "playoff": bool(r.get("playoff")),
+                         "finalista_playoff": (r.get("playoff") or {}).get("finalista"),
                          "punti": righe[0]["pt"] if righe else None, "secondo": righe[1]["nome"] if len(righe) > 1 else None,
                          "coppa": r.get("coppa"), "finalista": r.get("finalista"),
                          "capocannoniere": r["marcatori"][0] if r.get("marcatori") else None,
                          "tu": {"club": u["club"], "posizione": u["posizione"], "obiettivo": u["obiettivo"]}})
-        titoli = sorted(titoli.values(), key=lambda t: (-t["campionati"], -t["coppe"], -t["secondi"], -t["terzi"]))
+        titoli = sorted(titoli.values(), key=lambda t: (-t["campionati"], -t["coppe"], -t["primi"], -t["secondi"],
+                                                        -t["terzi"]))
         # classifica di sempre
         tabella = {}
         for r in storia:
@@ -2240,7 +2443,7 @@ class Lega:
         # giocatori: stagioni concluse più la stagione in corso
         righe = [[gid, *x] for gid, lista in self.carriere.items() for x in lista]
         c = self.campionato
-        in_corso = c is not None and not c.finito and c.numero_giornata > 0
+        in_corso = c is not None and self.esito is None and c.numero_giornata > 0   # anche durante i playoff
         if in_corso:
             for gid, x in c.giocatori.items():
                 if x["presenze"]:
@@ -2293,6 +2496,7 @@ class Lega:
               "esoneri": sum(bool(u.get("esonerato")) for u in mie),
               "club": [{"nome": k, "stagioni": v} for k, v in club_guidati.items()]}
         return {"stagioni": len(storia), "in_corso": in_corso, "stagione": self.stagione, "albo": albo[::-1],
+                "con_playoff": con_playoff,
                 "titoli": titoli, "tabella": tabella, "giocatori": giocatori, "record": record, "tu": tu,
                 "min_presenze_voto": self.MIN_PRESENZE_VOTO, "utente": self.utente}
 
@@ -2318,7 +2522,7 @@ class Lega:
                     "marcatori": ultima["marcatori"] if ultima else [], "finale": bool(ultima), "ultima": []}
         fonte = {"vinte": c.vinte, "pari": c.pari, "perse": c.perse, "fatti": c.fatti, "differenza": c.diff,
                  "punti": c.punti}
-        ordine = self.esito["classifica"] if self.esito else c.classifica_parziale()
+        ordine = self.esito["classifica"] if self.esito else (c.classifica_finale or c.classifica_parziale())
         ultima = []
         for m in c.ultima:
             marcatori = [[self.per_id[gid].nome if gid in self.per_id else gid, n,
@@ -2425,6 +2629,10 @@ class Lega:
         if chiave.startswith("k"):
             turno = int(chiave[1:].split("-")[0])
             titolo = "Coppa · " + c.coppa.nomi[turno - 1]
+        elif chiave.startswith("p") and c.playoff is not None:   # LEG129: p{turno}{a|r|f}-casa-ospite
+            testa = chiave[1:].split("-")[0]
+            nome = c.playoff.nomi[int(testa[:-1]) - 1]
+            titolo = "Playoff · " + self._nome_gara(nome, 0 if testa[-1] == "a" else 1).lower()
         else:
             titolo = f"Giornata {chiave[1:].split('-')[0]}"
         squadre = [{"n": i, "nome": self.nome(i), "colori": self.club[i]["colori"], "giocatori": []}
@@ -2496,11 +2704,12 @@ class Lega:
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre],
              "finestra": getattr(self, "finestra_scambi", None) is not None and fase in self.FASI_SCAMBI,
-             "prossima_classe": len(self.prossima_classe) if self.prossima_classe else 0}
+             "prossima_classe": len(self.prossima_classe) if self.prossima_classe else 0,
+             "regole_lega": {"playoff": self.regole.playoff, "lotteria": self.regole.ordine == "lotteria"}}
         c = self.campionato
         if c is not None:
             d["giornata"], d["giornate"] = c.numero_giornata, len(c.giornate)
-            ordine = self.esito["classifica"] if self.esito else c.classifica_parziale()
+            ordine = self.esito["classifica"] if self.esito else (c.classifica_finale or c.classifica_parziale())
             d["posizione"] = 1 + ordine.index(self.utente) if c.numero_giornata else None
         if fase == "tecnico_iniziale":
             d["posizione_draft"] = u.posizione_iniziale
@@ -2518,6 +2727,7 @@ class Lega:
                                       self.per_id[g].posizione if g else None] for k, s, g in dr_["scelte"][-12:]][::-1],
                           "prossime": [self.nome(x) for x in dr_["turni"][dr_["indice"]:dr_["indice"] + 6]],
                           "copertura": dict(u.copertura()), "avviato": dr_.get("avviato", True),
+                          "lotteria": self.lotteria if dr_["tipo"] == "annuale" else None,
                           "tocca": self._tocca_utente(),
                           "turno_di": self.nome(dr_["turni"][dr_["indice"]]) if dr_["indice"] < len(dr_["turni"]) else None,
                           "mie": [k + 1 for k in range(dr_["indice"], len(dr_["turni"]))
@@ -2539,6 +2749,9 @@ class Lega:
             d["tattica"] = self.vista_tattica()
             if self.campionato.coppa is not None and not self.campionato.coppa.finita                     and self.utente in self.campionato.coppa.partecipanti():
                 d["coppa_viva"] = True
+        elif fase == "playoff":   # LEG129
+            d["playoff"] = self.vista_playoff()
+            d["tattica"] = self.vista_tattica()
         elif fase in ("fine_stagione", "esonerato", "fine_carriera"):
             d["riepilogo"] = self.riepilogo
             if fase == "esonerato":
@@ -2593,7 +2806,7 @@ def ripristina(dati):
 
 
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
-                      "notizie", "tecnico", "coppa", "partita", "tabellone_draft", "prossima_classe", "mercato_cerca",
+                      "notizie", "tecnico", "coppa", "playoff", "partita", "tabellone_draft", "prossima_classe", "mercato_cerca",
                       "movimenti", "contratti", "sempre"}
 
 
@@ -2609,7 +2822,7 @@ def api(comando, argomenti="{}", avanzamento=None):
                              livello=a.get("livello", "Normale"), posizione=a.get("posizione"),
                              seme=a.get("seme"), esonero=a.get("esonero", True), tetto=a.get("tetto", "Normale"),
                              tetto_valore=a.get("tetto_valore"), giocatori=a.get("giocatori", "storici"),
-                             avanzamento=avanzamento)
+                             avanzamento=avanzamento, playoff=a.get("playoff", 0), lotteria=a.get("lotteria"))
             except Exception:
                 _torna_ai_dati(LEGA)
                 raise
@@ -2628,6 +2841,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "classifica": lambda: L.classifica(),
             "calendario": lambda: L.calendario(),
             "coppa": lambda: L.coppa(),
+            "playoff": lambda: L.vista_playoff(),
             "partita": lambda: L.partita(a["chiave"]),
             "elenco": lambda: L.elenco(a),
             "anteprima_scambio": lambda: L.anteprima_scambio(a["club"], a.get("dai", []), a.get("ricevi", [])),
