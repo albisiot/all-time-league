@@ -104,8 +104,8 @@ let rosaClub = null;        // club mostrato nella scheda Rosa (null = il mio)
 
 const NOMI_FASI = {
   tecnico_iniziale: "Scelta del tecnico", staff_iniziale: "Scelta dello staff", draft_iniziale: "Draft iniziale", pre_stagione: "Inizio stagione",
-  stagione: "Campionato", meta_stagione: "Metà stagione", fine_stagione: "Fine stagione", tecnico: "Estate: tecnico",
-  rinnovi: "Estate: contratti", draft: "Draft annuale", svincolati: "Mercato svincolati", completamento: "Completamento rosa",
+  stagione: "Campionato", meta_stagione: "Metà stagione", playoff: "Playoff", fine_stagione: "Fine stagione", tecnico: "Estate: tecnico",
+  rinnovi: "Estate: contratti", draft: "Draft annuale", scambi: "Estate: scambi", svincolati: "Mercato svincolati", completamento: "Completamento rosa",
   esonerato: "Esonerato", fine_carriera: "Fine della carriera",
 };
 const POSIZIONI = ["POR", "DC", "TER", "MED", "CC", "TRQ", "ALA", "ATT"];
@@ -504,7 +504,7 @@ function cartaRapporto() {
   return `<h3>Rapporto dell'analista · ${esc(r.quando)}, stagione ${r.stagione}</h3>
     <p class="tenue piccolo">${esc(r.analista)} segnala chi ha un voto medio più alto di quanto ti aspetti dalla tua stima. Può essere un giocatore che sottovaluti
       o solo una buona stagione: per saperlo, mandagli un osservatore.</p>
-    <div class="lista">${r.giocatori.map((g) => voceGiocatore(g, `${g.min}–${g.max}<small>voto ${num(g.voto)} · ${esc(g.club_nome)}</small>`)).join("")}</div>`;
+    <div class="lista">${r.giocatori.map((g) => voceGiocatore(g, `${g.min}–${g.max}<small>voto ${num(g.voto)}<br>${esc(g.club_nome)}</small>`)).join("")}</div>`;
 }
 
 function ufficioStaffIniziale() {
@@ -962,7 +962,7 @@ function ufficioPlayoff() {
   else if (x.andata) testo = `All'andata: ${club} ${x.andata[0]}–${x.andata[1]} ${esc(x.avv)}. Conta il totale dei gol delle due partite; in parità supplementari e rigori.`;
   else testo = `Andata ${x.casa ? "in casa tua" : `in casa di ${esc(x.avv)}`}; il ritorno si gioca in casa della meglio piazzata e conta il totale dei gol.`;
   return `<div class="carta evidenza"><h2>${titolo}</h2>
-      <div class="cifre"><div class="cifra"><b>${p.posto}°</b><span>in campionato</span></div>
+      <div class="cifre squadra"><div class="cifra"><b>${p.posto}°</b><span>in campionato</span></div>
         <div class="cifra"><b>${p.giocate}/${p.giornate}</b><span>giornate di playoff</span></div>
         <div class="cifra parola"><b>${esc(p.primo)}</b><span>1° in campionato</span></div></div>
       <p class="piccolo">${testo}</p>
@@ -1022,10 +1022,10 @@ function riepilogo(r) {
   const esito = u.posizione < u.obiettivo[0] ? "sopra l'obiettivo" : u.posizione > u.obiettivo[1] ? "sotto l'obiettivo" : "obiettivo centrato";
   return `<div class="carta evidenza"><h2>Stagione ${r.stagione}: ${u.posizione}° posto</h2>
       <p>${esc(u.club)} · obiettivo ${u.obiettivo[0]}°–${u.obiettivo[1]}° · <b>${esito}</b></p>
-      <div class="cifre"><div class="cifra"><b>${u.fiducia_prima} → ${u.fiducia_dopo}</b><span>fiducia</span></div>
-        <div class="cifra"><b>${esc(r.campione)}</b><span>campione${r.playoff ? " (playoff)" : ""}</span></div>
-        ${r.playoff ? `<div class="cifra"><b>${esc(r.primo)}</b><span>1° in campionato</span></div>` : ""}
-        ${r.coppa ? `<div class="cifra"><b>${esc(r.coppa)}</b><span>coppa${u.coppa ? ` · tu: ${esc(u.coppa)}` : ""}</span></div>` : ""}</div>
+      <div class="cifre due"><div class="cifra"><b>${u.fiducia_prima} → ${u.fiducia_dopo}</b><span>fiducia</span></div>
+        <div class="cifra parola"><b>${esc(r.campione)}</b><span>campione${r.playoff ? " (playoff)" : ""}</span></div>
+        ${r.playoff ? `<div class="cifra parola"><b>${esc(r.primo)}</b><span>1° in campionato</span></div>` : ""}
+        ${r.coppa ? `<div class="cifra parola"><b>${esc(r.coppa)}</b><span>coppa${u.coppa ? ` · tu: ${esc(u.coppa)}` : ""}</span></div>` : ""}</div>
       ${r.playoff ? `<p class="piccolo">Playoff: ${u.playoff === "campione" ? "<b>hai vinto il titolo</b>" : u.playoff ? `ti sei fermato ${FERMATO[u.playoff] || u.playoff}` : "non li hai giocati"}.</p>` : ""}
       <p class="tenue piccolo">Tecnico: ${esc(u.tecnico)} · mandato: ${esc(u.mandato)}</p></div>
     ${r.playoff ? htmlPlayoff(r.playoff) : ""}

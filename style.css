@@ -111,9 +111,10 @@ div.oltre { display: contents; }
 .voce .dett.a-capo { white-space: normal; }
 /* etichette (infortunio, titolare, offerta…) su una riga loro: accanto al nome finivano tagliate dai puntini */
 .etichette-voce { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.etichette-voce .etichetta { margin-left: 0; }
+.etichette-voce .etichetta { margin-left: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .voce .valore { text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; }
-.voce .valore small { display: block; font-weight: 500; font-size: 11px; color: var(--tenue); }
+/* la riga piccola sotto il valore va a capo invece di allargare la colonna e schiacciare il nome */
+.voce .valore small { display: block; font-weight: 500; font-size: 11px; color: var(--tenue); max-width: 34vw; margin-left: auto; overflow-wrap: anywhere; }
 .voce.mia { border-color: #b9dcc6; }
 .voce.scelta { border-color: var(--verde); background: var(--verde-chiaro); }
 .voce:disabled { opacity: .5; }
@@ -172,6 +173,8 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 .cifra span { font-size: 12px; color: var(--tenue); }
 /* la carta Squadra ha una parola (l'approccio) al posto di un numero: riquadro più largo, così non va spezzata */
 .cifre.squadra { grid-template-columns: 1fr 1fr 1.4fr; }
+/* riepilogo della stagione: nomi di club in due colonne, così non si spezzano a metà parola */
+.cifre.due { grid-template-columns: 1fr 1fr; }
 .cifra.parola b { font-size: 17px; line-height: 1.4; }
 
 /* partite */
@@ -330,6 +333,8 @@ tr.riserva td { color: var(--tenue); }
 .voce.carriera-salvata .dett { white-space: normal; }
 .voce.carriera-salvata .bottoni { margin-top: 8px; gap: 6px; flex-wrap: nowrap; }
 .voce.carriera-salvata .bottoni .bottone { flex: 1 1 0; min-width: 0; padding-left: 6px; padding-right: 6px; }
+/* schermi stretti (iPhone SE da 320 px): i bottoni prendono anche lo spazio sotto lo stemma, così il testo non si schiaccia */
+@media (max-width: 359px) { .voce.carriera-salvata .stemma + .corpo .bottoni { margin-left: -46px; } }
 .voce.carriera-salvata:active { background: var(--carta); }
 
 /* avvio: il logo dell'app al posto delle scritte di caricamento */
