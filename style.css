@@ -164,6 +164,7 @@ td:first-child, th:first-child { text-align: left; }
 td, th { white-space: nowrap; }
 /* il nome del club prende lo spazio che resta e si accorcia con i puntini: le righe restano alte una riga */
 td.club, th.club { text-align: left; width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+td.club.a-capo { white-space: normal; }
 tr.mia td { color: var(--verde-scuro); font-weight: 800; background: var(--verde-chiaro); }
 tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 .pallino { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px;
@@ -505,4 +506,84 @@ a.bottone { text-decoration: none; }
   .diretta-tempo .traccia { background: #26302b; }
   .evento.gol-nuovo { animation-name: gol-nuovo-scuro; }
   @keyframes gol-nuovo-scuro { from { background: rgba(15, 122, 67, .35); } to { background: transparent; } }
+}
+
+/* ---- umore, richieste, offerte, calendario a mese, Hall of Fame, maglie (LEG137-LEG149) */
+.umore { display: flex; align-items: center; gap: 12px; }
+.umore > b { font-size: 28px; line-height: 1; min-width: 38px; }
+.umore > div { flex: 1; min-width: 0; }
+.traccia-umore { height: 8px; border-radius: 999px; background: #e8edea; overflow: hidden; margin: 4px 0; }
+.traccia-umore div { height: 100%; border-radius: 999px; background: #8aa396; }
+.traccia-umore.verde div { background: var(--verde); }
+.traccia-umore.gialla div { background: var(--giallo); }
+.traccia-umore.rossa div { background: var(--rosso); }
+.cause { font-size: 13px; }
+.cause > div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--bordo); }
+.cause > div:last-child { border-bottom: 0; }
+.richiesta { padding: 10px 0; border-top: 1px solid var(--bordo); overflow-wrap: anywhere; }
+.richiesta > small { display: block; font-size: 11px; font-weight: 700; color: var(--tenue); text-transform: uppercase; letter-spacing: .03em; }
+.richiesta .bottoni { margin: 8px 0 4px; }
+.richiesta .bottoni .bottone { flex: 1 1 90px; }
+.richiesta.chiusa { font-size: 13px; padding: 8px 0; }
+.richiesta.chiusa .etichette-voce { align-items: center; gap: 8px; }
+.cifre + .richiesta { margin-top: 10px; }
+.carta > details > summary { cursor: pointer; font-size: 13px; font-weight: 700; padding: 8px 0; }
+.n-maglia { display: inline-block; min-width: 18px; color: var(--tenue); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.due-figure { float: right; width: 112px; margin: 8px 0 6px 12px; }
+.due-figure .campo-mini { float: none; display: block; margin: 0; }
+.maglia-grande { display: block; width: 84px; height: 81px; margin: 8px auto 0; font-family: Manrope, system-ui, sans-serif; }
+.due-teste { clear: both; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.testa-confronto { min-width: 0; background: var(--carta); border: 1px solid var(--bordo); border-radius: var(--raggio); padding: 8px 8px 12px; text-align: center; overflow-wrap: anywhere; }
+.testa-confronto small { display: block; color: var(--tenue); font-size: 12px; }
+.testa-confronto .senza-maglia { display: flex; height: 89px; align-items: center; justify-content: center; }
+.confronto { table-layout: fixed; width: 100%; }
+.confronto th { width: 40%; text-align: center; font-weight: 500; overflow-wrap: anywhere; }
+.confronto td { text-align: center; font-weight: 700; overflow-wrap: anywhere; }
+.confronto td.meglio { color: var(--verde); }
+.confronto.parole th { width: 0; padding: 0; }
+.confronto.parole td { font-weight: 500; font-size: 13px; vertical-align: top; }
+#trova { margin: 4px 0 12px; }
+.durate { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.durate .chip { display: flex; flex-direction: column; align-items: center; border-radius: 14px; padding: 6px 12px; }
+.durate .chip small { font-size: 11px; font-weight: 600; opacity: .85; }
+.bottoni.sopra-lista { margin: 0 0 10px; }
+#foglio-contenuto > .bottoni { margin-bottom: 12px; }
+#foglio-contenuto > .cifre { clear: both; margin-bottom: 12px; }
+.cifre.squadra + .lista { margin-top: 12px; }
+.prossima a, .rivali a { font-weight: 700; }
+.testa-mese { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.testa-mese .bottone { min-width: 44px; font-size: 18px; line-height: 1; }
+.mese { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.nome-giorno { text-align: center; font-size: 11px; color: var(--tenue); font-weight: 700; }
+.giorno { position: relative; min-width: 0; min-height: 66px; padding: 2px 0 3px; border: 1px solid transparent; border-radius: 10px; background: var(--carta2); display: flex; flex-direction: column;
+  align-items: center; gap: 2px; font-size: 11px; color: var(--tenue); }
+.giorno > span { line-height: 1.1; }
+.giorno.gara { background: var(--verde-chiaro); color: var(--testo); }
+.giorno.gara.coppa { background: #fdf0d5; }
+.giorno.gara.playoff { background: #e0e9ff; }
+.giorno.gara:disabled { opacity: 1; cursor: default; }
+.giorno.derby::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--rosso); }
+.giorno.prossima { border-color: var(--verde); box-shadow: 0 0 0 1px var(--verde); }
+.giorno .stemma { width: 26px; height: 26px; font-size: 9px; box-shadow: none; }
+.giorno .ignoto { width: 26px; height: 26px; line-height: 26px; text-align: center; font-style: normal; font-weight: 700; border-radius: 50%; border: 1px dashed currentColor; }
+.giorno b { font-size: 11px; line-height: 1.1; white-space: nowrap; }
+.giorno b.V { color: var(--verde-scuro); }
+.giorno b.P { color: var(--rosso); }
+.legenda-mese { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.legenda-mese .punto { width: 10px; height: 10px; border-radius: 3px; margin-left: 8px; border: 1px solid var(--bordo-forte); }
+.legenda-mese .punto:first-child { margin-left: 0; }
+.punto.campionato { background: var(--verde-chiaro); }
+.punto.coppa { background: #fdf0d5; }
+.punto.playoff { background: #e0e9ff; }
+.legenda-mese .punto.derby { background: var(--rosso); border-radius: 50%; border: 0; }
+.membro { padding: 9px 0; border-bottom: 1px solid var(--bordo); cursor: pointer; }
+.membro:last-child { border-bottom: 0; }
+.membro .nome { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.membro .nome small { color: var(--tenue); }
+.membro.mio .nome b { color: var(--verde-scuro); }
+@media (prefers-color-scheme: dark) {
+  .confronto td.meglio, .giorno b.V { color: #5cc98b; }
+  .traccia-umore { background: #26302b; }
+  .giorno.gara.coppa, .punto.coppa { background: #3d2f0c; }
+  .giorno.gara.playoff, .punto.playoff { background: #1b2647; }
 }

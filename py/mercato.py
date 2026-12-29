@@ -28,6 +28,7 @@ import statistics
 from collections import Counter
 
 import direttore as dr
+import spogliatoio as sp
 
 # Valore che vale 1 credito: la forza media degli undici della lega, aggiornata a ogni estate. Gli stipendi sono
 # relativi alla lega, così la scala non cambia se la lega nel suo insieme si rafforza o si indebolisce.
@@ -146,7 +147,8 @@ def scadenze(squadre, liberi, valore_tetto, regole, contatori, rnd=None, compete
                     continue
             if rinnovo and g.id in s.titolari and rnd.random() < p:
                 nuovo = stipendio_di_mercato(g)
-                if monte(s) - pendenti - g.stipendio + nuovo <= valore_tetto + 1e-9:
+                nuovo *= sp.rincaro(g)   # LEG137: scontento, chiede di più o non rinnova
+                if not sp.rifiuta(g) and monte(s) - pendenti - g.stipendio + nuovo <= valore_tetto + 1e-9:
                     firma(g, s, nuovo, durata(g))
                     contatori["rinnovi_scadenza"] += 1
                     continue
@@ -191,11 +193,54 @@ def rinnovi_anticipati(squadre, valore_tetto, rnd, contatori, competenza=None):
                     or not rinnovabile_in_anticipo(g, 1)):
                 continue
             stipendio, anni = condizioni_anticipato(g)
+            if sp.rifiuta(g):   # LEG137
+                continue
+            stipendio *= sp.rincaro(g)
             aumento = stipendio > g.stipendio + 1e-9
             if anni < 2 or (aumento and monte(s) - g.stipendio + stipendio > valore_tetto + 1e-9) or rnd.random() >= p:
                 continue
             rinnova_anticipato(g, stipendio, anni)
             contatori["anticipati"] = contatori.get("anticipati", 0) + 1
+
+
+# ------------------------------------------------------------------ trattative dell'utente (LEG145)
+DURATA_MASSIMA = 5
+NO_MASSIMI = 3                # dopo tre no non tratta più fino alla stagione dopo
+OSTINAZIONE = 1.05            # a ogni no chiede il 5% in più
+ETA_SICUREZZA = 30            # da questa età un contratto lungo vale più dei soldi
+PASSO_LUNGO = {"giovane": 1.05, "maturo": 1.02, "anziano": 0.97}   # per ogni stagione oltre la durata naturale
+PASSO_CORTO = {"giovane": 1.02, "maturo": 1.03, "anziano": 1.05}   # per ogni stagione in meno
+SERENO = (70.0, 0.06)         # con l'umore da 70 a 100 si accontenta fino al 6% in meno
+MARGINE = {"esigente": (0.01, 0.04), "tranquillo": (0.05, 0.11), "uomo_squadra": (0.05, 0.11)}
+MARGINE_BASE = (0.03, 0.08)   # quanto meno di quello che chiede gli basta davvero
+
+
+def durate(g):
+    """Le durate che si possono firmare: fino a una stagione oltre quella naturale per l'età."""
+    return list(range(1, min(DURATA_MASSIMA, durata(g) + 1) + 1))
+
+
+def fattore_durata(g, anni):
+    """Quanto cambia lo stipendio che chiede con una durata diversa da quella naturale."""
+    k = anni - durata(g)
+    tipo = "anziano" if g.eta - g.scarto_eta >= ETA_SICUREZZA else "giovane" if g.margine > 2 else "maturo"
+    return PASSO_LUNGO[tipo] ** k if k >= 0 else PASSO_CORTO[tipo] ** -k
+
+
+def richiesta(g, anni, no=0):
+    """Quello che chiede per restare: stipendio di mercato, durata, umore e i no già detti."""
+    soglia, sconto = SERENO
+    u = sp.umore(g)
+    sereno = 1 - sconto * max(0.0, u - soglia) / (100 - soglia)
+    return max(MINIMO, round(stipendio_di_mercato(g) * fattore_durata(g, anni) * sp.rincaro(g) * sereno
+                             * OSTINAZIONE ** no, 2))
+
+
+def gli_basta(g, anni, no, seme, stagione):
+    """La cifra più bassa che accetta davvero: un po' meno di quella che chiede, secondo il carattere."""
+    basso, alto = MARGINE.get(sp.carattere(seme, g.id), MARGINE_BASE)
+    margine = sp.caso(seme, "contratto", g.id, stagione).uniform(basso, alto)
+    return max(MINIMO, round(richiesta(g, anni, no) * (1 - margine), 2))
 
 
 def _soglie(s):
@@ -209,7 +254,7 @@ def _soglie(s):
 
 
 def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bisogno_posizione,
-                       valuta=None, chiave=None, utente=None, offerte_utente=None):
+                       valuta=None, chiave=None, utente=None, offerte_utente=None, durate_utente=None):
     """Sessione degli svincolati, dal più forte: ogni club offre se c'è spazio nel tetto e il giocatore
     sarebbe titolare o copre un ruolo scoperto; il giocatore sceglie l'offerta migliore.
 
@@ -217,8 +262,10 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
     quello che il club crede; chiave: ordine in cui il mercato esamina gli svincolati (predefinito: valore reale).
     utente, offerte_utente: numero del club dell'utente e le sue offerte {id: stipendio} (gioco.py). Quel club non
     offre da solo: offre solo per i giocatori scelti, se lo stipendio entra ancora nel tetto quando tocca a loro.
-    Il giocatore giudica la sua offerta come le altre.
+    Il giocatore giudica la sua offerta come le altre. durate_utente: {id: stagioni} offerte (LEG145): una durata
+    diversa da quella naturale vale come uno stipendio più alto o più basso.
     """
+    durate_utente = durate_utente or {}
     valuta = valuta or (lambda s, g: g.valore)
     offerte_utente = offerte_utente or {}
     # Spazio utilizzabile: il tetto meno quanto il direttore tiene per i rinnovi dell'anno dopo (LEG46)
@@ -241,15 +288,19 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
     def utilita(s, g, offerta, richiesta, titolare, margine):
         if senza_tetto:  # LEG67: senza tetto i soldi non costano; oltre il premio massimo non convincono di più
             offerta = min(offerta, richiesta * (1 + PREMIO_MASSIMO))
+        lealta = 0.0
+        if g.ex_squadra == s.numero:   # LEG137: chi se n'è andato scontento non torna volentieri
+            lealta = PESO_LEALTA if sp.umore(g) >= sp.SCONTENTO else -2 * PESO_LEALTA
         return (PESO_SOLDI * math.log(offerta / richiesta) + PESO_TITOLARE * titolare
-                + PESO_RUOLO * max(0.0, min(10.0, margine))
-                + (PESO_LEALTA if g.ex_squadra == s.numero else 0.0)
+                + PESO_RUOLO * max(0.0, min(10.0, margine)) + lealta
                 + PESO_FORZA * (forze[s.numero] - media) + rnd.gauss(0, RUMORE_SCELTA))
 
     for g in candidati:
         richiesta = stipendio_di_mercato(g)
         offerte = []
         for s in squadre:
+            if g.ex_squadra == s.numero and sp.rifiuta(g):   # LEG137
+                continue
             if s.numero == utente:
                 offerta = offerte_utente.get(g.id)
                 if offerta is None or monte(s) + offerta > valore_tetto + 1e-9:
@@ -257,7 +308,8 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
                 stimato = valuta(s, g)
                 titolare = stimato > soglie[s.numero].get(g.ruolo, -1.0)
                 margine = stimato - soglie[s.numero].get(g.ruolo, stimato)
-                offerte.append((utilita(s, g, offerta, richiesta, titolare, margine), s, offerta, None))
+                equivale = offerta / fattore_durata(g, durate_utente[g.id]) if durate_utente.get(g.id) else offerta
+                offerte.append((utilita(s, g, equivale, richiesta, titolare, margine), s, offerta, None))
                 continue
             if len(s.rosa) >= ROSA_MASSIMA_IA:
                 continue
@@ -295,7 +347,7 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
         elif g.ex_squadra is not None and g.valore >= 75:
             contatori["cambi_forti"] += 1
         contatori["firme_mercato"] += 1
-        firma(g, s, richiesta, durata(g))
+        firma(g, s, richiesta, (durate_utente.get(g.id) if s.numero == utente else None) or durata(g))
         firmati.add(g.id)
         soglie[s.numero] = _soglie(s)
         forze[s.numero] = s.forza()

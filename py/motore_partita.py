@@ -1494,6 +1494,7 @@ RIABILITAZIONE = 0.7          # durata di medi, gravi e gravissimi: x0,72 con ri
 DIAGNOSI_STIMA = 1.0          # ampiezza della stima: x0,6 con diagnosi 100, x1,4 con 20
 DIAGNOSI_RICADUTA = 1.2       # rischio di ricaduta: da 1,26 (diagnosi 100) a 1,74 volte (20); 1,5 con 60
 RIPOSO = (90.0, 0.15)         # sotto questa condizione: punti di svantaggio nella scelta per punto (rotazione 50)
+RIPOSO_CHIESTO = 30.0         # LEG140: svantaggio nella scelta di chi il tecnico ha potuto far riposare
 SCELTA_INTESA = 0.5           # LEG102: peso nella scelta dell'undici dell'effetto dell'intesa con i titolari di prima
 PAUSA_ESTIVA = 10             # settimane tra una stagione e l'altra
 # Tipo e sede dell'infortunio (LEG105): per causa (contatto; sforzo = senza contatto, in partita o in allenamento) e
@@ -1886,6 +1887,9 @@ class Campionato:
         self.cache = {}
         self.titolari_prima = {}         # i -> [(id, posto)] dei titolari dell'ultima partita (LEG102)
         self.minuti_settimana = {}       # id -> minuti giocati nella settimana, per il ritmo partita (LEG108)
+        self.minuti_ultimi = {}          # gli stessi della settimana appena chiusa, per l'umore (LEG137)
+        self.calore = {}                 # (a, b) -> peso della partita sul morale tra rivali (LEG142)
+        self.ex = {}                     # id -> (vecchio club, punti, punti in casa loro) (LEG143)
         self.giornate = list(calendario(n, rnd))
         self.numero_giornata = 0         # giornate già giocate
         self.ultima = []                 # partite dell'ultima giornata: {casa, ospite, gol, marcatori}
@@ -1921,6 +1925,9 @@ class Campionato:
         stato.setdefault("ultima_coppa", None)
         stato.setdefault("titolari_prima", {})   # LEG102
         stato.setdefault("minuti_settimana", {})   # LEG108
+        stato.setdefault("minuti_ultimi", {})      # LEG137-LEG143
+        stato.setdefault("calore", {})
+        stato.setdefault("ex", {})
         stato.setdefault("segui", set())
         stato.setdefault("dettagli", {})
         stato.setdefault("dettagli_settimana", {})
@@ -2011,13 +2018,20 @@ class Campionato:
                     if gid not in assenti:
                         riposo[gid] = riposo.get(gid, 0) - tattica.GIOVANI_TURNOVER
                 riposo = {k: v for k, v in riposo.items() if v} or None
+            if sq.get("voluti") or sq.get("riposa"):   # LEG140-LEG141: minuti chiesti al tecnico e riposo concesso
+                riposo = dict(riposo or {})
+                for gid, p in list((sq.get("voluti") or {}).items()) + [(x, -RIPOSO_CHIESTO) for x in sq.get("riposa") or ()]:
+                    if gid not in assenti:
+                        riposo[gid] = riposo.get(gid, 0) - p
+                riposo = {k: v for k, v in riposo.items() if v} or None
             eta = sq.get("eta", {})
             in_gara = {g.id: (PARTENZA * (100 - salute[g.id].condizione), rischio(salute[g.id], g.id, eta.get(g.id, 27)),
                               malus_ritmo(salute[g.id]), salute[g.id].recidiva)
                        for g, _ in sq["rosa"]}
         chiave = (i, assenti, frozenset(riposo.items()) if riposo else None)
         if chiave not in self.cache:
-            rosa = [x for x in sq["rosa"] if x[0].id not in assenti]
+            umore = sq.get("umore") or {}   # LEG137: chi è scontento rende un po' meno
+            rosa = [(g, d + umore.get(g.id, 0.0)) for g, d in sq["rosa"] if g.id not in assenti]
             if len(rosa) < 11:   # emergenza: rientrano gli assenti che mancano da meno (prima gli squalificati)
                 self.emergenze = getattr(self, "emergenze", 0) + 1
                 fuori = sorted((x for x in sq["rosa"] if x[0].id in assenti),
@@ -2028,6 +2042,23 @@ class Campionato:
                                                     giovani=sq.get("giovani", frozenset()), riposo=riposo,
                                                     **self.per_scelta(i, rosa))
         return self.cache[chiave], in_gara
+
+    def ex_in_campo(self, formazioni, a, b, neutro=False):
+        """LEG143: chi ritrova il vecchio club rende un po' di più, o un po' di meno tra i fischi."""
+        voci = getattr(self, "ex", None)
+        if not voci:
+            return
+        for i, altro, fuori in ((a, b, False), (b, a, not neutro)):
+            f = formazioni[i]
+            punti = {s.id: voci[s.id][2 if fuori else 1] for s, *_ in f.titolari + f.panchina
+                     if s.id in voci and voci[s.id][0] == altro}
+            if any(punti.values()):
+                formazioni[i] = Formazione(f.modulo, [(s, d + punti.get(s.id, 0.0), *resto) for s, d, *resto in f.titolari],
+                                           [(s, d + punti.get(s.id, 0.0)) for s, d in f.panchina])
+
+    def peso_partita(self, a, b):
+        """LEG142: quanto conta la partita per il morale (1; di più tra rivali)."""
+        return (getattr(self, "calore", None) or {}).get((min(a, b), max(a, b)), 1.0)
 
     def per_scelta(self, i, rosa):
         """Tendenze spostate (LEG101) e vantaggio dell'intesa con i titolari di prima (LEG102) per la scelta."""
@@ -2197,6 +2228,7 @@ class Campionato:
         self.ultima = []
         self.dettagli_settimana = {}
         for a, b in giornata:
+            self.ex_in_campo(formazioni, a, b)
             piani, diff = self.piani(a, b, formazioni)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
@@ -2233,8 +2265,9 @@ class Campionato:
             if T is not None:   # LEG118: il morale segue il risultato rispetto all'atteso
                 pa = 3 if ga > gb else 1 if ga == gb else 0
                 pb = 3 if gb > ga else 1 if ga == gb else 0
-                T.dopo_partita(a, pa, diff, squadre[b]["nome"])
-                T.dopo_partita(b, pb, -diff, squadre[a]["nome"])
+                peso = self.peso_partita(a, b)
+                T.dopo_partita(a, pa, diff, squadre[b]["nome"], peso)
+                T.dopo_partita(b, pb, -diff, squadre[a]["nome"], peso)
             self.ultima.append({"casa": a, "ospite": b, "gol": (ga, gb), "stat": e["stat"],
                                 "approcci": e.get("approcci"), "priorita": e.get("priorita"),
                                 "marcatori": [(gid, st["gol"]) for gid, st in e["giocatori"].items() if st["gol"]],
@@ -2301,7 +2334,7 @@ class Campionato:
                         self.infortuni.append((s.id, i, *nuovo_infortunio(stato, e_, rnd, sq.get("staff"), "allenamento"),
                                                "allenamento", numero_giornata, stato.descrizione,
                                                stato.ricaduta_muscolare))
-            self.minuti_settimana = {}
+            self.minuti_ultimi, self.minuti_settimana = minuti, {}   # LEG137: per l'umore
         if intesa is not None:   # la settimana: intesa e familiarità crescono con la pratica condivisa (LEG69)
             intesa.settimana(squadre, lambda p, c, a: richieste_tendenze(p, c, a, dati),
                              [intensita(sq, coppa=settimana_di_coppa)["pratica"] if attive is None or i in attive else 0.0
@@ -2319,6 +2352,7 @@ class Campionato:
             T.settimana()
         for sq in squadre:   # LEG117: la priorità dell'utente vale per una partita
             sq.pop("priorita", None)
+            sq.pop("riposa", None)   # LEG140: il riposo chiesto dal tecnico vale per una settimana
         if len(self.cache) > 400:
             self.cache.clear()
 
@@ -2344,6 +2378,7 @@ class Campionato:
         finale = nome == "Finale"
         turno = {"nome": nome, "giornata": numero_giornata + 1, "partite": []}
         for a, b in coppie:
+            self.ex_in_campo(formazioni, a, b, finale)
             piani, _ = self.piani(a, b, formazioni, neutro=finale)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
@@ -2421,6 +2456,7 @@ class Campionato:
                 g0 = sfida["partite"][0]["gol"]   # all'andata giocava in casa la peggio piazzata, cioè b
                 andata = (g0[1], g0[0])
             decisiva = finale or gara == 1
+            self.ex_in_campo(formazioni, a, b, finale)
             piani, _ = self.piani(a, b, formazioni, neutro=finale)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],

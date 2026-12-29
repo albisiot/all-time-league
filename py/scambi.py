@@ -27,6 +27,7 @@ from collections import Counter
 import cassa as cassa_
 import conoscenza as cn
 import mercato
+import spogliatoio as sp
 
 MASSIMO_PER_PARTE = 3
 MASSIMO_SCELTE = 2         # scelte del draft per parte (LEG94)
@@ -169,6 +170,8 @@ def valore_di(s, x, rnd):
     if isinstance(x, Scelta):
         return valore_scelta(s, x)
     v = s.stima(x, rnd)
+    if x.squadra == s.numero and sp.chiede(x):   # LEG137: chi ha chiesto la cessione vale meno per il suo club
+        v -= sp.SCONTO_CESSIONE
     if x.assenza:
         v -= x.assenza * max(0.0, v - (mercato.RIFERIMENTO["valore"] - RIMPIAZZO)) / stagioni_di(s)
     return v
@@ -677,6 +680,128 @@ def proposte_all_utente(u, squadre, tetto, rnd, finestra, rosa_massima_u, rosa_m
             _, cede_s, cede_u, mio, suo = p
             chiesti.update(g.id for g in cede_u)
             finestra.ricevute.append({"club": s.numero, "cede_u": cede_u, "cede_s": cede_s})
+
+
+# ---------------------------------------------------------------- domande dell'utente (LEG144)
+# «Cerca offerte» e «Che cosa volete per lui?»: i club dicono che cosa accetterebbero, con le stesse regole di valuta().
+# Domandare non conta come proposta, non fa rifiuti e non cambia niente.
+OFFERTE_MASSIME = 10
+PREZZI_MASSIMI = 3
+PROVE_CLUB = 7                # giocatori di ogni club provati come contropartita, dai più utili all'utente
+PERDITA_MASSIMA = 0.6         # offerte che indeboliscono troppo l'undici dell'utente (stima pubblica) non si mostrano
+
+
+class Tavolo:
+    """Le valutazioni del club s in una trattativa con l'utente u, preparate una volta sola per provare molti scambi."""
+
+    def __init__(self, s, u, tetto, rnd, rifiuti, rosa_massima_u, rosa_massima_s, nome=None):
+        self.s, self.u, self.tetto, self.nome = s, u, tetto, nome
+        self.massime = rosa_massima_u, rosa_massima_s
+        self.rosa_s, self.rosa_u = valutata(s), valutata(u)
+        self.valori = {g.id: valore_di(s, g, rnd) for g in self.rosa_s + self.rosa_u}
+        self.base_s, self.base_u = bilancio(self.rosa_s, self.valori), bilancio(self.rosa_u, self.valori)
+        self.soglia = SOGLIA + RIALZO * rifiuti
+        self.credito = valore_credito(s) or VALORE_CREDITO
+        self.pubblici = {g.id: stima_pubblica(u, g) for g in self.rosa_s + self.rosa_u}
+        self.base_pubblica = bilancio(self.rosa_u, self.pubblici)
+
+    def prova(self, cede_u, cede_s):
+        """(accetterebbe, quanto ci guadagna secondo lui) come in valuta()."""
+        mio = _guadagno_rapido(self.rosa_s, self.base_s, cede_s, cede_u, self.valori, self.tetto, self.s)
+        if mio < self.soglia:
+            return False, mio
+        return _guadagno_rapido(self.rosa_u, self.base_u, cede_u, cede_s, self.valori, self.tetto, self.u) <= mio, mio
+
+    def possibile(self, cede_u, cede_s):
+        return ostacoli(self.u, self.s, cede_u, cede_s, self.tetto, *self.massime, self.nome)
+
+    def per_utente(self, cede_u, cede_s):
+        """Quanto ci guadagna l'utente secondo la stima pubblica."""
+        return _guadagno_rapido(self.rosa_u, self.base_pubblica, cede_u, cede_s, self.pubblici, self.tetto, self.u)
+
+
+def offerta_migliore(t, cede_u):
+    """La cosa migliore per l'utente che il club darebbe in cambio di cede_u: un giocatore, una scelta o crediti, con i
+    crediti che può ancora aggiungere. Restituisce (guadagno pubblico dell'utente, cede_s) o None."""
+    s = t.s
+    dati = max((t.valori[x.id] for x in giocatori(cede_u)), default=0.0)
+    papabili = [g for g in s.rosa if not g.bloccato and g.anni > 0 and t.valori[g.id] <= dati + 5]
+    papabili.sort(key=lambda g: -t.pubblici[g.id])
+    basi = [[g] for g in papabili[:PROVE_CLUB]] + [[x] for x in s.scelte[:2]] + [[]]
+    cassa_s = cassa_.disponibile(s) if cassa_.ATTIVA else 0.0
+    migliore = None
+    for base in basi:
+        si, mio = t.prova(cede_u, base) if base else (False, _guadagno_rapido(t.rosa_s, t.base_s, [], cede_u, t.valori,
+                                                                              t.tetto, s))
+        if mio < t.soglia:
+            continue
+        crediti_s = math.floor(min(cassa_s, (mio - t.soglia) / t.credito) / PASSO_CREDITI + 1e-9) * PASSO_CREDITI
+        for c in ((crediti_s, 0.0) if crediti_s > 0 else (0.0,)):
+            cede_s = con_crediti(base, c)
+            if not cede_s or (c and not t.prova(cede_u, cede_s)[0]) or (not c and not si) or t.possibile(cede_u, cede_s):
+                continue
+            punti = t.per_utente(cede_u, cede_s)
+            if migliore is None or punti > migliore[0]:
+                migliore = (punti, cede_s)
+            break
+    return migliore
+
+
+def prezzi_di(t, x):
+    """Che cosa vuole il club per x: fino a 3 richieste con pezzi principali diversi, dalla meno cara per l'utente.
+    Restituisce ([cede_u], motivo): senza richieste il motivo è «regole: ...» o «valore»."""
+    u = t.u
+    if x.bloccato or getattr(x, "anni", 1) <= 0:
+        return [], "regole"
+    miei = [g for g in u.rosa if not g.bloccato and g.anni > 0]
+    pezzi = sorted(miei, key=lambda g: -t.valori[g.id]) + list(u.scelte)
+    cassa_u = cassa_.disponibile(u) if cassa_.ATTIVA else 0.0
+    buone, impediti = [], None
+
+    def prova(cede_u):
+        nonlocal impediti
+        si, mio = t.prova(cede_u, [x])
+        if not si and mio < t.soglia and cassa_u:   # i crediti che mancano
+            c = arrotonda_su((t.soglia - mio) / t.credito) + crediti(cede_u)
+            if c > cassa_u:
+                return mio
+            cede_u = con_crediti(cede_u, c)
+            si = t.prova(cede_u, [x])[0]
+        if si:
+            problemi = t.possibile(cede_u, [x])
+            if problemi:
+                impediti = impediti or problemi[0]
+            else:
+                buone.append((t.per_utente(cede_u, [x]), cede_u))
+        return mio
+
+    vicini = sorted(((prova([p]), k, p) for k, p in enumerate(pezzi)), key=lambda y: -y[0])
+    if cassa_u:   # soli crediti
+        perdita = _guadagno_rapido(t.rosa_s, t.base_s, [x], [], t.valori, t.tetto, t.s)
+        c = arrotonda_su((t.soglia - perdita) / t.credito)
+        if 0 < c <= cassa_u:
+            cede_u = [Crediti(c)]
+            if t.prova(cede_u, [x])[0]:
+                problemi = t.possibile(cede_u, [x])
+                if problemi:
+                    impediti = impediti or problemi[0]
+                else:
+                    buone.append((t.per_utente(cede_u, [x]), cede_u))
+    if len(buone) < PREZZI_MASSIMI:   # due pezzi insieme, a partire dai più vicini all'accordo
+        for _, _, p in vicini[:3]:
+            for altro in [y for _, _, y in vicini[:10]] + list(u.scelte):
+                if altro is not p and len(buone) < 12:
+                    prova([p, altro])
+    buone.sort(key=lambda y: -y[0])
+    scelte, usati = [], set()
+    for _, cede_u in buone:
+        chiave = next((y.id for y in cede_u if not isinstance(y, Crediti)), "crediti")
+        if chiave not in usati:
+            usati.add(chiave)
+            scelte.append(cede_u)
+            if len(scelte) == PREZZI_MASSIMI:
+                break
+    return scelte, None if scelte else f"regole: {impediti}" if impediti else "valore"
 
 
 # ---------------------------------------------------------------- utente avido del simulatore (LEG81)

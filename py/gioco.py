@@ -25,13 +25,19 @@ import sys
 import zlib
 from collections import Counter, OrderedDict, defaultdict, deque
 
+import albo
+import calendario as date_
 import conoscenza as cn
 import direttore as dr
 import intesa as intesa_
 import inventati
+import maglie
 import mercato
 import motore_partita as mp
+import presidente as pres
+import rivali
 import scambi
+import spogliatoio as sp
 import staff
 import allenamento
 import cassa as cassa_
@@ -393,6 +399,8 @@ class Lega:
         self.da_seguire = []         # LEG135: giocatori che l'utente segue (id, nell'ordine in cui li ha aggiunti)
         self.traguardi = {}          # LEG136: codice del traguardo -> stagione in cui l'ha ottenuto
         self.diretta = []            # LEG134: le partite dell'utente giocate con l'ultimo «gioca una giornata»
+        for k, v in self._vita_vuota().items():   # LEG137-LEG149: umore, richieste, rivali, premi del mese, maglie
+            setattr(self, k, v)
         scambi.AL_ESEGUI = self._registra_scambio
         self.ultima_classifica = list(ordine)
         self.ordine_annuale = list(ordine)
@@ -519,6 +527,12 @@ class Lega:
             for i, r in enumerate(self.storia):
                 for k in _traguardi_di(self.storia, i):
                     self.traguardi.setdefault(k, r["stagione"])
+        nuovi = {k: v for k, v in self._vita_vuota().items() if k not in stato}   # salvataggi di prima della LEG137
+        self.__dict__.update(nuovi)
+        if "maglie" in nuovi:
+            self._aggiorna_maglie()
+        if "hall" in nuovi:   # chi si è già ritirato entra con le regole di oggi, nell'anno del ritiro
+            self._hall_di_prima()
         if not hasattr(self, "prossima_classe"):
             self.prossima_classe = None
             if self.fase in ("pre_stagione", "stagione", "meta_stagione", "fine_stagione"):
@@ -1092,6 +1106,7 @@ class Lega:
         self.mandato, self.meta_fatta = None, False
         self.risultati = {}
         self.andamento = {}
+        self._inizio_vita()   # LEG137-LEG149
         self.fase = "pre_stagione"
         a, b = self.u.direttore.obiettivo
         self.notizia(f"Stagione {self.stagione}: la proprietà chiede di arrivare tra il {a}° e il {b}° posto.",
@@ -1118,6 +1133,8 @@ class Lega:
         self.campionato.segui = {self.utente}
         self.tendenze_inizio = {g.id: dict(self.stato_intesa.tendenze(g.id) or {}) for g in self.u.rosa}   # LEG104
         self.fase = "stagione"
+        self._vita_al_motore()
+        self._chiede_presidente("inizio")
 
     def descrivi_mandato(self):
         if not self.mandato:
@@ -1224,6 +1241,12 @@ class Lega:
                 esito = (" Sei campione!" if giornata["nome"] == "Finale" else " Passi il turno.") \
                     if m["passa"] == self.utente else " Sei eliminato."
             self.notizia(f"Playoff, {quando}: {self.nome(m['casa'])}–{self.nome(m['ospite'])} {ris}.{esito}", "utente")
+            self._gol_dell_ex(m)
+        for m in giornata["partite"]:
+            if m["passa"] is not None:   # LEG142: chi si elimina a vicenda se lo ricorda
+                rivali.scalda(self.caldo, m["casa"], m["ospite"],
+                              rivali.ELIMINAZIONE.get(giornata["nome"], 8.0) * rivali.PLAYOFF)
+        self._vita_al_motore()
         self._notizie_infortuni(len(c.giornate) + P.giocate - 1)
         if P.finito:
             self.notizia(f"{self.nome(P.vincitore)} vince i playoff contro {self.nome(P.finalista)}.", "lega")
@@ -1317,6 +1340,7 @@ class Lega:
         turno = c.ultima_coppa
         if turno:  # coppa in settimana (LEG59-LEG60)
             self._notizie_coppa(turno)
+        self._settimana_vita(n + 1)   # LEG137-LEG147
 
     def _notizie_infortuni(self, n):
         """Infortuni della giornata n (in partita e in allenamento): storia del giocatore e notizia per l'utente."""
@@ -1375,6 +1399,9 @@ class Lega:
         self._chiudi_finestra()
         self.meta_fatta = True
         self.fase = "stagione"
+        self._fine_finestra_vita("meta")
+        self._vita_al_motore()
+        self._chiede_presidente("meta")
 
     # ------------------------------------------------------------ tattica (LEG116-LEG120)
     def _prepara_tattica(self, sq, s):
@@ -1464,6 +1491,7 @@ class Lega:
         self.ultima_classifica = classifica
         u = self.u
         posizione = 1 + esito["classifica"].index(self.utente)
+        self._fine_stagione_vita(posizione)   # LEG138-LEG139: promesse e richieste ancora aperte
         fiducia_prima, obiettivo = u.direttore.fiducia, u.direttore.obiettivo
         sd.statistiche_salute(self.squadre, esito, self.salute, self.per_id)  # toglie i segni permanenti (LEG56)
         competizioni = sd.statistiche_competizioni(self.squadre, esito)       # premi della coppa (LEG61)
@@ -1575,6 +1603,7 @@ class Lega:
         self.notizia(f"{self.nome(self.utente)} chiude al {posizione}° posto (obiettivo {obiettivo[0]}°–{obiettivo[1]}°).",
                      "utente")
         self._notizie_premi(premi)
+        self._hall_of_fame(ritirati, self.stagione)   # LEG148
         testi = {k: testo for k, _, testo in TRAGUARDI}
         for k in nuovi:
             self.notizia(f"Traguardo raggiunto: {NOMI_TRAGUARDI[k]}. {testi[k]}", "utente")
@@ -1695,6 +1724,9 @@ class Lega:
                 premi.append([r["stagione"], "Capocannoniere"])
             if any(x["id"] == gid for linea in p.get("squadra", []) for x in linea):
                 premi.append([r["stagione"], "Squadra della stagione"])
+        premi += [[x["s"], "Giocatore del mese"] for x in self.premi_mese if (x["giocatore"] or {}).get("id") == gid]
+        if any(x["id"] == gid for x in self.hall):
+            premi.append([next(x["stagione"] for x in self.hall if x["id"] == gid), "Hall of Fame"])
         return premi
 
     def nuovo_club(self, numero=None):
@@ -1712,6 +1744,7 @@ class Lega:
         u.intensita = "normale"
         u.direttore, u.peso_futuro = direttore_utente(), 0.5
         u.conoscenza = ConoscenzaUtente(self.seme, u.conoscenza.livelli, u.conoscenza.scarti, u.conoscenza.giovani)
+        self._cambia_club_vita()
         self.notizia(f"Riparti da {self.nome(numero)}.", "utente")
         self.fase = "fine_stagione"
 
@@ -1741,14 +1774,21 @@ class Lega:
         for g in self.u.rosa:
             g.anni -= 1
         self.in_scadenza = [g.id for g in sorted(self.u.rosa, key=lambda g: -self.stima(g)[0]) if g.anni <= 0]
-        self.decisioni = {}
+        self.decisioni, self.accordi = {}, {}
         self.incarichi = cn.INCARICHI
         self.fase = "tecnico"
+        self._chiede_presidente("estate")
+        self._chiede_tecnico_rinforzo("estate")
 
     # ------------------------------------------------------------ contratti (LEG24-LEG29)
-    @staticmethod
-    def _stipendio_rinnovo(g, tipo):
-        return g.stipendio * mercato.AUMENTO_OPZIONE if tipo == "opzione" else mercato.stipendio_di_mercato(g)
+    def _stipendio_rinnovo(self, g, tipo):
+        if tipo == "opzione":
+            return g.stipendio * mercato.AUMENTO_OPZIONE
+        if tipo == "accordo":   # LEG145: la cifra trattata
+            return self.accordi[g.id][0]
+        if tipo == "rinnovo":   # quello che chiede per la durata naturale
+            return mercato.richiesta(g, mercato.durata(g), self._no(g))
+        return mercato.stipendio_di_mercato(g)
 
     def _monte_rinnovi(self, escludi=None):
         """Monte del club dell'utente senza i contratti in scadenza, più i rinnovi già scelti (tranne `escludi`)."""
@@ -1768,10 +1808,15 @@ class Lega:
             scelte.append({"tipo": "opzione", "stipendio": round(g.stipendio * mercato.AUMENTO_OPZIONE, 2),
                            "anni": mercato.OPZIONE_ESORDIENTE})
         prelazione = g.esordiente and g.eta <= mercato.ETA_PRELAZIONE
-        if prelazione or getattr(self.regole, "rinnovi_scadenza", True):
-            nuovo = mercato.stipendio_di_mercato(g)
-            scelte.append({"tipo": "prelazione" if prelazione else "rinnovo", "stipendio": round(nuovo, 2),
+        if prelazione or (getattr(self.regole, "rinnovi_scadenza", True) and self._no_di_rinnovo(g) is None):
+            tipo = "prelazione" if prelazione else "rinnovo"
+            nuovo = self._stipendio_rinnovo(g, tipo)
+            scelte.append({"tipo": tipo, "stipendio": round(nuovo, 2),
                            "anni": mercato.durata(g), "entra": base + nuovo <= self.tetto + 1e-9})
+        if g.id in self.accordi:   # LEG145
+            stipendio, anni = self.accordi[g.id]
+            scelte.append({"tipo": "accordo", "stipendio": stipendio, "anni": anni,
+                           "entra": base + stipendio <= self.tetto + 1e-9})
         return scelte
 
     def rinnova(self, id_, tipo):
@@ -1798,10 +1843,10 @@ class Lega:
                 monte += g.stipendio
                 self.notizia(f"Opzione esercitata su {g.nome}.", "utente")
                 continue
-            if tipo in ("prelazione", "rinnovo"):
-                nuovo = mercato.stipendio_di_mercato(g)
+            if tipo in ("prelazione", "rinnovo", "accordo"):
+                nuovo = self._stipendio_rinnovo(g, tipo)
                 if monte + nuovo <= self.tetto + 1e-9:
-                    mercato.firma(g, u, nuovo, mercato.durata(g))
+                    mercato.firma(g, u, nuovo, self.accordi[id_][1] if tipo == "accordo" else mercato.durata(g))
                     monte += nuovo
                     self.notizia(f"{'Prelazione' if tipo == 'prelazione' else 'Rinnovo'}: {g.nome} resta per "
                                  f"{g.anni} {'stagione' if g.anni == 1 else 'stagioni'} a {_crediti(nuovo)} crediti.", "utente")
@@ -1812,7 +1857,7 @@ class Lega:
             g.ex_squadra = u.numero
             self.liberi.append(g)
             self.notizia(f"{g.nome} è svincolato: puoi fargli un'offerta sul mercato.", "utente")
-        self.in_scadenza, self.decisioni = [], {}
+        self.in_scadenza, self.decisioni, self.accordi = [], {}, {}
         self._prepara_draft()
 
     def taglia(self, id_):
@@ -1825,6 +1870,7 @@ class Lega:
         if id_ in self.in_scadenza:
             raise ValueError("È già in scadenza")
         mercato.taglia(g, self.u)
+        self._ha_lasciato(g, self.utente, rivali.CEDUTO)   # LEG143
         self.liberi.append(g)
         self.notizia(f"Hai tagliato {g.nome}.", "utente")
 
@@ -1896,6 +1942,8 @@ class Lega:
             f.computer.append(testo)
             self.notizia("Scambio: " + testo, "lega")
         scambi.proposte_all_utente(self.u, self.squadre, self.tetto, self.rnd, f, ROSA_MASSIMA)
+        if meta:
+            self._chiede_tecnico_rinforzo("meta")   # LEG140
         if f.ricevute:
             n = len(f.ricevute)
             self.notizia(f"Hai ricevuto {n} propost{'a' if n == 1 else 'e'} di scambio.", "utente")
@@ -1999,6 +2047,7 @@ class Lega:
     def proponi_scambio(self, club, dai, ricevi):
         """Restituisce (accettata, motivo, controproposta del club o None) (LEG80, LEG92)."""
         s, cede_u, cede_s = self._parti_scambio(club, dai, ricevi)
+        self._stime_fisse(s, self.u.rosa + s.rosa)   # LEG144: le stesse stime delle domande
         accetta, motivo, contro = scambi.proponi(self.u, s, cede_u, cede_s, self.tetto, self.rnd, self.finestra_scambi,
                                                  ROSA_MASSIMA, mercato.ROSA_MASSIMA_IA, self._nome_scambio)
         if accetta:
@@ -2013,6 +2062,92 @@ class Lega:
                                                        mercato.ROSA_MASSIMA_IA, self._nome_scambio)
         self.finestra_scambi.esiti[-1]["testo"] = f"{self._elenca(cede_u)} per {self._elenca(cede_s)}"
         self._scambio_fatto(s, cede_u, cede_s, " (controproposta)")
+
+    # -------------------------------------------- domande ai club (LEG144)
+    def _stime_fisse(self, s, giocatori):
+        """Le stime che il club s non ha ancora fatto, da un generatore fisso per club e giocatore: così una domanda e la
+        proposta che la segue danno la stessa risposta. Restituisce che cosa ha aggiunto."""
+        nuove = []
+        for g in giocatori:
+            for voci, nome in ((s.conoscenza.scarti, "scarto"), (s.direttore.giudizi if s.direttore else None, "giudizio")):
+                if voci is not None and g.id not in voci:
+                    voci[g.id] = _caso(self.seme, nome, s.numero, g.id).gauss(0, 1)
+                    nuove.append((voci, g.id))
+        return nuove
+
+    def _tavolo(self, s):
+        return scambi.Tavolo(s, self.u, self.tetto, _caso(self.seme, "tavolo", s.numero),
+                             self.finestra_scambi.rifiuti[s.numero], ROSA_MASSIMA, mercato.ROSA_MASSIMA_IA, self._nome_scambio)
+
+    def cerca_offerte(self, dai):
+        """«Cerca offerte»: che cosa darebbe ogni club per i miei giocatori o le mie scelte, dalla migliore."""
+        if isinstance(dai, str):
+            dai = [dai]
+        cede_u = self._parti_scambio((self.utente + 1) % len(self.squadre), dai, ())[1]
+        if not cede_u or not scambi.giocatori(cede_u) + scambi.scelte_in(cede_u):
+            raise ValueError("Scegli chi mettere sul mercato")
+        for g in scambi.giocatori(cede_u):
+            if g.squadra != self.utente:
+                raise ValueError(f"{g.nome} non è nella tua rosa")
+            if g.bloccato:
+                raise ValueError(f"{g.nome} ha firmato quest'estate: non si può scambiare")
+        trovate = []
+        for s in self.ai():
+            nuove = self._stime_fisse(s, self.u.rosa + s.rosa)
+            try:
+                o = scambi.offerta_migliore(self._tavolo(s), cede_u)
+            finally:
+                for voci, k in nuove:
+                    del voci[k]
+            if o is not None:
+                trovate.append((o[0], s, o[1]))
+        trovate.sort(key=lambda x: -x[0])
+        buone = [x for x in trovate if x[0] >= -scambi.PERDITA_MASSIMA] or trovate[:3]
+        return {"dai": [self._vista_elemento(x) for x in cede_u], "club": len(trovate),
+                "offerte": [self._vista_proposta(s, cede_u, cede_s) for _, s, cede_s in buone[:scambi.OFFERTE_MASSIME]]}
+
+    def chiedi_prezzo(self, id_):
+        """«Che cosa volete per lui?»: fino a tre richieste del club di un giocatore, o il motivo per cui non c'è accordo."""
+        g = self.per_id.get(id_)
+        if g is None or g.squadra is None or g.squadra == self.utente:
+            raise ValueError("Non è in un altro club")
+        s = self._parti_scambio(g.squadra, (), ())[0]
+        nuove = self._stime_fisse(s, self.u.rosa + s.rosa)
+        try:
+            richieste, motivo = scambi.prezzi_di(self._tavolo(s), g)
+        finally:
+            for voci, k in nuove:
+                del voci[k]
+        testo = None
+        if not richieste:
+            if g.bloccato:
+                testo = f"{g.nome} ha firmato da poco: non si può scambiare fino alla prossima finestra."
+            elif motivo and motivo.startswith("regole: "):
+                testo = f"Un accordo ci sarebbe, ma le regole lo impediscono: {motivo[8:]}."
+            else:
+                testo = "Con quello che avete da offrire non lo cediamo: per noi vale di più."
+        return {"id": g.id, "nome": g.nome, "club": s.numero, "nome_club": self.nome(s.numero), "motivo": testo,
+                "chiede": sp.chiede(g), "richieste": [self._vista_proposta(s, c, [g]) for c in richieste]}
+
+    def accetta_offerta(self, club, dai, ricevi):
+        """Conclude uno scambio visto con «Cerca offerte» o «Che cosa volete per lui?»: non consuma proposte."""
+        s, cede_u, cede_s = self._parti_scambio(club, dai, ricevi)
+        problemi = scambi.ostacoli(self.u, s, cede_u, cede_s, self.tetto, ROSA_MASSIMA, mercato.ROSA_MASSIMA_IA,
+                                   self._nome_scambio)
+        if problemi:
+            raise ValueError("; ".join(problemi))
+        self._stime_fisse(s, self.u.rosa + s.rosa)
+        f = self.finestra_scambi
+        accetta, _, _, _ = scambi.valuta(s, self.u, cede_s, cede_u, self.tetto, _caso(self.seme, "tavolo", s.numero),
+                                         f.rifiuti[s.numero])
+        if not accetta:
+            raise ValueError(f"{self.nome(s.numero)} non è più d'accordo: chiedi di nuovo")
+        scambi.esegui(self.u, s, cede_u, cede_s)
+        f.contro.pop(s.numero, None)
+        f.esiti.append({"club": s.numero, "cede": [g.id for g in cede_u], "riceve": [g.id for g in cede_s],
+                        "accettato": True, "motivo": "Accordo trovato.",
+                        "testo": f"{self._elenca(cede_u)} per {self._elenca(cede_s)}"})
+        self._scambio_fatto(s, cede_u, cede_s)
 
     def rifiuta_controproposta(self, club):
         self._parti_scambio(club, (), ())
@@ -2063,7 +2198,7 @@ class Lega:
         if self.fase != "scambi":
             raise ValueError("La finestra degli scambi è chiusa")
         self._chiudi_finestra()
-        self.offerte, self.esito_mercato = {}, []
+        self.offerte, self.offerte_anni, self.esito_mercato = {}, {}, []
         self.fase = "svincolati"
 
     # ------------------------------------------------------------ svincolati (LEG28)
@@ -2075,13 +2210,18 @@ class Lega:
         """Tetto o spazio per l'app: None senza tetto (il JSON non ha l'infinito)."""
         return round(x, 2) if math.isfinite(x) else None
 
-    def offri(self, id_, stipendio):
+    def offri(self, id_, stipendio, anni=None):
         if self.fase != "svincolati":
             raise ValueError("Il mercato non è aperto")
         g = self.per_id[id_]
         if g not in self.liberi:
             raise ValueError("Non è svincolato")
         stipendio = round(float(stipendio), 2)
+        anni = int(anni) if anni else mercato.durata(g)
+        if anni not in mercato.durate(g):
+            raise ValueError("Durata non possibile")
+        if g.ex_squadra == self.utente and sp.rifiuta(g):   # LEG137
+            raise ValueError(f"{g.nome} se n'è andato scontento: non torna da te")
         if stipendio < mercato.MINIMO:
             raise ValueError(f"Lo stipendio minimo è {mercato.MINIMO}")
         if len(self.u.rosa) + len(self.offerte) + (id_ not in self.offerte) > ROSA_MASSIMA:
@@ -2089,10 +2229,11 @@ class Lega:
         altre = sum(v for k, v in self.offerte.items() if k != id_)
         if altre + stipendio > self.spazio() + 1e-9:
             raise ValueError("Le offerte superano lo spazio nel tetto ingaggi")  # mai senza tetto: spazio infinito
-        self.offerte[id_] = stipendio
+        self.offerte[id_], self.offerte_anni[id_] = stipendio, anni
 
     def ritira_offerta(self, id_):
         self.offerte.pop(id_, None)
+        self.offerte_anni.pop(id_, None)
 
     def chiudi_mercato(self):
         if self.fase != "svincolati":
@@ -2103,7 +2244,7 @@ class Lega:
         self.liberi = mercato.mercato_svincolati(
             self.squadre, self.liberi, self.tetto, self.regole, rnd, self.contatori, sd.bisogno_posizione,
             valuta=lambda s, g: s.stima_attuale(g, rnd), chiave=sd.chiave_candidati(self.regole),
-            utente=self.utente, offerte_utente=self.offerte)
+            utente=self.utente, offerte_utente=self.offerte, durate_utente=self.offerte_anni)
         self.esito_mercato = []
         for id_, offerta in self.offerte.items():
             g = self.per_id[id_]
@@ -2120,7 +2261,7 @@ class Lega:
             if g.squadra is not None and g.squadra != self.utente and (ex == self.utente or g.fascia in "SA"):
                 self.notizia(f"{g.nome} firma con {self.nome(g.squadra)}.", "mercato")
         self._registra_firme(prima)
-        self.offerte = {}
+        self.offerte, self.offerte_anni = {}, {}
         self.fase = "completamento"
 
     # ------------------------------------------------------------ mercato (LEG125-LEG128)
@@ -2131,6 +2272,12 @@ class Lega:
         estate = self.fase != "meta_stagione"
         self.movimenti.append({"s": self.stagione + estate, "f": "estate" if estate else "metà stagione", "tipo": tipo, "club": [a.numero, b.numero],
                                "cede": [self._elenca(cede_a) or "niente", self._elenca(cede_b) or "niente"]})
+        for da, verso, cede in ((a, b, cede_a), (b, a, cede_b)):   # LEG137, LEG142, LEG143
+            for g in scambi.giocatori(cede):
+                self._ha_lasciato(g, da.numero, rivali.ANDATO if sp.chiede(g) else rivali.CEDUTO)
+                sp.riparti(g)
+                if g.fascia == "S":
+                    rivali.scalda(self.caldo, a.numero, b.numero, rivali.STELLA)
 
     def _registra_firme(self, prima):
         """prima: {id: club di prima} degli svincolati prima di una sessione di firme."""
@@ -2139,6 +2286,10 @@ class Lega:
             g = self.per_id.get(id_)
             if g is None or g.squadra is None:
                 continue
+            if g.squadra != ex:   # LEG137, LEG143: cambia club
+                if ex is not None:
+                    self._ha_lasciato(g, ex, rivali.ANDATO if sp.umore(g) < sp.SCONTENTO else rivali.CEDUTO)
+                sp.riparti(g)
             self.movimenti.append({"s": stagione + 1, "f": "estate", "tipo": "firma", "club": [g.squadra],
                                    "da": ex, "testo": f"{g.nome} firma per {g.anni} "
                                    f"stagion{'e' if g.anni == 1 else 'i'} a {_crediti(g.stipendio)} crediti"})
@@ -2217,9 +2368,13 @@ class Lega:
             if getattr(g, "durata", 0) == 1 or (getattr(g, "durata", 0) == 0 and g.anni < 2):
                 return None, "Il contratto in corso era di una sola stagione"
             return None, "È all'ultima stagione di contratto: si rinnova alla scadenza"
-        stipendio, anni = mercato.condizioni_anticipato(g)
-        if anni <= g.anni:
+        motivo = self._no_di_rinnovo(g)   # LEG137, LEG145
+        if motivo:
+            return None, motivo
+        anni = next((n for n in [mercato.durata(g)] + mercato.durate(g)[::-1] if n > g.anni), None)
+        if anni is None:
             return None, "Alla sua età il nuovo contratto non sarebbe più lungo di quello in corso"
+        stipendio = max(mercato.richiesta(g, anni, self._no(g)), g.stipendio)
         entra = stipendio <= g.stipendio + 1e-9 or mercato.monte(self.u) - g.stipendio + stipendio <= self.tetto + 1e-9
         return {"stipendio": round(stipendio, 2), "anni": anni, "entra": entra}, None
 
@@ -2234,6 +2389,102 @@ class Lega:
         return {"giocatori": righe, "tetto": self._cifra_tetto(self.tetto), "monte": round(mercato.monte(self.u), 2),
                 "aperto": self._restano_per_anticipato() is not None}
 
+    # -------------------------------------------- trattative sui contratti (LEG145)
+    def _no(self, g):
+        """Quante volte ha già detto di no in questa trattativa (vale fino alla stagione dopo)."""
+        s, n = self.no_contratto.get(g.id, (0, 0))
+        return n if s == self.stagione else 0
+
+    def _no_di_rinnovo(self, g):
+        if sp.rifiuta(g):
+            return "È troppo scontento: non vuole rinnovare"
+        if self._no(g) >= mercato.NO_MASSIMI:
+            return "Le trattative sono saltate: se ne riparla la prossima stagione"
+        return None
+
+    def _tipo_trattativa(self, g):
+        """'scadenza' tra i rinnovi, 'anticipo' durante l'estate o a metà stagione; altrimenti (None, motivo)."""
+        if g.squadra != self.utente:
+            raise ValueError("Non è nella tua rosa")
+        if g.id in self.in_scadenza:
+            if self.fase != "rinnovi":
+                return None, "I contratti in scadenza si trattano ai rinnovi, dopo la scelta del tecnico"
+            motivo = self._no_di_rinnovo(g)
+            return ("scadenza", None) if motivo is None else (None, motivo)
+        nuovo, motivo = self._anticipato(g)
+        return ("anticipo", None) if nuovo else (None, motivo)
+
+    def trattativa(self, id_):
+        """Che cosa chiede un giocatore per ogni durata, e com'è la trattativa."""
+        g = self.per_id[id_]
+        tipo, motivo = self._tipo_trattativa(g)
+        no = self._no(g)
+        base = self._monte_rinnovi(escludi=g.id) if tipo == "scadenza" else mercato.monte(self.u) - g.stipendio
+        durate = []
+        for anni in mercato.durate(g) if tipo else ():
+            if tipo == "anticipo" and anni <= g.anni:
+                continue
+            cifra = mercato.richiesta(g, anni, no)
+            if tipo == "anticipo":
+                cifra = max(cifra, round(g.stipendio, 2))
+            durate.append({"anni": anni, "chiede": cifra})
+        nome, testo, _ = sp.CARATTERI[sp.carattere(self.seme, g.id)]
+        umore = sp.umore(g)
+        return {"id": g.id, "nome": g.nome, "tipo": tipo, "motivo": motivo, "durate": durate, "naturale": mercato.durata(g),
+                "no": no, "no_massimi": mercato.NO_MASSIMI, "stipendio": round(g.stipendio, 2), "restano": g.anni,
+                "minimo": mercato.MINIMO, "spazio": self._cifra_tetto(self.tetto - base), "eta": g.eta,
+                "carattere": [nome, testo], "umore": round(umore), "livello": sp.livello(umore),
+                "nota": ("È scontento: per restare chiede di più." if umore < sp.SCONTENTO
+                         else "Sta bene qui: si accontenta di un po' meno." if umore > mercato.SERENO[0] else None)}
+
+    def tratta(self, id_, anni, stipendio):
+        """L'utente propone durata e stipendio. Restituisce (accettato, risposta del giocatore)."""
+        g = self.per_id[id_]
+        tipo, motivo = self._tipo_trattativa(g)
+        if tipo is None:
+            raise ValueError(motivo)
+        anni, stipendio = int(anni), round(float(stipendio), 2)
+        if anni not in mercato.durate(g) or (tipo == "anticipo" and anni <= g.anni):
+            raise ValueError("Durata non possibile")
+        if not mercato.MINIMO <= stipendio < 1000:
+            raise ValueError(f"Lo stipendio minimo è {_crediti(mercato.MINIMO)}")
+        base = self._monte_rinnovi(escludi=g.id) if tipo == "scadenza" else mercato.monte(self.u) - g.stipendio
+        if base + stipendio > self.tetto + 1e-9 and (tipo == "scadenza" or stipendio > g.stipendio + 1e-9):
+            raise ValueError("Lo stipendio non entra nel tetto ingaggi")
+        if tipo == "scadenza" and id_ in self.accordi:
+            raise ValueError("Avete già un accordo: puoi confermarlo o lasciarlo andare")
+        no = self._no(g)
+        basta = mercato.gli_basta(g, anni, no, self.seme, self.stagione)
+        if tipo == "anticipo":
+            basta = max(basta, round(g.stipendio, 2))   # LEG126: mai meno di quello che prende
+        if stipendio >= basta - 1e-9:
+            if tipo == "scadenza":
+                self.accordi[id_], self.decisioni[id_] = [stipendio, anni], "accordo"
+            else:
+                self._firma_anticipato(g, stipendio, anni)
+            return True, f"{g.nome} accetta: {anni} {'stagione' if anni == 1 else 'stagioni'} a {_crediti(stipendio)} crediti."
+        self.no_contratto[id_] = [self.stagione, no + 1]
+        if no + 1 >= mercato.NO_MASSIMI:
+            if self.decisioni.get(id_) in ("rinnovo", "accordo"):
+                self.decisioni[id_] = "libera"
+            self.accordi.pop(id_, None)
+            return False, f"{g.nome} si alza dal tavolo: non tratta più fino alla prossima stagione."
+        manca = basta / stipendio - 1
+        testo = ("Ci siamo quasi, ma serve ancora qualcosa." if manca < 0.03 else "Non basta: siamo ancora distanti."
+                 if manca < 0.12 else "Così non cominciamo neanche: è molto meno di quello che vale.")
+        return False, f"{testo} Adesso chiede il 5% in più."
+
+    def _firma_anticipato(self, g, stipendio, anni):
+        esordiente = g.esordiente
+        mercato.rinnova_anticipato(g, stipendio, anni)
+        g.rinnovo_stagione = self.stagione
+        self.notizia(f"{g.nome} rinnova in anticipo: {anni} stagioni a {_crediti(stipendio)} crediti"
+                     + (" (niente più opzione né prelazione)." if esordiente else "."), "utente")
+        self.movimenti.append({"s": self.stagione + (1 if self.fase in self.FASI_ESTATE else 0),
+                               "f": "metà stagione" if self.fase == "meta_stagione" else "estate", "tipo": "rinnovo",
+                               "club": [self.utente], "testo": f"{g.nome} rinnova in anticipo per {anni} "
+                                                              f"stagioni a {_crediti(stipendio)} crediti"})
+
     def rinnova_anticipato(self, id_):
         g = self.per_id.get(id_)
         if g is None or g.squadra != self.utente:
@@ -2243,15 +2494,7 @@ class Lega:
             raise ValueError(motivo)
         if not nuovo["entra"]:
             raise ValueError("Il nuovo stipendio non entra nel tetto ingaggi")
-        esordiente = g.esordiente
-        mercato.rinnova_anticipato(g, nuovo["stipendio"], nuovo["anni"])
-        g.rinnovo_stagione = self.stagione
-        self.notizia(f"{g.nome} rinnova in anticipo: {nuovo['anni']} stagioni a {_crediti(nuovo['stipendio'])} crediti"
-                     + (" (niente più opzione né prelazione)." if esordiente else "."), "utente")
-        self.movimenti.append({"s": self.stagione + (1 if self.fase in self.FASI_ESTATE else 0),
-                               "f": "metà stagione" if self.fase == "meta_stagione" else "estate", "tipo": "rinnovo",
-                               "club": [self.utente], "testo": f"{g.nome} rinnova in anticipo per {nuovo['anni']} "
-                                                              f"stagioni a {_crediti(nuovo['stipendio'])} crediti"})
+        self._firma_anticipato(g, nuovo["stipendio"], nuovo["anni"])
 
     # ------------------------------------------------------------ giocatori da seguire (LEG135)
     def segui_giocatore(self, id_):
@@ -2312,6 +2555,905 @@ class Lega:
             return {"giocatori": [], "totale": 0}
         righe = [self.breve(g) for g in sorted(classe, key=cn.chiave_pubblica)]
         return {"giocatori": righe, "totale": len(righe)}
+
+    # ------------------------------------------------------------ spogliatoio, richieste, rivali (LEG137-LEG149)
+    @staticmethod
+    def _vita_vuota():
+        """Lo stato delle novità LEG137-LEG149, anche per i salvataggi di prima."""
+        return {"promesse": [], "richieste": [], "numero_richiesta": 0, "spinte": [], "rapporto_tecnico": None,
+                "guadagno_presidente": 0.0, "riposi": 0, "caldo": {}, "ex": {}, "accordi": {}, "no_contratto": {},
+                "offerte_anni": {}, "mese": None, "premi_mese": [], "hall": [], "maglie": {}}
+
+    def _date(self):
+        """LEG146: le date della stagione in corso."""
+        c = self.campionato
+        P = c.playoff
+        quante = P.giornate if P is not None else 2 * self.regole.playoff.bit_length() - 3 if self.regole.playoff else 0
+        return date_.date(self.stagione, len(c.giornate), c.coppa.dopo if c.coppa is not None else (), quante)
+
+    def _inizio_vita(self):
+        """Inizio stagione: si chiudono le richieste dell'estate, l'umore torna in parte verso 60, le rivalità si
+        raffreddano, i numeri di maglia si sistemano."""
+        self._fine_finestra_vita("estate")
+        for s in self.squadre:
+            for g in s.rosa:
+                if getattr(g, "club_umore", None) == s.numero and hasattr(g, "umore"):
+                    sp.estate(g)
+                else:
+                    sp.riparti(g)
+        if self.stagione > 1:
+            rivali.estate(self.caldo)
+        self.ex = {gid: v for gid, v in self.ex.items() if self.stagione - v[2] < rivali.DURATA_EX}
+        self.guadagno_presidente, self.riposi, self.spinte = 0.0, 0, []
+        self.promesse = [p for p in self.promesse if p["stato"] == "aperta"]   # quelle decise valgono per la stagione
+        self.richieste = [r for r in self.richieste if r["esito"] is None or self.stagione - r["s"] <= 1]
+        if self.rapporto_tecnico:
+            self.rapporto_tecnico[1] += pres.STAGIONE * (pres.RAPPORTO_INIZIO - self.rapporto_tecnico[1])
+        self.mese = None
+        self._aggiorna_maglie()
+
+    def _cambia_club_vita(self):
+        """L'utente passa a un altro club: richieste e promesse del vecchio non valgono più."""
+        self.promesse, self.richieste, self.spinte, self.rapporto_tecnico = [], [], [], None
+        self.guadagno_presidente = 0.0
+
+    def _aggiorna_maglie(self):
+        """LEG149: numeri di maglia per le rose di adesso; chi resta tiene il suo."""
+        for s in self.squadre:
+            prima = self.maglie.get(s.numero) or {}
+            if len(prima) != len(s.rosa) or any(g.id not in prima for g in s.rosa):
+                self.maglie[s.numero] = maglie.assegna(prima, s.rosa, self.seme)
+
+    def _maglia(self, g):
+        return (self.maglie.get(g.squadra) or {}).get(g.id) if g.squadra is not None else None
+
+    # -------------------------------------------- rivali ed ex (LEG142-LEG143)
+    def _rivalita(self, a, b):
+        return rivali.livello(rivali.punti(rivali.di_sempre(self.seme, range(len(self.squadre))), self.caldo, a, b))
+
+    def rivali_di(self, n):
+        sempre = rivali.di_sempre(self.seme, range(len(self.squadre)))
+        voci = [(rivali.punti(sempre, self.caldo, n, s.numero), s.numero) for s in self.squadre if s.numero != n]
+        return [{"n": i, "nome": self.nome(i), "colori": self.club[i]["colori"], "livello": rivali.livello(p),
+                 "testo": rivali.NOMI[rivali.livello(p)], "sempre": sempre.get(n) == i}
+                for p, i in sorted(voci, reverse=True) if rivali.livello(p)]
+
+    def _ha_lasciato(self, g, club, come):
+        """LEG143: chi ha giocato almeno 2 stagioni in un club se ne ricorda per 2 stagioni."""
+        meta = self.fase == "meta_stagione"
+        stagioni = {r[0] for r in self.carriere.get(g.id, []) if r[1] == club}
+        if len(stagioni) + meta >= rivali.STAGIONI_EX:
+            self.ex[g.id] = [club, come, self.stagione + (0 if meta else 1)]
+
+    def _ex_di(self, n, avversario):
+        """Gli ex del club `avversario` nella rosa di n: [[giocatore, come]]."""
+        return [[g, self.ex[g.id][1]] for g in self.squadre[n].rosa
+                if rivali.bonus_ex(self.ex.get(g.id), avversario, True, self.stagione)]
+
+    def _gol_dell_ex(self, m):
+        """Notizia quando un ex segna contro il vecchio club, nelle partite dell'utente."""
+        if self.utente not in (m["casa"], m["ospite"]):
+            return
+        for gid, _ in m["marcatori"]:
+            g, voce = self.per_id.get(gid), self.ex.get(gid)
+            if g is None or not voce or self.stagione - voce[2] >= rivali.DURATA_EX or g.squadra == voce[0]:
+                continue
+            if voce[0] in (m["casa"], m["ospite"]) and g.squadra in (m["casa"], m["ospite"]):
+                self.notizia(f"Gol dell'ex: {g.nome} segna contro {self.nome(voce[0])}.", "utente")
+
+    # -------------------------------------------- umore (LEG137)
+    def _gradimento(self, i, sq, giornata):
+        """Intesa di ogni giocatore con il gioco del tecnico, rifatta ogni tanto (cambia piano)."""
+        a = sq["allenatore"]
+        voce = sq.get("gradimento")
+        if not voce or voce[0] != a.id or giornata % 8 == 0:
+            voce = sq["gradimento"] = (a.id, {})
+        punti = voce[1]
+        for g in self.squadre[i].rosa:
+            if g.id not in punti:
+                scheda = DATI.schede.get(g.id)
+                if scheda is None or scheda.posizione == "POR":
+                    punti[g.id] = None
+                    continue
+                ad = mp.adesione(scheda, scheda.posizione, None, a, DATI, self.stato_intesa.tendenze(g.id))
+                punti[g.id] = self.stato_intesa.adesione(ad - a.dissonanza, a.dissonanza, g.id,
+                                                         self.stato_intesa.familiarita_con(g.id, a.id))
+        return punti
+
+    def _riferimenti(self):
+        """Per ogni macro-ruolo, il valore medio dei titolari della lega."""
+        valori = {r: [] for r in sp.POSTI}
+        for s in self.squadre:
+            for r, n in sp.POSTI.items():
+                valori[r] += sorted((g.valore for g in s.rosa if g.ruolo == r), reverse=True)[:n]
+        return {r: statistics.fmean(v) if v else 70.0 for r, v in valori.items()}
+
+    def _settimana_vita(self, giornata):
+        """Dopo ogni giornata: umore di tutti, derby, ex, promesse, richieste e premi del mese."""
+        c = self.campionato
+        self._umore_settimana(giornata)
+        for m in c.ultima:
+            self._derby_giocato(m)
+            self._gol_dell_ex(m)
+        turno = c.ultima_coppa
+        if turno:
+            for m in turno["partite"]:
+                rivali.scalda(self.caldo, m["casa"], m["ospite"], rivali.ELIMINAZIONE.get(turno["nome"], 6.0))
+                self._gol_dell_ex(m)
+        self._promesse_settimana()
+        self._richieste_settimana(giornata, turno)
+        self._mese_settimana(giornata)
+        self._vita_al_motore()
+        if not c.finito and not c.a_meta:
+            self._chiede_derby()
+            self._chiede_riposo()
+
+    def _umore_settimana(self, giornata):
+        c = self.campionato
+        minuti, T = c.minuti_ultimi, c.tattica
+        in_campo = Counter(i for m in c.ultima for i in (m["casa"], m["ospite"]))
+        in_campo.update(i for m in (c.ultima_coppa or {}).get("partite", []) for i in (m["casa"], m["ospite"]))
+        posto = {i: k + 1 for k, i in enumerate(c.classifica_parziale())}
+        rif = self._riferimenti()
+        promesse = Counter()
+        for p in self.promesse:
+            promesse[p["id"]] += sp.PUNTI_PROMESSA.get(p["stato"], 0.0)
+        for i, s in enumerate(self.squadre):
+            sq = self.per_motore[i]
+            gradimento = self._gradimento(i, sq, giornata)
+            media = statistics.fmean(sp.umore(g) for g in s.rosa) if s.rosa else sp.INIZIO
+            clima = sp.per_spogliatoio(T.morale[i] if T is not None else 60.0, media)
+            distanza = tattica.distanza_obiettivo(sq.get("obiettivo"), posto[i])
+            per_ruolo = {}
+            for g in sorted(s.rosa, key=lambda g: -g.valore):
+                k = per_ruolo[g.ruolo] = per_ruolo.get(g.ruolo, -1) + 1
+                attesi = sp.minuti_attesi(g.valore, rif[g.ruolo], k, g.ruolo)
+                quota = getattr(g, "quota_minuti", None)
+                quota = attesi if quota is None else quota
+                stato = self.salute.get(g.id)
+                fuori = (stato is not None and stato.fuori > 0) or c.squalificati.get(g.id, 0) > 0
+                giocati = minuti.get(g.id, 0)
+                if in_campo[i] and (giocati or not fuori):   # chi non può giocare non se la prende
+                    quota += sp.MEMORIA_MINUTI * (min(1.0, giocati / (90 * in_campo[i])) - quota)
+                g.quota_minuti = quota
+                cause = (sp.per_minuti(quota, attesi, g.eta), sp.per_risultati(distanza, giornata),
+                         sp.per_contratto(g.stipendio, mercato.stipendio_di_mercato(g), g.esordiente),
+                         sp.per_tecnico(gradimento.get(g.id)), clima, promesse[g.id])
+                esito = sp.giornata(g, sp.pesate(sp.carattere(self.seme, g.id), cause))
+                if esito is None:
+                    continue
+                if i == self.utente:
+                    if esito == "chiede":
+                        k = sp.causa(g)
+                        self.notizia(f"{g.nome} chiede la cessione{': ' + self._testo_causa(k) if k else ''}.", "utente")
+                    else:
+                        self.notizia(f"{g.nome} ritira la richiesta di cessione: ora sta meglio.", "utente")
+                elif esito == "chiede" and (g.fascia in "SA" or g.id in self.da_seguire):
+                    self.notizia(f"{g.nome} ({self.nome(i)}) chiede la cessione.", "mercato")
+
+    TESTI_CAUSE = {"minuti": ("gioca meno di quanto si aspetta", "gioca quanto vuole"),
+                   "risultati": ("la squadra va peggio delle attese", "la squadra va bene"),
+                   "contratto": ("guadagna molto meno di quanto vale", "è contento dello stipendio"),
+                   "tecnico": ("non si trova con il gioco del tecnico", "si trova bene con il tecnico"),
+                   "spogliatoio": ("nello spogliatoio c'è un brutto clima", "nello spogliatoio c'è un buon clima"),
+                   "promesse": ("non si fida più di te", "conta sulla tua promessa")}
+
+    def _testo_causa(self, k, punti=-1):
+        return self.TESTI_CAUSE[k][punti > 0]
+
+    def _derby_giocato(self, m):
+        """LEG142: un derby vinto o perso si sente in tutto lo spogliatoio."""
+        a, b = m["casa"], m["ospite"]
+        livello = self._rivalita(a, b)
+        if not livello:
+            return
+        ga, gb = m["gol"]
+        if ga != gb:
+            vince, perde = (a, b) if ga > gb else (b, a)
+            for i, segno in ((vince, 1), (perde, -1)):
+                for g in self.squadre[i].rosa:
+                    g.umore = sp.limita(sp.umore(g) + segno * rivali.UMORE[livello])
+        if self.utente in (a, b):
+            altro = b if a == self.utente else a
+            mio, suo = (ga, gb) if a == self.utente else (gb, ga)
+            testo = "vinto: festa nello spogliatoio" if mio > suo else "perso: brucia a tutti" if mio < suo else "finito in parità"
+            self.notizia(f"Derby con {self.nome(altro)} {testo} ({ga}–{gb}).", "utente")
+
+    def _vita_al_motore(self):
+        """Umore, minuti chiesti, rivalità ed ex passano al campionato in corso."""
+        c = self.campionato
+        if c is None or self.per_motore is None:
+            return
+        self._pulisci_spinte()
+        for i, s in enumerate(self.squadre):
+            self.per_motore[i]["umore"] = {g.id: round(sp.effetto(sp.umore(g)), 2) for g in s.rosa
+                                           if sp.umore(g) < sp.SCONTENTO}
+        self.per_motore[self.utente]["voluti"] = dict.fromkeys(self.spinte, pres.SPINTA_MINUTI)
+        sempre = rivali.di_sempre(self.seme, range(len(self.squadre)))
+        coppie = {rivali.coppia(a, b) for a, b in sempre.items()} | set(self.caldo)
+        c.calore = {k: rivali.MORALE[rivali.livello(rivali.punti(sempre, self.caldo, *k))] for k in coppie}
+        c.ex = {}
+        for gid, voce in self.ex.items():
+            punti = [rivali.bonus_ex(voce, voce[0], in_casa_loro, self.stagione) for in_casa_loro in (False, True)]
+            if any(punti):
+                c.ex[gid] = (voce[0], *punti)
+
+    # -------------------------------------------- promesse (LEG138)
+    def _restano(self):
+        """Giornate di campionato ancora da giocare."""
+        c = self.campionato
+        return len(c.giornate) - c.numero_giornata if c is not None and not c.finito else 0
+
+    def _promessa_aperta(self, gid):
+        return next((p for p in self.promesse if p["id"] == gid and p["stato"] == "aperta"), None)
+
+    def promesse_possibili(self, g):
+        """Che cosa si può promettere a un giocatore dell'utente: ({tipo: testo}, motivo se niente)."""
+        if g.squadra != self.utente:
+            return {}, None
+        if self._promessa_aperta(g.id):
+            return {}, "Aspetta che tu mantenga la promessa che gli hai fatto"
+        if any(p["id"] == g.id and p["stato"] == "mancata" for p in self.promesse):
+            return {}, "Per questa stagione non crede più alle tue promesse"
+        if sp.umore(g) >= sp.RITIRA and not sp.chiede(g):
+            return {}, None
+        if self.fase not in ("stagione", "meta_stagione"):
+            return {}, "Alle promesse ci pensa durante la stagione"
+        if sum(p["stato"] == "aperta" for p in self.promesse) >= sp.MASSIMO_APERTE:
+            return {}, f"Hai già {sp.MASSIMO_APERTE} promesse aperte"
+        prossima = "alla chiusura di questa finestra" if self.fase == "meta_stagione" else \
+            "alla prossima finestra di mercato"
+        restano = self._restano()
+        testi = {"minuti": f"Nelle prossime {min(restano, sp.GARE_MINUTI)} partite giocherà almeno metà dei minuti.",
+                 "cessione": f"Lo cederai {prossima}.",
+                 "rinforzo": f"Arriverà un nuovo titolare {prossima}.",
+                 "obiettivo": f"Chiuderete il campionato almeno al {self.u.direttore.obiettivo[1]}° posto."}
+        voci = {k: testi[k] for k in sp.interessa(g, restano)}
+        return voci, None if voci else "Non c'è una promessa che possa interessargli"
+
+    def prometti(self, id_, tipo):
+        g = self.per_id[id_]
+        voci, motivo = self.promesse_possibili(g)
+        if tipo not in voci:
+            raise ValueError(motivo or "Questa promessa non gli interessa")
+        p = {"id": id_, "tipo": tipo, "s": self.stagione, "g": self.campionato.numero_giornata, "stato": "aperta",
+             "testo": voci[tipo], "minuti": 0, "possibili": 0}
+        if tipo == "rinforzo":
+            p["rosa"] = [x.id for x in self.u.rosa]
+        self.promesse.append(p)
+        g.umore, g.chiede, g.triste = sp.limita(sp.umore(g) + sp.SUBITO["fatta"]), False, 0
+        self.notizia(f"Promessa a {g.nome}: {voci[tipo][0].lower()}{voci[tipo][1:]}", "utente")
+
+    def _chiudi_promessa(self, p, stato):
+        g = self.per_id[p["id"]]
+        p["stato"] = stato
+        if stato == "annullata":
+            return
+        g.umore = sp.limita(sp.umore(g) + sp.SUBITO[stato])
+        if stato == "mantenuta":
+            self.notizia(f"Promessa mantenuta: {g.nome} ti ringrazia.", "utente")
+            return
+        for x in self.u.rosa:
+            if x is not g:
+                x.umore = sp.limita(sp.umore(x) + sp.COMPAGNI)
+        self.notizia(f"Promessa mancata: {g.nome} non si fida più di te, e nello spogliatoio se ne parla.", "utente")
+
+    def _promesse_settimana(self):
+        c = self.campionato
+        partite = sum(self.utente in (m["casa"], m["ospite"]) for m in c.ultima)
+        for p in self.promesse:
+            if p["stato"] != "aperta":
+                continue
+            g = self.per_id[p["id"]]
+            if g.squadra != self.utente and p["tipo"] != "cessione":
+                self._chiudi_promessa(p, "annullata")
+            elif p["tipo"] == "minuti" and partite:
+                stato = self.salute.get(g.id)
+                giocati = min(90, c.minuti_ultimi.get(g.id, 0))
+                if giocati or not ((stato is not None and stato.fuori > 0) or c.squalificati.get(g.id, 0) > 0):
+                    p["minuti"] += giocati
+                    p["possibili"] += 90
+                if p["possibili"] >= 90 * sp.GARE_MINUTI:
+                    self._giudica_minuti(p)
+
+    def _giudica_minuti(self, p):
+        if p["possibili"] < 90 * sp.GARE_MINIME:
+            self._chiudi_promessa(p, "annullata")
+        else:
+            self._chiudi_promessa(p, "mantenuta" if p["minuti"] >= sp.QUOTA_PROMESSA * p["possibili"] else "mancata")
+
+    def _fine_finestra_vita(self, quando):
+        """Chiusura di una finestra di mercato ("meta") o dell'estate ("estate"): promesse e richieste di mercato."""
+        u = self.u
+        u.forza()
+        for p in self.promesse:
+            if p["stato"] != "aperta" or p["tipo"] not in ("cessione", "rinforzo"):
+                continue
+            if quando == "estate" and p["s"] == self.stagione:
+                continue
+            if p["tipo"] == "cessione":
+                self._chiudi_promessa(p, "mancata" if self.per_id[p["id"]].squadra == self.utente else "mantenuta")
+            elif self.per_id[p["id"]].squadra != self.utente:
+                self._chiudi_promessa(p, "annullata")
+            else:
+                arrivati = {g.id for g in u.rosa} - set(p["rosa"])
+                self._chiudi_promessa(p, "mantenuta" if arrivati & u.titolari else "mancata")
+        for r in self.richieste:
+            if r["esito"] is None and r["scade"] == quando:
+                self._chiudi_richiesta(r, self._verifica_mercato(r))
+
+    # -------------------------------------------- richieste del presidente e del tecnico (LEG139-LEG140)
+    def _presidente(self):
+        return pres.carattere(self.seme, self.utente)
+
+    def _rapporto(self):
+        """Rapporto con il tecnico di adesso: con uno nuovo si riparte da 50."""
+        t = self.u.tecnico
+        r = self.rapporto_tecnico
+        return r[1] if r and t is not None and r[0] == t.id else pres.RAPPORTO_INIZIO
+
+    def _muovi_rapporto(self, punti):
+        t = self.u.tecnico
+        if t is not None:
+            self.rapporto_tecnico = [t.id, sp.limita(self._rapporto() + punti)]
+
+    def _muovi_fiducia(self, punti):
+        """Le richieste danno al massimo 5 punti a stagione, ne tolgono al massimo 8 e da sole non portano all'esonero."""
+        d = self.u.direttore
+        if punti > 0:
+            punti = min(punti, pres.GUADAGNO_MASSIMO - self.guadagno_presidente)
+        else:
+            punti = max(punti, -pres.PERDITA_MASSIMA - self.guadagno_presidente)
+        self.guadagno_presidente += punti
+        prima = d.fiducia
+        d.fiducia = max(min(pres.MINIMO_FIDUCIA, prima), min(100.0, prima + punti))
+        return d.fiducia - prima
+
+    def _nuova_richiesta(self, da, tipo, testo, scade, leggera=None, **dati):
+        self.numero_richiesta += 1
+        c = self.campionato
+        r = {"n": self.numero_richiesta, "da": da, "tipo": tipo, "testo": testo, "scade": scade, "leggera": leggera,
+             "stato": "attesa", "esito": None, "s": self.stagione, "g": c.numero_giornata if c is not None else 0, **dati}
+        self.richieste.append(r)
+        chi = "Il presidente" if da == "presidente" else "Il tecnico"
+        self.notizia(f"{chi} chiede: {testo[0].lower()}{testo[1:]}", "utente")
+        return r
+
+    def _chiede_presidente(self, quando):
+        """Una richiesta del presidente, secondo il suo carattere e quello che si può chiedere adesso."""
+        possibili = {}
+        u, c, n = self.u, self.campionato, len(self.squadre)
+        previsto = _posto_previsto(u.direttore.obiettivo, n)
+        if quando in ("inizio", "meta"):
+            giovani = [g for g in u.rosa if g.eta <= pres.ETA_GIOVANE and g.posizione != "POR"]
+            titolari = self._titolari_ruolo()
+            giovani = [g for g in giovani if g.id not in titolari]
+            if giovani and self._restano() >= pres.GARE_GIOVANE:
+                g = max(giovani, key=lambda g: (g.valore + g.margine, g.id))
+                piena, leggera = (round(90 * pres.GARE_GIOVANE * q / 10) * 10 for q in pres.QUOTA_GIOVANE)
+                testo = f"Far giocare a {g.nome} almeno {{}} minuti nelle prossime {pres.GARE_GIOVANE} partite di campionato."
+                possibili["giovane"] = dict(testo=testo.format(piena), leggera=[leggera, testo.format(leggera)],
+                                            scade="partite", chi=g.id, bersaglio=piena, fatto=0, partite=0)
+            if self._restano() >= pres.GARE:
+                atteso = 1.75 - 0.8 * (previsto - 1) / (n - 1)   # punti a partita di chi è previsto a quel posto
+                piena = round(pres.GARE * atteso)
+                testo = f"Fare almeno {{}} punti nelle prossime {pres.GARE} partite."
+                possibili["punti"] = dict(testo=testo.format(piena), leggera=[piena - 2, testo.format(piena - 2)],
+                                          scade="partite", bersaglio=piena, base=c.punti[self.utente], partite=0)
+        if quando == "inizio":
+            posto = max(1, previsto)
+            piu = min(n - 1, posto + 3)
+            testo = "Essere almeno al {}° posto a metà campionato."
+            possibili["posizione"] = dict(testo=testo.format(posto), leggera=[piu, testo.format(piu)], scade="girone",
+                                          bersaglio=posto)
+            if c.coppa is not None:
+                nomi = list(c.coppa.nomi)
+                k = len(nomi) - (2 if previsto <= n / 4 else 3)
+                possibili["coppa"] = dict(testo=f"Arrivare almeno {self._al_turno(nomi[k])} di coppa.", scade="coppa",
+                                          bersaglio=nomi[k], leggera=[nomi[k - 1], f"Arrivare almeno {self._al_turno(nomi[k - 1])} di coppa."]
+                                          if k > 1 or (k == 1 and nomi[0] != "Turno preliminare") else None)
+        if quando == "estate":
+            stime = sorted((self.stima(g)[0] for g in u.rosa if g.anni > 0), reverse=True)
+            if len(stime) > 6:
+                piena = round(stime[2])
+                testo = "Portare in rosa un giocatore nuovo che per i nostri osservatori valga almeno {}."
+                possibili["stella"] = dict(testo=testo.format(piena), scade="estate", bersaglio=piena,
+                                           leggera=[piena - pres.SCARTO_STELLA, testo.format(piena - pres.SCARTO_STELLA)],
+                                           rosa=[g.id for g in u.rosa])
+            medio = statistics.fmean(mercato.monte(s) for s in self.squadre)
+            base = min(self.tetto, medio)
+            if mercato.monte(u) > 0.97 * base:
+                piena, leggera = (round(q * base, 1) for q in pres.QUOTA_MONTE)
+                testo = "Cominciare la stagione con un monte ingaggi di al massimo {} crediti."
+                possibili["monte"] = dict(testo=testo.format(_crediti(piena)), scade="estate", bersaglio=piena,
+                                          leggera=[leggera, testo.format(_crediti(leggera))])
+            quanti = sum(g.eta + 1 <= pres.ETA_VIVAIO for g in u.rosa if g.anni > 0)
+            piena = max(3, quanti + 2)
+            testo = f"Avere almeno {{}} giocatori fino a {pres.ETA_VIVAIO} anni all'inizio della stagione."
+            possibili["vivaio"] = dict(testo=testo.format(piena), scade="estate", bersaglio=piena,
+                                       leggera=[piena - 1, testo.format(piena - 1)])
+        tipo = pres.scegli(self.seme, self.stagione, f"{quando}{self.utente}", self._presidente(), sorted(possibili))
+        if tipo:
+            self._nuova_richiesta("presidente", tipo, **possibili[tipo])
+
+    @staticmethod
+    def _al_turno(nome):
+        return {"Finale": "in finale", "Semifinali": "in semifinale", "Quarti": "ai quarti", "Ottavi": "agli ottavi"}.get(
+            nome, "al turno preliminare")
+
+    def _titolari_ruolo(self):
+        """I migliori di ogni macro-ruolo dell'utente, tanti quanti i posti (LEG137)."""
+        ids = set()
+        for r, n in sp.POSTI.items():
+            ids |= {g.id for g in sorted((g for g in self.u.rosa if g.ruolo == r), key=lambda g: -g.valore)[:n]}
+        return ids
+
+    def _prossima_utente(self):
+        """(giornata da 1, avversario, in casa) della prossima partita di campionato dell'utente, o None."""
+        c = self.campionato
+        for k in range(c.numero_giornata, len(c.giornate)):
+            for a, b in c.giornate[k]:
+                if self.utente in (a, b):
+                    return k + 1, b if a == self.utente else a, a == self.utente
+        return None
+
+    def _chiede_derby(self):
+        """LEG139: a volte, prima di un derby, il presidente chiede di vincerlo."""
+        p = self._prossima_utente()
+        if p is None or not self._rivalita(self.utente, p[1]):
+            return
+        giornata, avv, _ = p
+        if any(r["tipo"] == "derby" and r["s"] == self.stagione and (r["esito"] is None or r["avv"] == avv)
+               for r in self.richieste) or _caso(self.seme, "derby", self.stagione, giornata).random() > pres.P_DERBY:
+            return
+        self._nuova_richiesta("presidente", "derby", f"Vincere il derby con {self.nome(avv)}.", "derby",
+                              [1, f"Non perdere il derby con {self.nome(avv)}."], avv=avv, giornata=giornata, bersaglio=3)
+
+    def _chiede_tecnico_rinforzo(self, quando):
+        """LEG140: il tecnico chiede un rinforzo nel reparto più lontano dalla media della lega."""
+        u = self.u
+        if u.tecnico is None or any(r["tipo"] == "rinforzo" and r["esito"] is None for r in self.richieste):
+            return
+        rif = self._riferimenti()
+        scarti = {}
+        for r, n in sp.POSTI.items():
+            migliori = sorted((g.valore for g in u.rosa if g.ruolo == r and g.anni > 0), reverse=True)[:n]
+            scarti[r] = (sum(migliori) / n if migliori else 0.0) - rif[r]
+        ruolo = min(scarti, key=scarti.get)
+        if scarti[ruolo] > -pres.SCARTO_RUOLO:
+            return
+        nome = {"Portiere": "un portiere", "Difensore": "un difensore", "Centrocampista": "un centrocampista",
+                "Attaccante": "un attaccante"}[ruolo]
+        entro = "prima della chiusura del mercato" if quando == "meta" else "prima della nuova stagione"
+        self._nuova_richiesta("tecnico", "rinforzo", f"Prendere {nome} che giochi titolare, {entro}.", quando, ruolo=ruolo,
+                              rosa=[g.id for g in u.rosa])
+
+    def _chiede_riposo(self):
+        """LEG140: il tecnico vuole far riposare uno dei migliori che è stanco."""
+        u, c = self.u, self.campionato
+        if u.tecnico is None or self.riposi >= pres.RIPOSI or self._restano() < 2:
+            return
+        for r in self.richieste:   # quella di prima non ha avuto risposta
+            if r["tipo"] == "riposo" and r["esito"] is None:
+                return
+        migliori = sorted(u.rosa, key=lambda g: -g.valore)[:6]
+        stanchi = [g for g in migliori if g.id in self.salute and self.salute[g.id].fuori == 0
+                   and self.salute[g.id].condizione < pres.CONDIZIONE_RIPOSO and not c.squalificati.get(g.id)]
+        if not stanchi:
+            return
+        g = min(stanchi, key=lambda g: self.salute[g.id].condizione)
+        self.riposi += 1
+        self._nuova_richiesta("tecnico", "riposo", f"Far riposare {g.nome} nella prossima partita: è stanco "
+                              f"(condizione {round(self.salute[g.id].condizione)}).", "riposo", chi=g.id)
+
+    def _adesso(self):
+        return [self.stagione, self.fase, self.campionato.numero_giornata if self.campionato is not None else 0]
+
+    def rispondi_richiesta(self, n, risposta):
+        """Si risponde prima di andare avanti (altra giornata o altra fase): aspettare per vedere come va non conviene."""
+        r = next((r for r in self.richieste if r["n"] == int(n) and r["esito"] is None), None)
+        if r is None:
+            raise ValueError("Questa richiesta non è più aperta")
+        if r["stato"] != "attesa":
+            raise ValueError("Hai già risposto")
+        if r.get("vista") not in (None, self._adesso()):
+            raise ValueError("È tardi per rispondere: la richiesta è già cominciata")
+        if risposta == "rifiuta":
+            self._chiudi_richiesta(r, "rifiutata")
+        elif risposta == "leggera" and r.get("leggera"):
+            r["bersaglio"], r["testo"] = r["leggera"]
+            r["stato"] = "leggera"
+            self.notizia(f"Il presidente si accontenta di meno: {r['testo'][0].lower()}{r['testo'][1:]}", "utente")
+        elif risposta == "accetta":
+            r["stato"] = "accettata"
+            if r["tipo"] == "riposo":
+                self.per_motore[self.utente]["riposa"] = [r["chi"]]
+                self._chiudi_richiesta(r, "riuscita")
+        else:
+            raise ValueError("Risposta sconosciuta")
+
+    def _chiudi_richiesta(self, r, esito):
+        """esito: riuscita, fallita, rifiutata o annullata."""
+        if esito is None:
+            return
+        r["esito"], r["fine"] = esito, [self.stagione, self.campionato.numero_giornata if self.campionato else 0]
+        if esito == "annullata":
+            return
+        if r["da"] == "tecnico":
+            punti = pres.RAPPORTO.get((r["tipo"], esito), 0.0)
+            r["punti"] = round(punti * (pres.SENZA_RISPOSTA if r["stato"] == "attesa" and esito != "rifiutata" else 1.0), 1)
+            self._muovi_rapporto(r["punti"])
+            testo = {"riuscita": "il tecnico apprezza", "fallita": "il tecnico ci è rimasto male",
+                     "rifiutata": "il tecnico non l'ha presa bene"}[esito]
+            if r["tipo"] == "riposo" and esito == "riuscita":
+                testo = f"{self.per_id[r['chi']].nome} riposa nella prossima partita"
+            self.notizia(f"{pres.NOMI[r['tipo']]}: {testo} (rapporto {round(self._rapporto())}).", "utente")
+            return
+        r["punti"] = round(self._muovi_fiducia(pres.fiducia(r, esito)), 1)
+        testo = {"riuscita": "richiesta del presidente riuscita", "fallita": "richiesta del presidente mancata",
+                 "rifiutata": "hai detto di no al presidente"}[esito]
+        self.notizia(f"{pres.NOMI[r['tipo']]}: {testo}, fiducia {'+' if r['punti'] >= 0 else '−'}{_crediti(abs(r['punti']))}.",
+                     "utente")
+
+    def _richieste_settimana(self, giornata, turno):
+        """Le richieste che si decidono sul campo."""
+        c, u = self.campionato, self.utente
+        mia = next((m for m in c.ultima if u in (m["casa"], m["ospite"])), None)
+        for r in self.richieste:
+            if r["esito"] is not None:
+                continue
+            if r["tipo"] == "riposo":   # non ha avuto risposta in tempo: il tecnico lascia perdere
+                self._chiudi_richiesta(r, "annullata")
+            elif r["tipo"] == "derby" and mia and giornata >= r["giornata"]:
+                k = 0 if mia["casa"] == u else 1
+                punti = 3 if mia["gol"][k] > mia["gol"][1 - k] else 1 if mia["gol"][0] == mia["gol"][1] else 0
+                self._chiudi_richiesta(r, "riuscita" if punti >= r["bersaglio"] else "fallita")
+            elif r["tipo"] == "punti" and mia:
+                r["partite"] += 1
+                if c.punti[u] - r["base"] >= r["bersaglio"]:
+                    self._chiudi_richiesta(r, "riuscita")
+                elif r["partite"] >= pres.GARE:
+                    self._chiudi_richiesta(r, "fallita")
+            elif r["tipo"] == "giovane" and mia:
+                g = self.per_id[r["chi"]]
+                if g.squadra != u:
+                    self._chiudi_richiesta(r, "fallita")
+                    continue
+                stato = self.salute.get(g.id)
+                giocati = min(90, c.minuti_ultimi.get(g.id, 0))
+                if giocati or not ((stato is not None and stato.fuori > 0) or c.squalificati.get(g.id, 0) > 0):
+                    r["partite"] += 1
+                    r["fatto"] += giocati
+                if r["fatto"] >= r["bersaglio"]:
+                    self._chiudi_richiesta(r, "riuscita")
+                elif r["partite"] >= pres.GARE_GIOVANE:
+                    self._chiudi_richiesta(r, "fallita")
+            elif r["tipo"] == "posizione" and c.a_meta:
+                posto = 1 + c.classifica_parziale().index(u)
+                self._chiudi_richiesta(r, "riuscita" if posto <= r["bersaglio"] else "fallita")
+            elif r["tipo"] == "coppa" and turno:
+                nomi = list(c.coppa.nomi)
+                if u in c.coppa.partecipanti() and len(c.coppa.turni) >= nomi.index(r["bersaglio"]) \
+                        or any(u in (m["casa"], m["ospite"]) for t in c.coppa.turni if t["nome"] == r["bersaglio"]
+                               for m in t["partite"]):
+                    self._chiudi_richiesta(r, "riuscita")
+                elif c.coppa.eliminata(u):
+                    self._chiudi_richiesta(r, "fallita")
+
+    def _verifica_mercato(self, r):
+        """Le richieste di mercato, alla chiusura della finestra o all'inizio della stagione."""
+        u = self.u
+        nuovi = [g for g in u.rosa if g.id not in r.get("rosa", ())]
+        if r["tipo"] == "stella":
+            riuscita = any(round(self.stima(g)[0]) >= r["bersaglio"] for g in nuovi)
+        elif r["tipo"] == "monte":
+            riuscita = mercato.monte(u) <= r["bersaglio"] + 0.05
+        elif r["tipo"] == "vivaio":
+            riuscita = sum(g.eta <= pres.ETA_VIVAIO for g in u.rosa) >= r["bersaglio"]
+        elif r["tipo"] == "rinforzo":
+            titolari = self._titolari_ruolo()
+            riuscita = any(g.ruolo == r["ruolo"] and g.id in titolari for g in nuovi)
+        else:
+            return None
+        return "riuscita" if riuscita else "fallita"
+
+    def _fine_stagione_vita(self, posizione):
+        """Fine della stagione, prima del giudizio della proprietà."""
+        for p in self.promesse:
+            if p["stato"] != "aperta":
+                continue
+            if self.per_id[p["id"]].squadra != self.utente and p["tipo"] != "cessione":
+                self._chiudi_promessa(p, "annullata")
+            elif p["tipo"] == "obiettivo":
+                self._chiudi_promessa(p, "mantenuta" if posizione <= self.u.direttore.obiettivo[1] else "mancata")
+            elif p["tipo"] == "minuti":
+                self._giudica_minuti(p)
+        for r in self.richieste:
+            if r["esito"] is None:
+                self._chiudi_richiesta(r, "annullata")
+        c = self.campionato
+        a, b = self.ultima_classifica[0].numero, self.ultima_classifica[1].numero
+        if abs(c.punti[a] - c.punti[b]) <= rivali.VOLATA[0]:
+            rivali.scalda(self.caldo, a, b, rivali.VOLATA[1])
+
+    # -------------------------------------------- minuti chiesti al tecnico (LEG141)
+    def _pulisci_spinte(self):
+        self.spinte = [i for i in self.spinte if self.per_id[i].squadra == self.utente and not self.per_id[i].ritirato]
+
+    def _distanza_titolare(self, g):
+        """Quanto vale in meno del titolare più debole del suo ruolo (negativo: è già tra i titolari)."""
+        altri = sorted((x.valore for x in self.u.rosa if x.ruolo == g.ruolo and x is not g), reverse=True)
+        n = sp.POSTI[g.ruolo]
+        return (altri[n - 1] if len(altri) >= n else 0.0) - g.valore
+
+    def chiedi_minuti(self, id_):
+        """Chiede al tecnico di far giocare di più un giocatore, o toglie la richiesta."""
+        g = self.per_id[id_]
+        if g.squadra != self.utente:
+            raise ValueError("Non è nella tua rosa")
+        if self.fase not in ("stagione", "meta_stagione", "playoff") or self.per_motore is None:
+            raise ValueError("Al tecnico si chiede durante la stagione")
+        self._pulisci_spinte()
+        if id_ in self.spinte:
+            self.spinte.remove(id_)
+            self.per_motore[self.utente]["voluti"] = dict.fromkeys(self.spinte, pres.SPINTA_MINUTI)
+            self.notizia(f"Il tecnico torna a scegliere da solo su {g.nome}.", "utente")
+            return
+        if self.u.tecnico is None:
+            raise ValueError("Senza un tecnico non c'è nessuno a cui chiederlo")
+        if len(self.spinte) >= pres.MASSIMO_SPINTE:
+            raise ValueError(f"Il tecnico accetta al massimo {pres.MASSIMO_SPINTE} richieste insieme")
+        if not pres.ascolta(self._rapporto(), self._distanza_titolare(g)):
+            raise ValueError("Il tecnico dice di no: " + ("il vostro rapporto è troppo teso" if self._rapporto() < pres.RAPPORTO_MINIMO
+                                                          else "per lui è troppo lontano dai titolari"))
+        self.spinte.append(id_)
+        self.per_motore[self.utente]["voluti"] = dict.fromkeys(self.spinte, pres.SPINTA_MINUTI)
+        self._muovi_rapporto(pres.COSTO_MINUTI)
+        self.notizia(f"Il tecnico è d'accordo: {g.nome} giocherà di più.", "utente")
+
+    # -------------------------------------------- premi del mese e Hall of Fame (LEG147-LEG148)
+    def _foto_mese(self):
+        c = self.campionato
+        self.mese = {"s": self.stagione, "da": c.numero_giornata, "punti": list(c.punti),
+                     "giocate": [c.vinte[i] + c.pari[i] + c.perse[i] for i in range(c.n)],
+                     "base": {gid: (len(p["voti"]), p["gol"], p["assist"]) for gid, p in c.giocatori.items()}}
+
+    def _mese_settimana(self, giornata):
+        """Quando cambia il mese (o finisce il campionato) si danno i premi."""
+        c = self.campionato
+        if self.mese is None or self.mese["s"] != self.stagione:
+            if giornata > 1:   # salvataggio di prima: si comincia a contare da adesso
+                self._foto_mese()
+                return
+            self.mese = {"s": self.stagione, "da": 0, "punti": [0] * c.n, "giocate": [0] * c.n, "base": {}}
+        date = self._date()["giornate"]
+        if giornata < len(date) and date[giornata][:7] == date[giornata - 1][:7]:
+            return
+        quante = giornata - self.mese["da"]
+        if quante < albo.GIORNATE_MESE:
+            return
+        nome, m = date_.mese(date[giornata - 1]), self.mese
+        x = albo.giocatore_del_mese(m["base"], c.giocatori, quante)
+        giocatore = tecnico = None
+        if x:
+            g = self.per_id[x[0]]
+            giocatore = {"id": g.id, "nome": g.nome, "pos": g.posizione, "club": self.nome(g.squadra), "club_n": g.squadra,
+                         "voto": x[1], "pres": x[2], "gol": x[3], "assist": x[4]}
+        giocate = {i: c.vinte[i] + c.pari[i] + c.perse[i] - m["giocate"][i] for i in range(c.n)}
+        punti = {i: c.punti[i] - m["punti"][i] for i in range(c.n)}
+        previsti = {s.numero: _posto_previsto(s.direttore.obiettivo, c.n) for s in self.squadre if s.tecnico is not None}
+        i = albo.tecnico_del_mese(punti, giocate, previsti)
+        if i is not None:
+            t = self.squadre[i].tecnico
+            tecnico = {"id": t.id, "nome": t.nome, "club": self.nome(i), "club_n": i, "punti": punti[i], "partite": giocate[i]}
+        self.premi_mese.append({"s": self.stagione, "mese": nome, "giocatore": giocatore, "tecnico": tecnico})
+        for ruolo, v in (("Giocatore", giocatore), ("Tecnico", tecnico)):
+            if v and v["club_n"] == self.utente:
+                self.notizia(f"{ruolo} del mese di {nome}: {v['nome']}, del tuo club.", "utente")
+        voci = [f"giocatore {giocatore['nome']} ({giocatore['club']})"] if giocatore else []
+        voci += [f"tecnico {tecnico['nome']} ({tecnico['club']})"] if tecnico else []
+        if voci:
+            self.notizia(f"Premi del mese di {nome}: {', '.join(voci)}.", "lega")
+        self._foto_mese()
+
+    def _conto_hall(self, gid):
+        """Punti di una carriera per la Hall of Fame e i suoi numeri."""
+        righe = self.carriere.get(gid, [])
+        dove = {r["stagione"]: r for r in self.storia}
+        titoli = sum(1 for r in righe if r[1] is not None and dove.get(r[0], {}).get("campione_n") == r[1])
+        coppe = sum(1 for r in righe if r[1] is not None and dove.get(r[0], {}).get("coppa_n") == r[1])
+        premi = [nome for _, nome in self._premi_di(gid) if nome != "Hall of Fame"]
+        return albo.punti(righe, premi, titoli, coppe), titoli, coppe, premi
+
+    def _voce_hall(self, gid, stagione):
+        g, righe = self.per_id.get(gid), self.carriere.get(gid, [])
+        if g is None or len({r[0] for r in righe}) < albo.STAGIONI_MINIME:
+            return None
+        punti, titoli, coppe, premi = self._conto_hall(gid)
+        club = Counter()
+        for r in righe:
+            club[r[1]] += r[2]
+        n = club.most_common(1)[0][0]
+        return {"id": gid, "nome": g.nome, "pos": g.posizione, "stagione": stagione, "punti": punti,
+                "stagioni": len({r[0] for r in righe}), "club": self.nome(n), "club_n": n, "pres": sum(r[2] for r in righe),
+                "gol": sum(r[4] for r in righe), "ass": sum(r[5] for r in righe), "titoli": titoli, "coppe": coppe,
+                "premi": len(premi), "tuo": any(r[1] == self.utente for r in righe)}
+
+    def _hall_of_fame(self, ritirati, stagione, notizie=True):
+        dentro = {x["id"] for x in self.hall}
+        voci = [v for v in (self._voce_hall(g.id, stagione) for g in ritirati if g.id not in dentro)
+                if v and v["punti"] >= albo.SOGLIA]
+        for v in sorted(voci, key=lambda v: -v["punti"]):
+            self.hall.append(v)
+            if notizie:
+                self.notizia(f"{v['nome']} entra nella Hall of Fame: {v['stagioni']} stagioni, {v['premi']} premi, "
+                             f"{v['titoli']} titol{'o' if v['titoli'] == 1 else 'i'}.", "utente" if v["tuo"] else "lega")
+
+    def _hall_di_prima(self):
+        ultima = {}
+        for gid in self.ritirati_ids:
+            righe = self.carriere.get(gid)
+            if righe and gid in self.per_id:
+                ultima.setdefault(righe[-1][0], []).append(self.per_id[gid])
+        for stagione in sorted(ultima):
+            self._hall_of_fame(ultima[stagione], stagione, notizie=False)
+
+    def _vista_hall(self):
+        """I membri della Hall of Fame, dal più recente, e chi in attività ci si avvicina di più."""
+        attivi = []
+        for gid, righe in self.carriere.items():
+            g = self.per_id.get(gid)
+            if g is None or g.ritirato or len({r[0] for r in righe}) < albo.STAGIONI_MINIME:
+                continue
+            v = self._voce_hall(gid, None)
+            if v and v["punti"] >= albo.SOGLIA / 3:
+                attivi.append({**v, "eta": g.eta, "club": self.nome(g.squadra) if g.squadra is not None else "svincolato"})
+        attivi.sort(key=lambda v: -v["punti"])
+        return {"membri": sorted(self.hall, key=lambda v: (-v["stagione"], -v["punti"])), "attivi": attivi[:12],
+                "soglia": albo.SOGLIA, "stagioni_minime": albo.STAGIONI_MINIME}
+
+    # -------------------------------------------- viste delle novità
+    def _umore_vista(self, g):
+        """L'umore di un giocatore dell'utente, con le cause e che cosa si può fare."""
+        umore = sp.umore(g)
+        nome, testo, _ = sp.CARATTERI[sp.carattere(self.seme, g.id)]
+        cause = [[self._testo_causa(k, v), v] for k, v in zip(sp.CAUSE, getattr(g, "cause", ()) or ()) if abs(v) >= 1]
+        cause.sort(key=lambda x: -abs(x[1]))
+        voci, motivo = self.promesse_possibili(g)
+        p = self._promessa_aperta(g.id)
+        in_stagione = self.fase in ("stagione", "meta_stagione", "playoff")
+        return {"umore": round(umore), "livello": sp.livello(umore), "chiede": sp.chiede(g), "carattere": [nome, testo],
+                "cause": cause, "effetto": round(sp.effetto(umore), 1), "promesse": [[k, sp.PROMESSE[k], t] for k, t in voci.items()],
+                "motivo": motivo, "promessa": self._vista_promessa(p) if p else None,
+                "spinta": g.id in self.spinte, "minuti": in_stagione and self.u.tecnico is not None}
+
+    def _vista_promessa(self, p):
+        g = self.per_id[p["id"]]
+        d = {"id": p["id"], "nome": g.nome, "tipo": sp.PROMESSE[p["tipo"]], "testo": p["testo"], "stato": p["stato"]}
+        if p["tipo"] == "minuti" and p["possibili"]:
+            d["finora"] = f"{p['minuti']} minuti in {p['possibili'] // 90} partit{'a' if p['possibili'] == 90 else 'e'}"
+        return d
+
+    def vista_spogliatoio(self):
+        u = self.u
+        if not u.rosa:
+            return None
+        ordine = sorted(u.rosa, key=sp.umore)
+        media = statistics.fmean(sp.umore(g) for g in u.rosa)
+        voce = lambda g: {**self.breve(g), "causa": self._testo_causa(sp.causa(g)) if sp.causa(g) else None}
+        return {"media": round(media), "livello": sp.livello(media),
+                "scontenti": [voce(g) for g in ordine if sp.umore(g) < sp.SCONTENTO or sp.chiede(g)][:8],
+                "chiedono": sum(sp.chiede(g) for g in u.rosa),
+                "promesse": [self._vista_promessa(p) for p in self.promesse if p["stato"] == "aperta"],
+                "spinte": [[i, self.per_id[i].nome] for i in self.spinte]}
+
+    def _vista_richiesta(self, r):
+        d = {k: r[k] for k in ("n", "da", "tipo", "testo", "stato", "esito", "s")}
+        d["titolo"], d["punti"], d["chi"] = pres.NOMI[r["tipo"]], r.get("punti"), r.get("chi")
+        if r["esito"] is None:
+            d["risponde"] = r["stato"] == "attesa" and r.get("vista") in (None, self._adesso())
+            if d["risponde"] and r.get("leggera"):
+                d["leggera"] = r["leggera"][1]
+            if r["tipo"] == "giovane":
+                d["finora"] = f"{r['fatto']} minuti in {r['partite']} partit{'a' if r['partite'] == 1 else 'e'}"
+            elif r["tipo"] == "punti":
+                punti = self.campionato.punti[self.utente] - r["base"]
+                d["finora"] = f"{punti} punt{'o' if punti == 1 else 'i'} in {r['partite']} partit{'a' if r['partite'] == 1 else 'e'}"
+        return d
+
+    def vista_richieste(self):
+        nome, testo, _ = pres.CARATTERI[self._presidente()]
+        rapporto = self._rapporto()
+        for r in self.richieste:   # da quando l'utente la vede ha tempo fino alla mossa dopo
+            if r["esito"] is None and r["stato"] == "attesa" and r.get("vista") is None:
+                r["vista"] = self._adesso()
+        aperte = [self._vista_richiesta(r) for r in self.richieste if r["esito"] is None]
+        chiuse = [self._vista_richiesta(r) for r in self.richieste
+                  if r["esito"] not in (None, "annullata") and r["s"] == self.stagione]
+        return {"presidente": [nome, testo], "rapporto": round(rapporto), "livello": pres.livello_rapporto(rapporto),
+                "aperte": aperte, "chiuse": chiuse[::-1][:6]}
+
+    def trova(self, testo, escludi=None):
+        """Cerca un giocatore per nome tra tutti quelli della lega, per il confronto."""
+        testo = nomi_.normalizza((testo or "").strip())
+        if len(testo) < 2:
+            return {"giocatori": []}
+        classe = {g.id: g for g in (self.prossima_classe or [])}
+        if self.candidati is not None and self.fase in ("draft_iniziale", "draft"):
+            classe.update({g.id: g for g in self.candidati.rimasti()})
+        tutti = {g.id: g for s in self.squadre for g in s.rosa}
+        tutti.update({g.id: g for g in self.liberi})
+        tutti.update(classe)
+        tutti.update({i: self.per_id[i] for i in self.ritirati_ids if i in self.per_id})
+        trovati = [g for g in tutti.values() if g.id != escludi and testo in nomi_.normalizza(g.nome)]
+        trovati.sort(key=lambda g: (g.ritirato, -self.stima(g)[0]))
+        righe = []
+        for g in trovati[:20]:
+            d = self.breve(g)
+            d["dove"] = "ritirato" if g.ritirato else self.nome(g.squadra) if g.squadra is not None else \
+                "draft" if g.id in classe else "svincolato"
+            righe.append(d)
+        return {"giocatori": righe, "totale": len(trovati)}
+
+    def calendario_mese(self):
+        """LEG146: tutte le partite dell'utente con la data: campionato, coppa e playoff, giocate o da giocare."""
+        c = self.campionato
+        if c is None:
+            return {"stagione": self.stagione, "eventi": [], "oggi": None}
+        date, u = self._date(), self.utente
+        eventi = []
+        for p in self.calendario():
+            eventi.append({**p, "tipo": "campionato", "data": date["giornate"][p["g"] - 1], "nome": f"Giornata {p['g']}"})
+
+        def giocata(m, tipo, nome, data):
+            casa = m["casa"] == u
+            avv = m["ospite"] if casa else m["casa"]
+            chiave = m.get("chiave")
+            rigori = m.get("rigori")
+            return {"tipo": tipo, "nome": nome, "data": data, "casa": casa, "avv": self.nome(avv), "avv_n": avv, "giocata": True,
+                    "colori": self.club[avv]["colori"], "derby": self._rivalita(u, avv),
+                    "ris": f"{m['gol'][0]}–{m['gol'][1]}" + (f" ({rigori[0]}–{rigori[1]} rig.)" if rigori else ""),
+                    "esito": self._esito_partita(m), "chiave": chiave if chiave in c.dettagli else None}
+        if c.coppa is not None:
+            for k, nome in enumerate(c.coppa.nomi):
+                if k < len(c.coppa.turni):
+                    m = next((m for m in c.coppa.turni[k]["partite"] if u in (m["casa"], m["ospite"])), None)
+                    if m:
+                        eventi.append(giocata(m, "coppa", f"Coppa, {nome.lower()}", date["coppa"][k]))
+                elif not c.coppa.eliminata(u) and (k > len(c.coppa.turni) or u in c.coppa.partecipanti()
+                                                   or nome == "Turno preliminare"):
+                    if nome == "Turno preliminare" and u not in c.coppa.partecipanti():
+                        continue
+                    eventi.append({"tipo": "coppa", "nome": f"Coppa, {nome.lower()}", "data": date["coppa"][k], "giocata": False,
+                                   "avv": "da sorteggiare", "avv_n": None, "se": k > len(c.coppa.turni)})
+        P = c.playoff
+        if P is not None:
+            k = 0
+            for t in P.turni:
+                mia = next((x for x in t["sfide"] if u in (x["alta"], x["bassa"])), None)
+                gare = 1 if t["nome"] == "Finale" else 2
+                for gara in range(gare):
+                    nome = "Playoff, " + self._nome_gara(t["nome"], gara).lower()
+                    if mia and gara < len(mia["partite"]):
+                        eventi.append(giocata(mia["partite"][gara], "playoff", nome, date["playoff"][k]))
+                    elif mia:
+                        avv = mia["bassa"] if u == mia["alta"] else mia["alta"]
+                        eventi.append({"tipo": "playoff", "nome": nome, "data": date["playoff"][k], "giocata": False,
+                                       "avv": self.nome(avv), "avv_n": avv, "colori": self.club[avv]["colori"],
+                                       "casa": None if gare == 1 else (u == mia["alta"]) == (gara == 1)})
+                    k += 1
+        eventi.sort(key=lambda e: e["data"])
+        prossimo = next((e["data"] for e in eventi if not e["giocata"]), None)
+        return {"stagione": self.stagione, "eventi": eventi, "oggi": prossimo or (eventi[-1]["data"] if eventi else None),
+                "giornata": c.numero_giornata, "giornate": len(c.giornate)}
+
+    def _esito_partita(self, m):
+        """V, N o P per l'utente; nelle sfide a eliminazione conta chi passa."""
+        if m.get("passa") is not None and m.get("totale") is None:
+            return "V" if m["passa"] == self.utente else "P"
+        k = 0 if m["casa"] == self.utente else 1
+        mio, suo = m["gol"][k], m["gol"][1 - k]
+        return "V" if mio > suo else "P" if mio < suo else "N"
 
     # ------------------------------------------------------------ completamento e nuova stagione
     def mancanti(self):
@@ -2386,6 +3528,13 @@ class Lega:
             d["piano"] = allenamento.NOMI_TIPI[piano["tipo"]] + (f" ({piano['pos']})" if piano["pos"] else "")
         if g.bloccato:
             d["bloc"] = True   # firmato quest'estate o appena arrivato con uno scambio (LEG78)
+        numero = self._maglia(g)   # LEG149
+        if numero is not None:
+            d["num"] = numero
+        if g.squadra is not None and sp.chiede(g):   # LEG137: chi chiede la cessione lo sanno tutti
+            d["chiede"] = True
+        if g.squadra == self.utente:
+            d["umore"], d["liv"] = round(sp.umore(g)), sp.livello(sp.umore(g))
         stato = self.salute.get(g.id)
         if stato is not None:
             d["cond"] = round(stato.condizione)
@@ -2425,6 +3574,8 @@ class Lega:
                   "carriera": [[s, self.nome(c), *resto] for s, c, *resto in self.carriere.get(g.id, [])],
                   "premi": self._premi_di(g.id),   # LEG131
                   "seguito": g.id in self.da_seguire,   # LEG135
+                  "nome_club": self.nome(g.squadra), "colori": self.club[g.squadra]["colori"] if g.squadra is not None else None,
+                  "tuo": g.squadra == self.utente and not g.ritirato,
                   "storia_inf": self.storia_infortuni.get(g.id, [])})   # LEG109
         scheda = DATI.schede.get(g.id)
         if scheda is not None:
@@ -2452,6 +3603,13 @@ class Lega:
                 sc = mp.scheda_di(g, DATI)
                 i["ruolo"] = round(sc.valore_in(posto) - sc.livello) if posto else 0
                 d["intesa"] = i
+        if d["tuo"]:   # LEG137, LEG145
+            d["vita"] = self._umore_vista(g)
+            tipo, motivo = self._tipo_trattativa(g) if self.fase in self.FASI_ESTATE + ("meta_stagione",) else (None, None)
+            d["trattativa"] = tipo
+        voce = self.ex.get(g.id)   # LEG143
+        if voce and g.squadra is not None and self.stagione - voce[2] < rivali.DURATA_EX and voce[0] != g.squadra:
+            d["ex_club"] = [self.nome(voce[0]), voce[1]]
         if g.squadra is not None and not g.ritirato:
             d["compagni"] = self.compagni(g)
         if g.squadra is not None and not g.ritirato:
@@ -2460,7 +3618,15 @@ class Lega:
             d["richiesta"] = round(self.stipendio_indicativo(g), 2)
             d["durata"] = mercato.durata(g)
             d["offerta"] = self.offerte.get(g.id)
+            d["offerta_anni"] = self.offerte_anni.get(g.id)
+            d["durate"] = self._durate_mercato(g)
+            d["non_torna"] = g.ex_squadra == self.utente and sp.rifiuta(g)
         return d
+
+    def _durate_mercato(self, g):
+        """LEG145: le durate che si possono offrire a uno svincolato, con quello che chiede per ognuna."""
+        base = self.stipendio_indicativo(g)
+        return [[n, max(mercato.MINIMO, round(base * mercato.fattore_durata(g, n), 2))] for n in mercato.durate(g)]
 
     def compagni(self, g):
         """LEG73: intesa media con i compagni di rosa, i 3 migliori e peggiori, familiarità con il sistema."""
@@ -2623,7 +3789,8 @@ class Lega:
                 "monte": round(mercato.monte(s), 2), "tetto": self._cifra_tetto(self.tetto),
                 "ruoli": {r: s.conta(r) for r in sd.RUOLI}, "minimi": self.regole.minimi,
                 "formazione": self.formazione(numero),
-                "obiettivo": list(s.direttore.obiettivo) if s.direttore and numero == self.utente else None}
+                "obiettivo": list(s.direttore.obiettivo) if s.direttore and numero == self.utente else None,
+                "rivali": self.rivali_di(numero)}   # LEG142
 
     # ------------------------------------------------------------ statistiche di sempre
     MIN_PRESENZE_VOTO = 40   # presenze minime per la classifica del voto medio di sempre
@@ -2780,7 +3947,8 @@ class Lega:
               "sopra": sum(u["posizione"] < u["obiettivo"][0] for u in mie),
               "esoneri": sum(bool(u.get("esonerato")) for u in mie),
               "club": [{"nome": k, "stagioni": v} for k, v in club_guidati.items()]}
-        return {"stagioni": len(storia), "in_corso": in_corso, "stagione": self.stagione, "albo": albo[::-1],
+        return {"hall": self._vista_hall(), "mesi": self.premi_mese[::-1][:60],   # LEG147-LEG148
+                "stagioni": len(storia), "in_corso": in_corso, "stagione": self.stagione, "albo": albo[::-1],
                 "con_playoff": con_playoff,
                 "titoli": titoli, "tabella": tabella, "giocatori": giocatori, "record": record, "tu": tu,
                 "min_presenze_voto": self.MIN_PRESENZE_VOTO, "utente": self.utente}
@@ -2874,14 +4042,20 @@ class Lega:
         if c is None:
             return []
         esito = []
+        sempre, date = rivali.di_sempre(self.seme, range(len(self.squadre))), self._date()["giornate"]
         for k, giornata in enumerate(c.giornate):
             for a, b in giornata:
                 if self.utente in (a, b):
-                    esito.append({"g": k + 1, "casa": a == self.utente, "avv": self.nome(b if a == self.utente else a),
+                    avv = b if a == self.utente else a
+                    esito.append({"g": k + 1, "casa": a == self.utente, "avv": self.nome(avv), "avv_n": avv,
+                                  "colori": self.club[avv]["colori"], "derby": rivali.livello(rivali.punti(
+                                      sempre, self.caldo, self.utente, avv)), "data": date[k],
                                   "giocata": k < c.numero_giornata})
         for partita in esito:
             if partita["g"] in self.risultati:
                 partita["ris"] = self.risultati[partita["g"]]
+                x, y = (int(n) for n in partita["ris"].split("–"))
+                partita["esito"] = "N" if x == y else "V" if (x > y) == partita["casa"] else "P"
         for k, giornata in enumerate(c.giornate[:c.numero_giornata]):
             for a, b in giornata:
                 if self.utente in (a, b) and f"c{k + 1}-{a}-{b}" in c.dettagli:
@@ -2976,6 +4150,7 @@ class Lega:
                 d["richiesta"] = round(self.stipendio_indicativo(g), 2)
                 d["durata"] = mercato.durata(g)
                 d["offerta"] = self.offerte.get(g.id)
+                d["offerta_anni"] = self.offerte_anni.get(g.id)
             if soglie:
                 d["titolare"] = d["stima"] > soglie.get(g.ruolo, -1)
             d["ex"] = g.ex_squadra == self.utente
@@ -2998,6 +4173,9 @@ class Lega:
              "finestra": getattr(self, "finestra_scambi", None) is not None and fase in self.FASI_SCAMBI,
              "prossima_classe": len(self.prossima_classe) if self.prossima_classe else 0,
              "regole_lega": {"playoff": self.regole.playoff, "lotteria": self.regole.ordine == "lotteria"}}
+        if fase not in ("tecnico_iniziale", "staff_iniziale", "draft_iniziale", "esonerato", "fine_carriera"):
+            d["spogliatoio"], d["richieste"] = self.vista_spogliatoio(), self.vista_richieste()   # LEG137-LEG141
+        d["premi_mese"] = self.premi_mese[-1] if self.premi_mese and self.premi_mese[-1]["s"] == self.stagione else None
         c = self.campionato
         if c is not None:
             d["giornata"], d["giornate"] = c.numero_giornata, len(c.giornate)
@@ -3037,6 +4215,10 @@ class Lega:
                 if self.finestra_scambi is not None:
                     d["scambi"] = self._vista_scambi()
             prossima = next((p for p in self.calendario() if not p["giocata"]), None)
+            if prossima:   # LEG143
+                n = prossima["avv_n"]
+                prossima["ex"] = [[g.id, g.nome, come] for g, come in self._ex_di(self.utente, n)]
+                prossima["ex_loro"] = [[g.id, g.nome, come] for g, come in self._ex_di(n, self.utente)]
             d["prossima"] = prossima
             d["tattica"] = self.vista_tattica()
             if self.campionato.coppa is not None and not self.campionato.coppa.finita                     and self.utente in self.campionato.coppa.partecipanti():
@@ -3058,12 +4240,13 @@ class Lega:
             for id_ in self.in_scadenza:
                 g = self.per_id[id_]
                 d["scadenze"].append({**self.breve(g), "scelte": self.scelte_rinnovo(g),
-                                      "decisione": self.decisioni.get(id_, "libera")})
+                                      "decisione": self.decisioni.get(id_, "libera"), "motivo": self._no_di_rinnovo(g)})
             d["monte_rinnovi"] = round(self._monte_rinnovi(), 2)
         elif fase == "scambi":
             d["scambi"] = self._vista_scambi()
         elif fase == "svincolati":
-            d["offerte"] = [{"id": k, "nome": self.per_id[k].nome, "stipendio": v} for k, v in self.offerte.items()]
+            d["offerte"] = [{"id": k, "nome": self.per_id[k].nome, "stipendio": v,
+                             "anni": self.offerte_anni.get(k) or mercato.durata(self.per_id[k])} for k, v in self.offerte.items()]
             d["spazio"] = self._cifra_tetto(self.spazio())
         elif fase == "completamento":
             ruoli, totale = self.mancanti()
@@ -3168,7 +4351,8 @@ def apri(dati):
 
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
                       "notizie", "tecnico", "coppa", "playoff", "partita", "tabellone_draft", "prossima_classe", "mercato_cerca",
-                      "movimenti", "contratti", "sempre", "seguiti", "traguardi"}
+                      "movimenti", "contratti", "sempre", "seguiti", "traguardi", "trova", "calendario_mese",
+                      "cerca_offerte", "chiedi_prezzo", "trattativa"}
 
 
 def api(comando, argomenti="{}", avanzamento=None):
@@ -3217,6 +4401,11 @@ def api(comando, argomenti="{}", avanzamento=None):
             "contratti": lambda: L.vista_contratti(),
             "seguiti": lambda: L.vista_seguiti(),
             "traguardi": lambda: L.vista_traguardi(),
+            "trova": lambda: L.trova(a.get("testo"), a.get("escludi")),
+            "calendario_mese": lambda: L.calendario_mese(),
+            "cerca_offerte": lambda: L.cerca_offerte(a["dai"]),
+            "chiedi_prezzo": lambda: L.chiedi_prezzo(a["id"]),
+            "trattativa": lambda: L.trattativa(a["id"]),
         }
         if comando in letture:
             return _risposta(letture[comando](), False)
@@ -3239,7 +4428,7 @@ def api(comando, argomenti="{}", avanzamento=None):
             "rinnova": lambda: L.rinnova(a["id"], a["tipo"]),
             "conferma_rinnovi": lambda: L.conferma_rinnovi(),
             "taglia": lambda: L.taglia(a["id"]),
-            "offri": lambda: L.offri(a["id"], a["stipendio"]),
+            "offri": lambda: L.offri(a["id"], a["stipendio"], a.get("anni")),
             "ritira_offerta": lambda: L.ritira_offerta(a["id"]),
             "chiudi_mercato": lambda: L.chiudi_mercato(),
             "chiudi_scambi": lambda: L.chiudi_scambi(),
@@ -3260,14 +4449,22 @@ def api(comando, argomenti="{}", avanzamento=None):
             "rinnova_anticipato": lambda: L.rinnova_anticipato(a["id"]),
             "discorso": lambda: L.discorso(a["tono"]),
             "segui_giocatore": lambda: L.segui_giocatore(a["id"]),
+            "accetta_offerta": lambda: L.accetta_offerta(a["club"], a.get("dai", []), a.get("ricevi", [])),
+            "prometti": lambda: L.prometti(a["id"], a["tipo"]),
+            "chiedi_minuti": lambda: L.chiedi_minuti(a["id"]),
+            "rispondi_richiesta": lambda: L.rispondi_richiesta(a["n"], a["risposta"]),
         }
         if comando == "proponi_scambio":
             accetta, motivo, contro = L.proponi_scambio(a["club"], a.get("dai", []), a.get("ricevi", []))
             return _risposta({**L.stato(), "risposta_scambio": {"accettato": accetta, "motivo": motivo,
                                                                 "controproposta": contro}}, True)
+        if comando == "tratta":   # LEG145
+            accettato, testo = L.tratta(a["id"], a["anni"], a["stipendio"])
+            return _risposta({**L.stato(), "risposta_contratto": {"accettato": accettato, "testo": testo}}, True)
         if comando not in azioni:
             raise ValueError(f"Comando sconosciuto: {comando}")
         azioni[comando]()
+        L._aggiorna_maglie()   # LEG149
         return _risposta(L.stato(), True)
     except (ValueError, KeyError) as errore:
         return json.dumps({"ok": False, "errore": str(errore).strip("'")}, ensure_ascii=False)

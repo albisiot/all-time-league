@@ -147,9 +147,10 @@ class StatoTattica:
                          "priorita": dict.fromkeys(PRIORITA, 0), "discorsi": 0, "discorsi_delta": 0.0,
                          "discorsi_toni": dict.fromkeys(TONI, 0)}
 
-    def dopo_partita(self, i, punti, diff, nome_avversario=""):
+    def dopo_partita(self, i, punti, diff, nome_avversario="", peso=1.0):
+        """peso: quanto conta la partita (LEG142: più di 1 nei derby)."""
         scarto = punti - punti_attesi(diff)
-        delta = MORALE_PASSO * scarto
+        delta = MORALE_PASSO * scarto * peso
         self.morale[i] = limita(self.morale[i] + delta)
         if abs(delta) >= 3:
             esito = {3: "vittoria", 1: "pareggio", 0: "sconfitta"}[punti]
