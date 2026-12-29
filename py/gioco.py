@@ -13,14 +13,17 @@ L'utente vede solo dati pubblici e stime secondo la conoscenza del suo club (LEG
 api() è il punto d'ingresso della PWA (cartella pwa, Pyodide): comandi e viste in JSON.
 Ricorda: se cambia la sequenza di carriera() in simula_draft.py, va riportata anche qui.
 """
+import io
 import json
 import math
+import os
 import re
 import pickle
 import random
 import statistics
+import sys
 import zlib
-from collections import Counter
+from collections import Counter, OrderedDict, defaultdict, deque
 
 import conoscenza as cn
 import direttore as dr
@@ -37,6 +40,7 @@ import simula_draft as sd
 import tattica
 
 VERSIONE_SALVATAGGIO = 1
+MASSIMO_SALVATAGGIO = 128 * 2**20   # byte di una carriera non compressa: oltre, il file non si apre
 SOGLIA_CAPACITA = 60   # conoscenza da cui si vedono le singole capacità, non solo le aree (LEG39, da tarare)
 SOGLIA_TENDENZE = 40   # conoscenza da cui si vedono le tendenze a parole (LEG39, da tarare)
 ADATTAMENTO_VISIBILE = 3   # LEG104: punti di spostamento di una tendenza da cui la scheda lo mostra
@@ -262,7 +266,7 @@ SQUADRE_MINIME, SQUADRE_MASSIME = 10, 30   # con un numero dispari a ogni giorna
 
 
 class Lega:
-    """Una carriera dell'utente. Lo stato si salva con pickle (salva/ripristina) senza i dati statici, tranne i
+    """Una carriera dell'utente. Lo stato si salva con pickle (salva/apri) senza i dati statici, tranne i
     calciatori e i tecnici inventati (self.inventati, in forma compatta), che sono di questa carriera soltanto."""
 
     def __init__(self, nome_club="", colori=None, squadre=24, livello="Normale", posizione=None, seme=None,
@@ -3074,23 +3078,92 @@ def salva():
     return zlib.compress(pickle.dumps({"versione": VERSIONE_SALVATAGGIO, "lega": LEGA}, protocol=5), 6)
 
 
-def _torna_ai_dati(lega):
-    """Dopo un errore: di nuovo i dati della carriera aperta (caricare o creare una carriera li cambia)."""
+class NonLeggibile(ValueError):
+    """Il file non è una carriera di questo gioco."""
+
+
+class _Lettore(pickle.Unpickler):
+    """Legge un salvataggio senza eseguire codice. Un pickle qualsiasi può chiamare qualunque funzione di Python, e un file
+    .atl può arrivare da chiunque: qui si accettano solo le classi del gioco e quelle innocue di DI_PYTHON. Un pickle può
+    anche riscrivere gli attributi di una classe che nomina: alla fine si rimettono com'erano e il file si rifiuta."""
+    DI_PYTHON = {(c.__module__, c.__name__): c
+                 for c in (random.Random, Counter, OrderedDict, defaultdict, deque, range, list, dict, set, int, float)}
+
+    def __init__(self, byte):
+        super().__init__(io.BytesIO(byte))
+        self.com_erano = {}   # classe -> i suoi attributi prima di leggere
+
+    def find_class(self, modulo, nome):
+        classe = self.DI_PYTHON.get((modulo, nome))
+        if classe is None:
+            m = sys.modules.get(modulo)
+            if os.path.dirname(getattr(m, "__file__", None) or "") == os.path.dirname(__file__):
+                classe = vars(m).get(nome)
+            if not isinstance(classe, type) or classe.__module__ != modulo:
+                raise NonLeggibile("Salvataggio non leggibile")
+        self.com_erano.setdefault(classe, dict(vars(classe)))
+        return classe
+
+    def leggi(self):
+        try:
+            return self.load()
+        finally:
+            if any([self._rimetti(classe, prima) for classe, prima in self.com_erano.items()]):
+                raise NonLeggibile("Salvataggio non leggibile")
+
+    @staticmethod
+    def _rimetti(classe, prima):
+        adesso = dict(vars(classe))
+        cambiati = [k for k in {**prima, **adesso} if k not in prima or k not in adesso or prima[k] is not adesso[k]]
+        for k in cambiati:
+            if k in prima:
+                setattr(classe, k, prima[k])
+            else:
+                delattr(classe, k)
+        return bool(cambiati)
+
+
+def _leggi_salvataggio(dati):
+    z = zlib.decompressobj()
+    byte = z.decompress(dati, MASSIMO_SALVATAGGIO)
+    if not z.eof:   # troncato, o molto più grande di una carriera vera
+        raise NonLeggibile("Salvataggio non leggibile")
+    contenuto = _Lettore(byte).leggi()
+    if not isinstance(contenuto, dict) or not isinstance(contenuto.get("lega"), Lega):
+        raise NonLeggibile("Salvataggio non leggibile")
+    if contenuto.get("versione") != VERSIONE_SALVATAGGIO:
+        raise NonLeggibile("Salvataggio di una versione diversa del gioco")
+    return contenuto["lega"]
+
+
+def _impostazioni():
+    """Quello che leggere o creare un'altra carriera cambia fuori da LEGA, oltre ai dati e alla cassa."""
+    return mercato.RIFERIMENTO["valore"], scambi.AL_ESEGUI
+
+
+def _rimetti_aperta(impostazioni):
+    """Dopo un errore: di nuovo i dati e le impostazioni della carriera aperta."""
     if STORICI is not None:
-        _usa(_dati_di(getattr(lega, "inventati", None)))
+        _usa(_dati_di(getattr(LEGA, "inventati", None)))
+    mercato.RIFERIMENTO["valore"], scambi.AL_ESEGUI = impostazioni
+    if LEGA is not None:
+        cassa_.imposta_scala(LEGA.regole.margine_tetto)
 
 
-def ripristina(dati):
+def apri(dati):
+    """Apre un salvataggio e restituisce lo stato in JSON, come api(). Se il file non va bene resta aperta la carriera di
+    prima: LEGA cambia solo quando quella letta ha dato il suo stato."""
     global LEGA
+    prima = _impostazioni()
     try:
-        contenuto = pickle.loads(zlib.decompress(bytes(dati)))
-        if contenuto.get("versione") != VERSIONE_SALVATAGGIO:
-            raise ValueError("Salvataggio di una versione diversa del gioco")
-    except Exception:
-        _torna_ai_dati(LEGA)
-        raise
-    LEGA = contenuto["lega"]
-    return LEGA
+        lega = _leggi_salvataggio(bytes(dati))
+        risposta = _risposta(lega.stato(), False)
+    except Exception as errore:   # un file rovinato può dare qualunque errore
+        _rimetti_aperta(prima)
+        testo = str(errore) if isinstance(errore, NonLeggibile) else "Salvataggio non leggibile"
+        return json.dumps({"ok": False, "errore": testo}, ensure_ascii=False)
+    LEGA = lega
+    return risposta
 
 
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
@@ -3105,6 +3178,7 @@ def api(comando, argomenti="{}", avanzamento=None):
     a = json.loads(argomenti) if isinstance(argomenti, str) else dict(argomenti or {})
     try:
         if comando == "nuova":
+            prima = _impostazioni()
             try:
                 nuova = Lega(nome_club=a.get("nome", ""), colori=a.get("colori"), squadre=int(a.get("squadre", 24)),
                              livello=a.get("livello", "Normale"), posizione=a.get("posizione"),
@@ -3112,7 +3186,7 @@ def api(comando, argomenti="{}", avanzamento=None):
                              tetto_valore=a.get("tetto_valore"), giocatori=a.get("giocatori", "storici"),
                              avanzamento=avanzamento, playoff=a.get("playoff", 0), lotteria=a.get("lotteria"))
             except Exception:
-                _torna_ai_dati(LEGA)
+                _rimetti_aperta(prima)
                 raise
             LEGA = nuova
             return _risposta(LEGA.stato(), True)

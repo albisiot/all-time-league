@@ -44,7 +44,8 @@ b { font-weight: 800; }
 .centro { text-align: center; }
 
 /* testata */
-header { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px;
+.cima { position: sticky; top: 0; z-index: 10; }
+header { display: flex; align-items: center; gap: 12px;
   padding: calc(12px + var(--alto)) 16px 12px; background: rgba(255, 255, 255, .96); border-bottom: 1px solid var(--bordo);
   backdrop-filter: blur(8px); }
 .stemma { width: 36px; height: 36px; flex: none; border-radius: 50%; box-shadow: 0 0 0 2px #fff, 0 0 0 3px var(--bordo-forte);
@@ -61,6 +62,18 @@ header { position: sticky; top: 0; z-index: 10; display: flex; align-items: cent
   background: conic-gradient(var(--verde) calc(var(--f, 0) * 1%), var(--bordo) 0); }
 .fiducia .anello b { width: 32px; height: 32px; border-radius: 50%; background: #fff; display: grid; place-items: center;
   font-size: 13px; color: var(--testo); }
+
+/* la freccia per tornare alla pagina di prima */
+.indietro { flex: none; width: 34px; height: 42px; margin: 0 -8px 0 -10px; padding: 0; border: 0; border-radius: 10px;
+  display: grid; place-items: center; background: none; }
+.indietro svg, .foglio-indietro svg { width: 22px; height: 22px; }
+.indietro:active { background: var(--carta2); }
+/* le ultime scelte non sono salvate */
+.non-salvata { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; background: #b3261e; color: #fff;
+  font-size: 13px; font-weight: 600; }
+header[hidden] + .non-salvata { padding-top: calc(8px + var(--alto)); }
+.non-salvata p { flex: 1 1 280px; margin: 0; }   /* sul telefono i due bottoni vanno sotto, insieme */
+.non-salvata button { border: 1px solid #fff; border-radius: 10px; padding: 6px 14px; font-weight: 700; background: none; color: #fff; }
 
 main { padding: 14px 14px 20px; max-width: 760px; margin: 0 auto; }
 
@@ -228,6 +241,9 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 @keyframes sale { from { transform: translateY(30px); opacity: .5; } }
 .foglio-chiudi { position: sticky; top: 0; float: right; background: var(--carta2); border: 0;
   border-radius: 50%; width: 36px; height: 36px; }
+/* nel foglio aperto sopra un altro, la freccia torna a quello sotto */
+.foglio-indietro { position: sticky; top: 0; z-index: 1; float: left; display: grid; place-items: center; background: var(--carta2); border: 0;
+  border-radius: 50%; width: 36px; height: 36px; margin-right: 10px; padding: 0; }
 .stima-grande { font-size: 36px; font-weight: 800; line-height: 1; letter-spacing: -.02em; }
 .conoscenza { height: 6px; border-radius: 999px; background: #e8edea; overflow: hidden; margin-top: 8px; }
 .conoscenza div { height: 100%; background: var(--blu); }
@@ -419,7 +435,7 @@ tr.riserva td { color: var(--tenue); }
   .foglio-sfondo { background: rgba(0, 0, 0, .6); }
   .foglio-corpo { background: var(--carta); box-shadow: 0 -8px 30px rgba(0, 0, 0, .4); }
   .foglio-corpo .carta { background: var(--carta2); }
-  .foglio-corpo .foglio-chiudi { background: var(--bordo); }
+  .foglio-corpo .foglio-chiudi, .foglio-corpo .foglio-indietro { background: var(--bordo); }
   .attesa { background: rgba(13, 19, 16, .92); }
   .avviso { background: #3a1717; border-color: #5c2626; color: #ffb4b4; }
   .aggiorna { background: var(--carta); border-color: #2c5a3f; }

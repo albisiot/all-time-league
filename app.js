@@ -25,6 +25,7 @@ worker.onmessage = (ev) => {
   if (m.tipo === "avanzamento") return barra(m.n / m.tot, m.testo || `Giornata ${m.n} di ${m.tot}`);
   const p = attese.get(m.id);
   if (!p) return;
+  segnaSalvataggio(m.nonSalvata || null);
   attese.delete(m.id);
   if (m.ok) p.ok(m.dati);
   else p.ko(new Error(m.errore));
@@ -39,15 +40,15 @@ function chiama(cmd, args = {}, messaggio = null) {
   }).finally(() => messaggio && fineAttesa());
 }
 
-// Comando che cambia la partita: aggiorna lo stato e ridisegna
-async function azione(cmd, args = {}, messaggio = "Un momento…") {
+// Comando che cambia la partita: aggiorna lo stato, ridisegna e chiude i fogli (tieniFogli: chi chiama li aggiorna da sé)
+async function azione(cmd, args = {}, messaggio = "Un momento…", tieniFogli = false) {
   try {
     const prima = stato && stato.fase;
     const s = await chiama(cmd, args, messaggio);
     if (s && s.fase) { stato = s; chiediConservazione(); }
-    chiudiFoglio();
+    if (!tieniFogli) chiudiFoglio();
     disegna();
-    if (stato && stato.fase !== prima) window.scrollTo(0, 0);
+    if (stato && stato.fase !== prima) inCima();
     return s;
   } catch (e) {
     avviso(e.message);
@@ -142,39 +143,246 @@ function testata() {
   document.querySelectorAll("#schede button").forEach((b) => b.classList.toggle("attiva", b.dataset.tab === scheda));
 }
 
+let giro = 0;   // il numero dell'ultimo disegno: una vista che arriva tardi non copre quella nuova
 function disegna() {
   testata();
-  const v = $("#vista");
   if (!stato) return;
-  ({ ufficio: vistaUfficio, rosa: vistaRosa, mercato: vistaMercato, lega: vistaLega, notizie: vistaNotizie }[scheda])(v);
+  if (sezioneLega === "playoff" && !(stato.regole_lega || {}).playoff) sezioneLega = "classifica";
+  const mio = ++giro, v = $("#vista");
+  segnaPagina();
+  // la pagina di prima resta finché ci sono i dati di quella nuova; se tardano, lo si dice
+  setTimeout(() => { if (mio === giro && disegnata !== pagina) v.innerHTML = '<div class="vuoto">Carico…</div>'; }, 300);
+  const vista = { ufficio: vistaUfficio, rosa: vistaRosa, mercato: vistaMercato, lega: vistaLega, notizie: vistaNotizie }[scheda];
+  Promise.resolve(vista(v, mio))
+    .catch((e) => avviso(e.message))
+    .then(() => { if (mio === giro) finePagina(); });
 }
 
 document.querySelectorAll("#schede button").forEach((b) => b.addEventListener("click", () => {
   scheda = b.dataset.tab;
   if (scheda === "rosa") rosaClub = null;
-  window.scrollTo(0, 0);
+  inCima();
   disegna();
 }));
 
+// ------------------------------------------------------------ tornare indietro
+// La pagina ricorda da dove si è arrivati: le pagine lasciate (scheda, sezione, club della rosa) e i fogli aperti uno sopra
+// l'altro. La freccia ‹ (nella testata per le pagine, nel foglio per i fogli) e il tasto Indietro del telefono o del
+// browser tornano alla schermata di prima: prima i fogli, dal più recente, poi le pagine. Una pagina si ritrova com'era:
+// scorsa dov'era, con i filtri, gli elenchi aperti con «Mostra altri» e, se ci si era andati da un foglio, il foglio.
+// La croce chiude tutti i fogli. Il browser tiene una sola voce in più finché c'è dove tornare.
+const PAGINE_RICORDATE = 30;
+let strada = [];        // le pagine lasciate, dalla più vecchia: {pos, alto, quadro, scelte, fase, fogli}
+let fogliSotto = [];    // i fogli coperti da quello aperto, dal più vecchio: {nodi, alto}
+let pagina = null;      // la posizione della pagina disegnata
+let disegnata = null;   // la posizione della pagina che si vede: finché il motore risponde è ancora quella di prima
+let altoPagina = 0;     // quanto era scorsa la pagina, e con quali scelte, all'ultimo tocco
+let sceltePagina = "";
+let altoVisto = 0;      // quanto è scorsa adesso
+let mossa = false;      // l'utente l'ha scorsa da quando è comparsa
+let punto = null;       // {alto, quadro, fogli}: dove riportare la pagina che si disegna; alto null = dov'è adesso
+let ritorno = null;     // la pagina lasciata a cui torna il prossimo disegno
+let fogliLasciati = null;   // {stato, elenco}: i fogli aperti quando si è andati a un'altra pagina
+let saltaPop = false;   // il prossimo popstate l'ha chiesto la pagina, non l'utente
+
+const posizione = () => JSON.stringify({ scheda, ...{ rosa: { rosaClub: stato && rosaClub === stato.utente ? null : rosaClub }, mercato: { sezioneMercato },
+  lega: { sezioneLega, ...(sezioneLega === "sempre" ? { sezioneSempre } : {}) }, notizie: { vistaStoria } }[scheda] });
+function vaiA(pos) {
+  ({ scheda, rosaClub = rosaClub, sezioneLega = sezioneLega, sezioneSempre = sezioneSempre, sezioneMercato = sezioneMercato, vistaStoria = vistaStoria } = JSON.parse(pos));
+}
+// Filtri e scelte dentro le pagine: non sono pagine a sé, ma tornando si ritrovano
+const leggiScelte = () => JSON.stringify({ filtro, filtroMercato, filtroMovimenti, sempreGiocatori, clubTabellone });
+function rimettiScelte(testo) {
+  ({ filtro, filtroMercato, filtroMovimenti, sempreGiocatori, clubTabellone } = JSON.parse(testo));
+}
+// Ogni cambio di pagina parte da un tocco: scorrimento e scelte si leggono lì, prima che il tocco li cambi
+document.addEventListener("click", () => { altoPagina = window.scrollY; sceltePagina = leggiScelte(); }, true);
+window.addEventListener("scroll", () => { altoVisto = window.scrollY; }, { passive: true });
+for (const tipo of ["touchmove", "wheel"]) window.addEventListener(tipo, () => { mossa = true; }, { passive: true });
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";   // lo scorrimento lo rimette la pagina
+
+// Gli elementi della pagina con un nome che resta lo stesso quando si ridisegna: il titolo della carta e il posto lì dentro
+function conNome(selettore) {
+  const visti = {};
+  return [...$("#vista").querySelectorAll(selettore)].map((x) => {
+    const carta = x.closest(".carta"), titolo = carta && carta.querySelector("h2, h3");
+    const nome = titolo ? titolo.textContent : "";
+    visti[nome] = (visti[nome] || 0) + 1;
+    return [`${nome}|${visti[nome]}`, x];
+  });
+}
+function leggiQuadro() {   // che cosa è aperto nella pagina
+  return { altri: conNome(".oltre").filter(([, x]) => !x.hidden).map(([k]) => k), aperti: conNome("details").map(([k, x]) => [k, x.open]) };
+}
+function rimettiQuadro(q) {
+  for (const [k, x] of conNome(".oltre")) {
+    if (!q.altri.includes(k)) continue;
+    const bottone = [...(x.closest("table") || x).parentElement.children].find((b) => b.classList.contains("altri"));
+    if (bottone) mostraAltri(bottone);
+  }
+  const aperti = Object.fromEntries(q.aperti);
+  for (const [k, x] of conNome("details")) if (k in aperti) x.open = aperti[k];
+}
+
+// La pagina nuova prende il posto di quella di prima, subito riportata dov'era (per quanto è già lunga)
+function posa(v, html) {
+  v.innerHTML = html;
+  disegnata = pagina;
+  mossa = false;
+  if (!punto) return;
+  if (punto.alto == null) punto.alto = altoVisto;
+  rimettiPunto();
+}
+function rimettiPunto() {
+  if (punto.quadro) rimettiQuadro(punto.quadro);
+  if (Math.abs(window.scrollY - punto.alto) > 1) window.scrollTo(0, punto.alto);
+}
+// Quando ci sono anche gli elenchi che arrivano dopo; se intanto l'utente ha scorso, si resta dov'è
+function finePagina() {
+  if (!punto) return;
+  if (!mossa) rimettiPunto();
+  const { fogli } = punto;
+  punto = null;
+  if (fogli && fogli.stato === stato && !fogliAperti()) riapriFogli(fogli.elenco);   // se intanto non è cambiato niente
+}
+// Una pagina che cambia (una fase nuova, la giornata dopo) si guarda dall'inizio
+function inCima() {
+  punto = null;
+  altoVisto = 0;
+  window.scrollTo(0, 0);
+}
+
+// Ricorda la pagina lasciata e dice dove riportare quella che si disegna: dov'era, se la si ritrova
+function segnaPagina() {
+  const p = posizione(), quadro = disegnata === pagina ? leggiQuadro() : null;
+  if (ritorno) punto = altraFase(ritorno) ? { alto: 0 } : { alto: ritorno.alto, quadro: ritorno.quadro, fogli: ritorno.fogli };
+  else if (p === pagina) punto = { alto: null, quadro };
+  else {
+    if (pagina) strada.push({ pos: pagina, alto: altoPagina, quadro, scelte: sceltePagina, fase: stato.fase, fogli: fogliLasciati });
+    if (strada.length > PAGINE_RICORDATE) strada.shift();
+    punto = { alto: 0 };
+  }
+  ritorno = fogliLasciati = null;
+  pagina = p;
+  aggiornaIndietro();
+}
+const altraFase = (l) => scheda === "ufficio" && l.fase !== stato.fase;   // l'Ufficio di un'altra fase è un'altra pagina
+function dimenticaStrada() {   // si torna al menu iniziale
+  giro++;
+  strada = [];
+  pagina = disegnata = punto = ritorno = fogliLasciati = null;
+  aggiornaIndietro();
+}
+
+const fogliAperti = () => !$("#foglio").hidden;
+const puoTornare = () => fogliAperti() || (!!stato && strada.length > 0);
+
+function indietro() {
+  if (fogliAperti()) {
+    if (fogliSotto.length) rimettiFoglio(fogliSotto.pop());
+    else chiudiFoglio();
+  } else if (stato && strada.length) {
+    const lasciata = strada.pop();
+    vaiA(lasciata.pos);
+    if (lasciata.scelte && !altraFase(lasciata)) rimettiScelte(lasciata.scelte);
+    ritorno = lasciata;
+    disegna();
+  }
+  aggiornaIndietro();
+}
+
+// Le frecce si vedono quando servono; il browser ha una voce in più solo se c'è dove tornare
+function aggiornaIndietro() {
+  $("#indietro").hidden = !stato || !strada.length;
+  $("#foglio-indietro").hidden = !fogliSotto.length;
+  const voce = !!(history.state && history.state.atl);
+  if (puoTornare() && !voce) history.pushState({ atl: true }, "");
+  else if (!puoTornare() && voce && !saltaPop) {
+    saltaPop = true;
+    history.back();
+  }
+}
+window.addEventListener("popstate", () => {
+  if (saltaPop) {
+    saltaPop = false;
+    return aggiornaIndietro();
+  }
+  if (!$("#attesa").hidden) return aggiornaIndietro();   // mentre il motore lavora si resta dove si è
+  if (puoTornare()) indietro();
+});
+
 // ------------------------------------------------------------ foglio (schede di giocatori e tecnici)
-function apriFoglio(html) {
+// Un foglio aperto sopra un altro lo copre: quello sotto resta com'era e la freccia ci torna. alPosto: lo sostituisce
+function apriFoglio(html, alPosto = false) {
+  if (fogliAperti() && !alPosto) copriFoglio();
   $("#foglio-contenuto").innerHTML = html;
+  mostraFoglio();
+  $(".foglio-corpo").scrollTop = 0;
+  apertoAlle = performance.now();
+  aggiornaIndietro();
+}
+function mostraFoglio() {
   $("#foglio").hidden = false;
   document.body.classList.add("foglio-aperto");
-  $(".foglio-corpo").scrollTop = 0;
 }
-function chiudiFoglio() { $("#foglio").hidden = true; document.body.classList.remove("foglio-aperto"); }
-$("#foglio").addEventListener("click", (ev) => { if (ev.target.closest("[data-chiudi]")) chiudiFoglio(); });
+function copriFoglio() {
+  const nodi = document.createDocumentFragment(), alto = $(".foglio-corpo").scrollTop;
+  nodi.append(...$("#foglio-contenuto").childNodes);
+  fogliSotto.push({ nodi, alto });
+}
+function rimettiFoglio(f) {
+  $("#foglio-contenuto").replaceChildren(f.nodi);
+  $("#foglio-indietro").hidden = !fogliSotto.length;   // sta sopra il testo: se sparisce dopo, lo sposta
+  $(".foglio-corpo").scrollTop = f.alto;
+}
+// Da un foglio si va a un'altra pagina: tornando indietro si ritrova il foglio
+function lasciaFogli() {
+  if (fogliAperti()) {
+    copriFoglio();
+    fogliLasciati = { stato, elenco: fogliSotto };
+  }
+  chiudiFoglio();
+}
+function riapriFogli(elenco) {
+  fogliSotto = elenco.slice();
+  mostraFoglio();
+  rimettiFoglio(fogliSotto.pop());
+  aggiornaIndietro();
+}
+function chiudiFoglio() {
+  $("#foglio").hidden = true;
+  document.body.classList.remove("foglio-aperto");
+  fogliSotto = [];
+  aggiornaIndietro();
+}
+// I dati di un foglio. Lo stesso non si apre due volte con due tocchi veloci, e se intanto si è cambiata pagina, chiuso il
+// foglio di partenza o chiesto altro la risposta arriva tardi: null, e non si apre niente.
+let foglioChiesto = null;
+async function perFoglio(cmd, args = {}) {
+  const chiave = cmd + JSON.stringify(args);
+  if (foglioChiesto && foglioChiesto.chiave === chiave) return null;
+  const dove = () => `${stato ? slotAttivo : ""}|${posizione()}|${fogliAperti() ? fogliSotto.length + 1 : 0}`;
+  const mio = foglioChiesto = { chiave }, qui = dove();
+  let dati = null;
+  try { dati = await chiama(cmd, args); } catch (e) { avviso(e.message); }
+  const buono = foglioChiesto === mio && qui === dove();
+  if (foglioChiesto === mio) foglioChiesto = null;
+  return buono ? dati : null;
+}
+// Il secondo di due tocchi veloci cade sul foglio appena salito: non deve né chiuderlo né aprire altro (dalla tastiera sì)
+let apertoAlle = -1000;
+const doppioTocco = (ev) => ev.detail > 0 && performance.now() - apertoAlle < 300 && !!ev.target.closest("#foglio");
+$("#foglio").addEventListener("click", (ev) => { if (!doppioTocco(ev) && ev.target.closest("[data-chiudi]")) chiudiFoglio(); });
 
 // Click delegati: data-giocatore, data-tecnico, data-club, data-azione, data-partita
 document.addEventListener("click", (ev) => {
   const el = ev.target.closest("[data-giocatore],[data-tecnico],[data-club],[data-azione],[data-partita]");
-  if (!el || el.disabled) return;
+  if (!el || el.disabled || doppioTocco(ev)) return;
   if (el.dataset.azione) return eseguiAzione(el.dataset.azione, el);
   if (el.dataset.partita) return mostraPartita(el.dataset.partita);
   if (el.dataset.giocatore) return mostraGiocatore(el.dataset.giocatore);
   if (el.dataset.tecnico) return mostraTecnico(el.dataset.tecnico);
-  if (el.dataset.club) { rosaClub = Number(el.dataset.club); scheda = "rosa"; chiudiFoglio(); window.scrollTo(0, 0); disegna(); }
+  if (el.dataset.club) { rosaClub = Number(el.dataset.club); scheda = "rosa"; lasciaFogli(); inCima(); disegna(); }
 });
 
 // ------------------------------------------------------------ schermata iniziale
@@ -182,6 +390,26 @@ document.addEventListener("click", (ev) => {
 let salvataggi = [];      // [{slot, info | null}]: le carriere del menu iniziale
 let slotAttivo = 1;       // la carriera aperta, dove si salva
 let conservazioneChiesta = false;
+
+// Se un salvataggio non riesce la partita va avanti in memoria (worker.js), e una striscia rossa lo dice finché uno riesce
+let nonSalvata = null;   // perché le ultime scelte non sono salvate; null se lo sono
+function segnaSalvataggio(motivo) {
+  nonSalvata = motivo;
+  $("#non-salvata").hidden = !motivo;
+  if (motivo) $("#non-salvata-testo").textContent = `Le ultime scelte non sono salvate: ${motivo}. Se chiudi l'app si perdono.`;
+}
+async function riprovaSalvataggio() {
+  try {
+    const lista = await chiama("salva", {}, "Salvo la carriera…");
+    if (!stato) vistaIniziale(lista);
+    if (nonSalvata) avviso("Ancora non riesce: esporta una copia, oppure elimina dal menu una carriera che non ti serve");
+    else avviso("Carriera salvata", true);
+  } catch (e) { avviso(e.message); }
+}
+// Prima di aprire un'altra carriera o ricaricare l'app: quello che non è salvato si perderebbe
+const lasciaNonSalvata = () => !nonSalvata || confirm("Le ultime scelte della carriera aperta non sono salvate: andando avanti si perdono.\n\n"
+  + "Se vuoi tenerle, annulla e tocca prima «Esporta».");
+window.addEventListener("beforeunload", (ev) => { if (nonSalvata) ev.preventDefault(); });   // chi chiude la scheda
 
 // Chiede al browser di non cancellare i dati della carriera quando manca spazio (una volta per avvio)
 async function chiediConservazione() {
@@ -237,7 +465,7 @@ function cartaCarriere() {
     ? `<div class="voce carriera-salvata ${info.quando === recente ? "mia" : ""}">${stemma(info.colori || ["#1d4ed8", "#f8fafc"], info.club)}
       <div class="corpo"><div class="nome">${esc(info.club)}</div>
         <div class="dett">Carriera ${slot} · stagione ${info.stagione} · ${esc(NOMI_FASI[info.fase] || info.fase)}${info.origine === "inventati" ? " · giocatori inventati" : ""}</div>
-        <div class="dett">Salvata il ${dataOra(info.quando)}${info.quando === recente ? " · l'ultima giocata" : ""}</div>
+        <div class="dett">${info.nonSalvata ? '<b class="t-rossa">Aperta, ultime scelte non salvate</b>' : `Salvata il ${dataOra(info.quando)}${info.quando === recente ? " · l'ultima giocata" : ""}`}</div>
         <div class="dett ultima-copia" data-slot="${slot}">${testoCopia(slot)}</div>
         <div class="bottoni"><button class="bottone piccolo" data-azione="carica" data-slot="${slot}">Continua</button>
           <button class="bottone secondario piccolo" data-azione="esporta" data-slot="${slot}">Esporta</button>
@@ -260,6 +488,7 @@ function slotPredefinito() {
 function vistaIniziale(lista) {
   stato = null;
   salvataggi = Array.isArray(lista) ? lista : [];
+  dimenticaStrada();
   testata();
   const ciSono = salvataggi.some((s) => s.info);
   const predefinito = slotPredefinito();
@@ -332,6 +561,7 @@ async function nuovaCarriera() {
   }
   if (args.posizione && args.posizione > args.squadre) return avviso(`Con ${args.squadre} squadre la posizione va da 1 a ${args.squadre}`);
   if (!confermaSostituzione("Creare una nuova carriera?", slot)) return;
+  if (!(infoSlot(slot) || {}).nonSalvata && !lasciaNonSalvata()) return;
   scheda = "ufficio";
   const prima = slotAttivo;
   slotAttivo = slot;
@@ -360,6 +590,7 @@ function confermaSostituzione(domanda, slot) {
 }
 
 async function caricaCarriera(slot) {
+  if (slot !== slotAttivo && !lasciaNonSalvata()) return;
   scheda = "ufficio";
   const prima = slotAttivo;
   slotAttivo = slot;
@@ -394,12 +625,15 @@ async function esporta(slot = slotAttivo) {
   } catch (e) { avviso(e.message); }
 }
 
+const MASSIMO_FILE = 64 * 2 ** 20;   // byte: una carriera ne occupa pochi milioni
 function importa(slot) {
   const input = $("#file-importa");
   input.onchange = async () => {
     const file = input.files[0];
     input.value = "";
-    if (!file || !confermaSostituzione(`Importare la carriera dal file «${file.name}»?`, slot)) return;
+    if (!file) return;
+    if (file.size > MASSIMO_FILE) return avviso("Il file è troppo grande per essere una carriera");
+    if (!confermaSostituzione(`Importare la carriera dal file «${file.name}»?`, slot) || !lasciaNonSalvata()) return;
     const dati = new Uint8Array(await file.arrayBuffer());
     scheda = "ufficio";
     const prima = slotAttivo;
@@ -420,11 +654,13 @@ function vistaUfficio(v) {
     tecnico: ufficioTecnico, rinnovi: ufficioRinnovi, scambi: ufficioScambi, svincolati: ufficioSvincolati,
     completamento: ufficioCompletamento,
   };
-  v.innerHTML = (viste[f] || (() => `<p>Fase ${esc(f)}</p>`))();
-  if (["draft_iniziale", "draft", "svincolati", "completamento"].includes(f)) caricaElenco();
-  if (["draft_iniziale", "draft"].includes(f) && !stato.draft.avviato) caricaTabellone().catch((e) => avviso(e.message));
-  if (f === "stagione") ultimaGiornata().catch((e) => avviso(e.message));
-  if (f === "scambi" || (f === "meta_stagione" && stato.scambi)) caricaScambio().catch((e) => avviso(e.message));
+  posa(v, (viste[f] || (() => `<p>Fase ${esc(f)}</p>`))());
+  return Promise.all([   // gli elenchi che arrivano dopo la pagina
+    ["draft_iniziale", "draft", "svincolati", "completamento"].includes(f) && caricaElenco(),
+    ["draft_iniziale", "draft"].includes(f) && !stato.draft.avviato && caricaTabellone(),
+    f === "stagione" && ultimaGiornata(),
+    (f === "scambi" || (f === "meta_stagione" && stato.scambi)) && caricaScambio(),
+  ]);
 }
 
 // ------------------------------------------------------------ cassa e contratti (LEG110-LEG115)
@@ -726,8 +962,8 @@ async function caricaTabellone() {
   if ($("#tabellone") === box && tb) legaTabellone(box, tb);
 }
 async function apriTabellone() {
-  const tb = await chiama("tabellone_draft");
-  if (!tb) return avviso("Nessun draft da mostrare");
+  const tb = await perFoglio("tabellone_draft");
+  if (!tb) return;
   apriFoglio(`<h2>Tabellone del draft ${tb.tipo === "iniziale" ? "iniziale" : `della stagione ${tb.stagione}`}</h2><div id="tabellone-foglio"></div>`);
   legaTabellone($("#tabellone-foglio"), tb);
 }
@@ -1364,6 +1600,10 @@ function aPezzi(voci, n = 20, etichetta = "Mostra altri") {
   return voci.slice(0, n).join("") + `<div class="oltre" hidden>${voci.slice(n).join("")}</div>`
     + `<button class="bottone secondario piccolo altri" data-azione="mostra-altri">${etichetta} (${voci.length - n})</button>`;
 }
+function mostraAltri(bottone) {
+  bottone.parentElement.querySelectorAll(".oltre").forEach((o) => (o.hidden = false));
+  bottone.remove();
+}
 // Tabella con le righe da..a visibili e le altre nascoste; un bottone le mostra tutte.
 function tabellaAPezzi(intestazione, righe, da, a, etichetta) {
   const nascoste = (r) => (r.length ? `<tbody class="oltre" hidden>${r.join("")}</tbody>` : "");
@@ -1385,16 +1625,16 @@ function tabellaClassifica(righe, primo = 0, obiettivo = null) {
 }
 
 const LATO = { sx: 0, c: 1, dx: 2 };
-async function vistaRosa(v) {
-  v.innerHTML = `<div class="vuoto">Carico la rosa…</div>`;
+async function vistaRosa(v, mio) {
   const r = await chiama("rosa", { club: rosaClub });
+  if (mio !== giro) return;
   const mia = r.numero === stato.utente;
   const estate = ["rinnovi", "draft", "scambi", "svincolati", "completamento"].includes(stato.fase);
   const form = r.formazione;
   const righe = {};
   if (form) for (const t of form.titolari) (righe[t.posto] = righe[t.posto] || []).push(t);
   const linee = [["ATT", "ALA", "TRQ"], ["CC", "MED"], ["TER", "DC"], ["POR"]];
-  v.innerHTML = `<div class="carta ${mia ? "evidenza" : ""}" style="display:flex;gap:12px;align-items:center">${stemma(r.colori, r.nome)}
+  posa(v, `<div class="carta ${mia ? "evidenza" : ""}" style="display:flex;gap:12px;align-items:center">${stemma(r.colori, r.nome)}
       <div style="flex:1"><h2 style="margin:0">${esc(r.nome)}</h2><div class="tenue piccolo">${r.giocatori.length} giocatori · monte ${num(r.monte)}${r.tetto == null ? " · nessun tetto" : ` su un tetto di ${num(r.tetto)}`}</div></div>
       ${mia ? "" : `<button class="bottone secondario piccolo" data-azione="mia-rosa">La mia</button>`}</div>
     ${!mia && stato.scambi && ["scambi", "meta_stagione"].includes(stato.fase) ? `<div class="bottoni"><button class="bottone" data-azione="scambio-club" data-n="${r.numero}">Proponi uno scambio</button></div>` : ""}
@@ -1410,14 +1650,13 @@ async function vistaRosa(v) {
     <h3>Ruoli</h3>${contaRuoli(r.ruoli, r.minimi)}
     <h3>Giocatori</h3><div class="lista">${r.giocatori.map((g) => voceGiocatore(g,
       `${g.min}–${g.max}<small>${g.pres != null ? `${g.pres} pres · ${g.gol} gol${g.voto ? " · " + num(g.voto, 1) : ""}` : `${num(g.stip)} × ${g.anni}`}</small>`)).join("")}</div>
-    ${mia && estate ? `<p class="tenue piccolo">In estate puoi tagliare un giocatore dalla sua scheda.</p>` : ""}`;
+    ${mia && estate ? `<p class="tenue piccolo">In estate puoi tagliare un giocatore dalla sua scheda.</p>` : ""}`);
 }
 
 // La lega è divisa in sezioni (una alla volta) invece di una pagina lunga otto schermate.
 const SEZIONI_LEGA = [["classifica", "Classifica"], ["risultati", "Risultati"], ["playoff", "Playoff"], ["coppa", "Coppa"], ["marcatori", "Marcatori"], ["sempre", "Di sempre"], ["calendario", "Calendario"], ["draft", "Draft"], ["club", "Club"]];
 let sezioneLega = "classifica";
-async function vistaLega(v) {
-  v.innerHTML = `<div class="vuoto">Carico…</div>`;
+async function vistaLega(v, mio) {
   const [c, cal, cp] = await Promise.all([chiama("classifica"), chiama("calendario"), chiama("coppa")]);
   const ob = stato.obiettivo;
   const sezioni = {
@@ -1451,12 +1690,12 @@ async function vistaLega(v) {
     club: () => `<div class="lista">${stato.club_tutti.map((k) => `<button class="voce ${k.n === stato.utente ? "mia" : ""}" data-club="${k.n}">${stemma(k.colori, k.nome)}<div class="corpo"><div class="nome">${esc(k.nome)}</div></div></button>`).join("")}</div>`,
   };
   const conPlayoff = Boolean((stato.regole_lega || {}).playoff);
-  if (sezioneLega === "playoff" && !conPlayoff) sezioneLega = "classifica";
   const corpo = sezioneLega === "draft" ? await legaDraft() : sezioneLega === "sempre" ? legaSempre(await chiama("sempre"))
     : sezioneLega === "playoff" ? legaPlayoff(await chiama("playoff")) : sezioni[sezioneLega]();
-  v.innerHTML = `<div class="filtri">${SEZIONI_LEGA.filter(([k]) => k !== "playoff" || conPlayoff).map(([k, t]) => `<button class="chip ${sezioneLega === k ? "attiva" : ""}" data-azione="sezione-lega" data-sezione="${k}">${t}</button>`).join("")}</div>
-    ${corpo}`;
-  if (sezioneLega === "draft") caricaTabellone().catch((e) => avviso(e.message));
+  if (mio !== giro) return;
+  posa(v, `<div class="filtri">${SEZIONI_LEGA.filter(([k]) => k !== "playoff" || conPlayoff).map(([k, t]) => `<button class="chip ${sezioneLega === k ? "attiva" : ""}" data-azione="sezione-lega" data-sezione="${k}">${t}</button>`).join("")}</div>
+    ${corpo}`);
+  if (sezioneLega === "draft") return caricaTabellone();
 }
 
 // ------------------------------------------------------------ statistiche di sempre (Lega → Di sempre)
@@ -1609,8 +1848,8 @@ function testaMercato() {
 
 async function vistaMercato(v) {
   const sezioni = { cerca: mercatoCerca, seguiti: mercatoSeguiti, trattative: mercatoTrattative, contratti: mercatoContratti, movimenti: mercatoMovimenti };
-  v.innerHTML = testaMercato() + `<div id="mercato-corpo"><div class="vuoto">Carico…</div></div>`;
-  try { await sezioni[sezioneMercato]($("#mercato-corpo")); } catch (e) { avviso(e.message); }
+  posa(v, testaMercato() + `<div id="mercato-corpo"><div class="vuoto">Carico…</div></div>`);
+  return sezioni[sezioneMercato]($("#mercato-corpo"));
 }
 
 function mercatoCerca(box) {
@@ -1716,24 +1955,26 @@ async function legaDraft() {
 
 let vistaStoria = false;
 let storiaVista = [];   // le stagioni della Storia, per riaprirne il riepilogo
-async function vistaNotizie(v) {
+async function vistaNotizie(v, mio) {
   if (vistaStoria) {
     const [storia, traguardi] = await Promise.all([chiama("storia"), chiama("traguardi")]);
+    if (mio !== giro) return;
     storiaVista = storia;
-    v.innerHTML = `<div class="filtri"><button class="chip" data-azione="notizie">Notizie</button><button class="chip attiva">Storia</button></div>
+    posa(v, `<div class="filtri"><button class="chip" data-azione="notizie">Notizie</button><button class="chip attiva">Storia</button></div>
       ${cartaTraguardi(traguardi)}
       ${storia.length ? `<p class="tenue piccolo">Tocca una stagione per rivederla: premi, squadra della stagione, andamento e classifica.</p>` : ""}
       ${storia.length ? storia.map((r, i) => [r, i]).reverse().map(([r, i]) => `<div class="carta toccabile stagione-storia" data-azione="rivedi-stagione" data-i="${i}"><b>Stagione ${r.stagione}</b> · campione ${esc(r.campione)}${r.coppa ? ` · coppa ${esc(r.coppa)}` : ""}<br>
         <span class="tenue piccolo">${esc(r.utente.club)}: ${r.utente.posizione}° (obiettivo ${r.utente.obiettivo[0]}°–${r.utente.obiettivo[1]}°),
         fiducia ${r.utente.fiducia_prima} → ${r.utente.fiducia_dopo}, tecnico ${esc(r.utente.tecnico)}${r.utente.coppa ? `, coppa: ${esc(r.utente.coppa)}` : ""}.
         Capocannoniere: ${r.marcatori[0] ? `${esc(r.marcatori[0].nome)} (${r.marcatori[0].gol})` : "—"}${r.premi && r.premi.giocatore ? `. Giocatore dell'anno: ${esc(r.premi.giocatore.nome)}` : ""}</span></div>`).join("") : '<div class="vuoto">Nessuna stagione conclusa</div>'}
-      <div class="bottoni"><button class="bottone secondario" data-azione="guida">Come si gioca</button><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
+      <div class="bottoni"><button class="bottone secondario" data-azione="guida">Come si gioca</button><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`);
     return;
   }
   const notizie = await chiama("notizie");
-  v.innerHTML = `<div class="filtri"><button class="chip attiva">Notizie</button><button class="chip" data-azione="storia">Storia</button></div>
+  if (mio !== giro) return;
+  posa(v, `<div class="filtri"><button class="chip attiva">Notizie</button><button class="chip" data-azione="storia">Storia</button></div>
     <div class="carta">${aPezzi(notizie.map((n) => `<div class="notizia ${n.k === "utente" ? "utente" : ""}"><small>S${n.s}</small>${esc(n.t)}</div>`), 25, "Notizie precedenti") || '<div class="vuoto">Nessuna notizia</div>'}</div>
-    <div class="bottoni"><button class="bottone secondario" data-azione="guida">Come si gioca</button><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`;
+    <div class="bottoni"><button class="bottone secondario" data-azione="guida">Come si gioca</button><button class="bottone secondario" data-azione="menu">Menu iniziale</button></div>`);
 }
 
 // ------------------------------------------------------------ schede
@@ -1762,7 +2003,7 @@ function opzioneDiretta() {
 
 async function giocaGiornata() {
   const s = await azione("gioca", { fino: "giornata" }, "Si gioca…");
-  window.scrollTo(0, 0);
+  inCima();
   if (s && s.diretta && s.diretta.length && direttaAccesa()) return avviaDiretta(s.diretta.slice());
 }
 
@@ -1780,7 +2021,7 @@ async function avviaDiretta(chiavi) {
     <div class="diretta-tempo"><b id="d-min">0'</b><div class="traccia"><div id="d-barra"></div></div></div>
     <div class="carta" id="d-eventi"><div class="evento neutro"><span class="minuto">0'</span><span>Fischio d'inizio</span></div></div>
     <div class="bottoni" id="d-bottoni"><button class="bottone secondario" data-azione="diretta-veloce">Velocità ×${diretta.velocita}</button>
-      <button class="bottone" data-azione="diretta-fine">Vai alla fine</button></div>`);
+      <button class="bottone" data-azione="diretta-fine">Vai alla fine</button></div>`, true);   // la partita dopo prende il posto di quella finita
   diretta.timer = setTimeout(passoDiretta, 700);
 }
 
@@ -1865,8 +2106,8 @@ function finaleDiretta() {
 }
 
 async function mostraPartita(chiave) {
-  let p;
-  try { p = await chiama("partita", { chiave }); } catch (e) { return avviso(e.message); }
+  const p = await perFoglio("partita", { chiave });
+  if (!p) return;
   const [A, B] = p.squadre;
   const [sa, sb] = p.stat;
   const rigaStat = (nome, a, b, testo = (x) => x) => {
@@ -1957,9 +2198,9 @@ function campoPosizione(pos, sec, piede) {
 const RUOLI_ESTESI = { POR: "Portiere", DC: "Difensore centrale", TER: "Terzino", MED: "Mediano", CC: "Centrocampista",
   TRQ: "Trequartista", ALA: "Ala", ATT: "Attaccante" };
 
-async function mostraGiocatore(id) {
-  let g;
-  try { g = await chiama("scheda", { id }); } catch (e) { return avviso(e.message); }
+async function mostraGiocatore(id, alPosto = false) {
+  const g = await perFoglio("scheda", { id });
+  if (!g) return;
   const f = stato.fase;
   const mio = g.club === stato.utente;
   const turno = (f === "draft_iniziale" || f === "draft") && g.club == null;
@@ -2006,7 +2247,7 @@ async function mostraGiocatore(id) {
     ${g.carriera.length ? `<h3>Carriera nella lega</h3><table><tr><th>Stag.</th><th class="club">Club</th><th>Pres</th><th>Gol</th><th>Ass</th><th>Voto</th></tr>
       ${g.carriera.map(([s, c, p, , gol, a, v]) => `<tr><td>${s}</td><td class="club">${esc(c)}</td><td>${p}</td><td>${gol}</td><td>${a}</td><td>${v ? num(v, 2) : "–"}</td></tr>`).join("")}</table>` : ""}
     ${g.storia_inf && g.storia_inf.length ? `<h3>Infortuni</h3>${g.storia_inf.slice().reverse().map(([s, d, , a, b, ric]) =>
-      `<div class="piccolo">Stagione ${s}: ${esc(d)}, ${a === b ? giornate(a) : a + "–" + b + " giornate"}${ric ? ' <span class="etichetta rossa">ricaduta</span>' : ""}</div>`).join("")}` : ""}`);
+      `<div class="piccolo">Stagione ${s}: ${esc(d)}, ${a === b ? giornate(a) : a + "–" + b + " giornate"}${ric ? ' <span class="etichetta rossa">ricaduta</span>' : ""}</div>`).join("")}` : ""}`, alPosto);
 }
 
 // "Giocatore dell'anno · S1, S3": un'etichetta per premio, con le stagioni
@@ -2018,7 +2259,7 @@ function premiRaggruppati(premi) {
 
 function mostraTecnico(id) {
   const t = (window._tecnici || {})[id] || (stato.tecnico && stato.tecnico.id === id ? stato.tecnico : null);
-  if (!t) return chiama("tecnico", { id }).then((x) => { (window._tecnici = window._tecnici || {})[id] = x; mostraTecnico(id); }).catch((e) => avviso(e.message));
+  if (!t) return perFoglio("tecnico", { id }).then((x) => { if (x) { (window._tecnici = window._tecnici || {})[id] = x; mostraTecnico(id); } });
   const libero = t.club == null;
   const puo = libero && ["tecnico_iniziale", "tecnico", "meta_stagione"].includes(stato.fase);
   apriFoglio(`<h2>${esc(t.nome)} ${fasciaB(t.fascia)}</h2>
@@ -2145,6 +2386,7 @@ const GUIDA = [
   ["Salvare le carriere", `
     <ul><li>La carriera si salva da sola sul telefono; puoi tenerne fino a 3.</li>
       <li>Con «Esporta» ne fai una copia in un file; con «Importa qui» la riapri in una carriera libera, anche su un altro telefono.</li>
+      <li>Se il telefono non riesce a salvare, per esempio perché lo spazio è finito, compare una striscia rossa: puoi continuare a giocare, ma prima di chiudere l'app tocca «Riprova» o «Esporta».</li>
       <li>Su iPhone apri l'app dall'icona sulla schermata Home. Se la usi da Safari e non la apri per 7 giorni, l'iPhone può cancellare le carriere.</li>
       <li>Se togli l'icona dalla schermata Home si cancellano anche le carriere salvate: prima esportale.</li></ul>`],
 ];
@@ -2441,7 +2683,7 @@ async function condividiStagione(s, dalFoglio) {
     <p class="tenue piccolo">${condivisibile ? "Tocca «Condividi» e scegli WhatsApp, Messaggi o «Salva immagine»." : "Scarica l'immagine e mandala dove vuoi."} Puoi anche tenere premuta l'immagine.</p>
     <div class="bottoni">${condivisibile ? `<button class="bottone" data-azione="invia-immagine">Condividi</button>`
       : `<a class="bottone" href="${immagine.url}" download="${esc(nome)}">Scarica l'immagine</a>`}
-      ${dalFoglio ? `<button class="bottone secondario" data-azione="torna-stagione" data-stagione="${r.stagione}">Torna alla stagione</button>` : ""}</div>
+      ${dalFoglio ? `<button class="bottone secondario" data-azione="torna-stagione">Torna alla stagione</button>` : ""}</div>
     <img class="immagine-stagione" src="${immagine.url}" alt="Riepilogo della stagione ${r.stagione} di ${esc(r.utente.club)}: ${r.utente.posizione}° posto">`);
 }
 
@@ -2462,10 +2704,17 @@ async function eseguiAzione(nome, el) {
     case "esporta": return esporta(el.dataset.slot ? Number(el.dataset.slot) : slotAttivo);
     case "importa": return importa(Number(el.dataset.slot || 1));
     case "elimina-carriera": return eliminaCarriera(Number(el.dataset.slot));
-    case "menu": chiudiFoglio(); return vistaIniziale(await chiama("info").catch(() => salvataggi));
+    case "menu": {
+      let lista = salvataggi;
+      try { lista = await chiama("info"); } catch (e) { if (nonSalvata) return avviso(e.message); }   // dal menu non ci si potrebbe tornare
+      chiudiFoglio();
+      return vistaIniziale(lista);
+    }
+    case "indietro": return indietro();
+    case "riprova-salvataggio": return riprovaSalvataggio();
     case "filtro-pos": filtro.pos = el.dataset.pos; document.querySelectorAll('[data-azione="filtro-pos"]').forEach((b) => b.classList.toggle("attiva", b === el)); return caricaElenco();
     case "scegli-tecnico": return azione("scegli_tecnico", { id, anni: durata }, "Il tecnico firma…");
-    case "durata": { durata = Number(el.dataset.anni); const y = window.scrollY; disegna(); return window.scrollTo(0, y); }
+    case "durata": durata = Number(el.dataset.anni); return disegna();
     case "rinnova-contratto": return azione("rinnova_contratto", { chi: el.dataset.chi, anni: Number(el.dataset.anni) }, null);
     case "tieni-tecnico": return azione("tieni_tecnico");
     case "scegli-staff": return azione("scegli_staff", { id, anni: durata }, null);
@@ -2501,16 +2750,15 @@ async function eseguiAzione(nome, el) {
     case "tabellone": return apriTabellone().catch((e) => avviso(e.message));
     case "sezione-mercato": sezioneMercato = el.dataset.sezione; return disegna();
     case "tratta": scambio = { club: Number(el.dataset.n), dai: [], ricevi: [id], crDai: 0, crRicevi: 0 };
-      sezioneMercato = "trattative"; scheda = "mercato"; window.scrollTo(0, 0); return disegna();
+      sezioneMercato = "trattative"; scheda = "mercato"; inCima(); return disegna();
     case "rinnova-anticipato": {
       const s = await azione("rinnova_anticipato", { id }, null);
       if (s) avviso(s.notizie_ultima || "Rinnovo firmato", true);
       return;
     }
     case "osserva": {
-      const s = await azione("osserva", { id }, "Gli osservatori lavorano…");
-      if (s) mostraGiocatore(id);
-      return;
+      const s = await azione("osserva", { id }, "Gli osservatori lavorano…", true);
+      return s && mostraGiocatore(id, true);
     }
     case "mandato": return azione("mandato", {
       modulo: $("#m-modulo").value || null, dimensione: $("#m-dim").value || null,
@@ -2521,7 +2769,7 @@ async function eseguiAzione(nome, el) {
     case "diretta-fine": return fineDiretta();
     case "diretta-prossima": return diretta && diretta.resto.length ? avviaDiretta(diretta.resto) : null;
     case "segui": return seguiGiocatore(el);
-    case "gioca-tutto": return azione("gioca", { fino: "tutto" }, "Si gioca…").then(() => window.scrollTo(0, 0));
+    case "gioca-tutto": return azione("gioca", { fino: "tutto" }, "Si gioca…").then(() => inCima());
     case "continua-meta": return azione("continua_meta");
     case "continua": return azione("continua", {}, "Comincia l'estate…");
     case "nuovo-club": return azione("nuovo_club", { club: Number(el.dataset.n) });
@@ -2533,7 +2781,7 @@ async function eseguiAzione(nome, el) {
     case "ritira": return azione("ritira_offerta", { id }, null);
     case "scambio-club": scambio = { club: Number(el.dataset.n), dai: [], ricevi: [], crDai: 0, crRicevi: 0 };
       if (stato.fase === "scambi" || stato.fase === "meta_stagione") scheda = "ufficio"; else { scheda = "mercato"; sezioneMercato = "trattative"; }
-      window.scrollTo(0, 0); return disegna();
+      inCima(); return disegna();
     case "scambio-tocca": {
       const lista = scambio[el.dataset.lato];
       const i = lista.indexOf(id);
@@ -2557,7 +2805,7 @@ async function eseguiAzione(nome, el) {
       if (r.accettato) scambio = { ...scambio, dai: [], ricevi: [], crDai: 0, crRicevi: 0 };   // i giocatori hanno cambiato club
       stato = s;
       disegna();
-      if (r.controproposta) window.scrollTo(0, 0);
+      if (r.controproposta) inCima();
       return avviso(r.accettato ? "Scambio fatto: i giocatori sono già nelle nuove rose."
         : `Rifiutato: ${r.motivo}${r.controproposta ? " Il club ti fa una controproposta." : ""}`, r.accettato);
     }
@@ -2572,20 +2820,20 @@ async function eseguiAzione(nome, el) {
     case "firma-minimo": return azione("firma_minimo", { id }, null);
     case "completa-minimi": return azione("completa_minimi");
     case "inizia-stagione": return azione("inizia_stagione", {}, "I club completano le rose…");
-    case "vai-lega": scheda = "lega"; window.scrollTo(0, 0); return disegna();
+    case "vai-lega": scheda = "lega"; inCima(); return disegna();
     case "mia-rosa": rosaClub = null; return disegna();
-    case "mostra-altri": el.parentElement.querySelectorAll(".oltre").forEach((o) => (o.hidden = false)); return el.remove();
+    case "mostra-altri": return mostraAltri(el);
     case "sezione-lega": sezioneLega = el.dataset.sezione; return disegna();
     case "sezione-sempre": sezioneSempre = el.dataset.valore; return disegna();
     case "sempre-categoria": sempreGiocatori.cat = el.dataset.valore; return disegna();
     case "sempre-chi": sempreGiocatori.chi = el.dataset.valore; return disegna();
-    case "sempre-tuoi": sezioneSempre = "giocatori"; sempreGiocatori = { cat: "gol", chi: "mio" }; window.scrollTo(0, 0); return disegna();
+    case "sempre-tuoi": sezioneSempre = "giocatori"; sempreGiocatori = { cat: "gol", chi: "mio" }; inCima(); return disegna();
     case "storia": vistaStoria = true; return disegna();
     case "rivedi-stagione": { const r = storiaVista[Number(el.dataset.i)]; return r && apriFoglio(riepilogo(r)); }
     case "notizie": vistaStoria = false; return disegna();
     case "guida": return apriFoglio(htmlGuida());
     case "condividi-stagione": return condividiStagione(Number(el.dataset.stagione), Boolean(el.closest("#foglio")));
-    case "torna-stagione": { const r = stagioneDa(Number(el.dataset.stagione)); return r && apriFoglio(riepilogo(r)); }
+    case "torna-stagione": return indietro();   // il riepilogo è il foglio sotto
     case "invia-immagine": return inviaImmagine();
   }
 }
@@ -2598,7 +2846,11 @@ if ("serviceWorker" in navigator) {
     if (primo) { primo = false; return; }
     $("#aggiorna").hidden = false;
   });
-  $("#ricarica").addEventListener("click", () => location.reload());
+  $("#ricarica").addEventListener("click", () => {
+    if (!lasciaNonSalvata()) return;
+    nonSalvata = null;   // già chiesto: non lo richiede il browser
+    location.reload();
+  });
 }
 
 (async () => {
