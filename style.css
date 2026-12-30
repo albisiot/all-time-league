@@ -615,3 +615,51 @@ a.bottone { text-decoration: none; }
   .giorno.gara.coppa, .punto.coppa { background: #3d2f0c; }
   .giorno.gara.playoff, .punto.playoff { background: #1b2647; }
 }
+
+/* ---- la festa per i trofei: la striscia in alto e la schermata intera (LEG165) */
+.striscia { position: fixed; left: 12px; right: 12px; z-index: 32; max-width: 560px; margin: 0 auto; display: flex; align-items: center;
+  background: var(--carta); border: 1px solid var(--bordo-forte); border-left: 4px solid var(--giallo); border-radius: 14px;
+  box-shadow: 0 8px 26px rgba(15, 26, 20, .22); animation: scende .28s ease-out; }
+.striscia.mio { border-color: var(--verde); background: var(--verde-chiaro); }
+.striscia button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.striscia button:first-child { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px 4px 10px 12px; text-align: left; }
+.striscia span { min-width: 0; }
+.striscia b, .striscia small { display: block; overflow-wrap: anywhere; }
+.striscia b { font-size: 14px; line-height: 1.25; }
+.striscia small { color: var(--tenue); font-size: 13px; }
+.striscia.mio small { color: var(--testo); }
+.striscia .coppa { flex: none; width: 26px; height: 26px; }
+.striscia .chiudi-striscia { flex: none; width: 44px; min-height: 44px; }
+.coppa { color: var(--giallo); }
+@keyframes scende { from { transform: translateY(-14px); opacity: 0; } }
+.foglio-corpo:has(.trofei) { height: 100vh; height: 100dvh; max-height: none; border-radius: 0; padding-top: calc(18px + var(--alto)); }
+.trofei { clear: both; padding-top: 8px; }
+.foglio-corpo .trofeo { position: relative; overflow: hidden; text-align: center; padding: 30px 16px 18px; }
+.trofeo.mio { border: 2px solid var(--giallo); }
+.trofeo .coppa { width: 72px; height: 72px; }
+.trofeo h2 { margin: 6px 0 10px; font-size: 24px; }
+.trofeo p { margin: 0; }
+.fascia-trofeo { position: absolute; top: 0; left: 0; right: 0; height: 10px; }
+.club-trofeo { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 4px 0 10px; font-size: 19px; }
+.club-trofeo b { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.coriandoli { position: absolute; inset: 0; pointer-events: none; }
+.coriandoli i { position: absolute; top: -14px; width: 7px; height: 12px; border-radius: 2px; background: var(--giallo); opacity: 0; animation: coriandolo 2.6s ease-in 2 both; }
+.coriandoli i:nth-child(3n) { background: var(--verde); }
+.coriandoli i:nth-child(3n + 1) { background: var(--rosso); }
+.coriandoli i:nth-child(1) { left: 6%; animation-delay: 0s; }
+.coriandoli i:nth-child(2) { left: 14%; animation-delay: 0.5s; }
+.coriandoli i:nth-child(3) { left: 21%; animation-delay: 0.2s; }
+.coriandoli i:nth-child(4) { left: 28%; animation-delay: 0.9s; }
+.coriandoli i:nth-child(5) { left: 35%; animation-delay: 0.1s; }
+.coriandoli i:nth-child(6) { left: 42%; animation-delay: 0.7s; }
+.coriandoli i:nth-child(7) { left: 49%; animation-delay: 0.35s; }
+.coriandoli i:nth-child(8) { left: 56%; animation-delay: 0.05s; }
+.coriandoli i:nth-child(9) { left: 63%; animation-delay: 0.8s; }
+.coriandoli i:nth-child(10) { left: 70%; animation-delay: 0.25s; }
+.coriandoli i:nth-child(11) { left: 77%; animation-delay: 0.6s; }
+.coriandoli i:nth-child(12) { left: 84%; animation-delay: 0.15s; }
+.coriandoli i:nth-child(13) { left: 90%; animation-delay: 0.95s; }
+.coriandoli i:nth-child(14) { left: 95%; animation-delay: 0.4s; }
+@keyframes coriandolo { from { transform: none; opacity: 1; } to { transform: translateY(420px) rotate(520deg); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .coriandoli { display: none; } .striscia { animation: none; } }
+.carta > h3 + details, .dentro details > summary { margin-top: 4px; }

@@ -12,9 +12,10 @@ Lega chiusa con le stesse risorse per tutti:
   allo stesso modo anche tutti gli altri, allo stipendio di mercato e per la durata secondo l'età, se entra nel
   tetto: l'utente chi vuole, il computer solo i titolari e con probabilità pari alla competenza del direttore
   (come i rinnovi anticipati); chi non resta diventa svincolato;
-- mercato degli svincolati: ogni svincolato sceglie tra i club che lo vogliono e hanno spazio nel tetto. Conta lo
-  stipendio offerto (chi ha più spazio offre fino al 30% in più), il ruolo promesso (titolare, e quanto più forte
-  dei titolari del suo ruolo), poi un poco il club di prima e la forza della squadra; senza tetto lo stipendio
+- mercato degli svincolati in GIORNATE giornate (LEG157): in ognuna ogni svincolato riceve le offerte dei club che lo
+  vogliono e hanno spazio nel tetto, e firma o aspetta; chi aspetta si accontenta di meno, ma i club intanto finiscono
+  spazio e posti (LEG158). Contano lo stipendio offerto (chi ha più spazio offre fino al 30% in più), il ruolo promesso
+  (titolare, e quanto più forte dei titolari del suo ruolo), poi un poco il club di prima e la forza della squadra; senza tetto lo stipendio
   conta solo fino al premio massimo sopra la richiesta;
 - firme per tornare ai minimi di ruolo: sempre possibili allo stipendio minimo, anche oltre il tetto.
 
@@ -24,6 +25,7 @@ posto a uno svincolato che giocherebbe titolare; metà dello stipendio resta nel
 Il direttore competente tiene anche spazio nel tetto per i rinnovi dell'anno dopo.
 """
 import math
+import random
 import statistics
 from collections import Counter
 
@@ -243,128 +245,292 @@ def gli_basta(g, anni, no, seme, stagione):
     return max(MINIMO, round(richiesta(g, anni, no) * (1 - margine), 2))
 
 
-def _soglie(s):
-    """Valore del titolare più debole per macro-ruolo: chi lo supera gioca."""
-    s.forza()
-    soglia = {}
-    for g in s.rosa:
-        if g.id in s.titolari:
-            soglia[g.ruolo] = min(soglia.get(g.ruolo, 999.0), g.valore)
-    return soglia
+# ------------------------------------------------------------------ mercato degli svincolati a giornate (LEG157-LEG158)
+GIORNATE = 6                  # l'ultima chiude il mercato: chi ha un'offerta firma comunque
+SOGLIE_FIRMA = (0.4, 0.0, -0.4, -0.9, -1.5)   # quanto deve piacere un'offerta per firmare nelle prime cinque, rispetto
+                              # a quello che il giocatore si aspetta: chi aspetta si accontenta sempre di più
+ATTESA_PER_CLUB = 3           # l'attesa dell'estate si misura sui primi svincolati: 3 per club
+SUPERA = 0.01                 # di quanto l'offerta dell'utente deve piacere più delle altre
 
 
-def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bisogno_posizione,
-                       valuta=None, chiave=None, utente=None, offerte_utente=None, durate_utente=None):
-    """Sessione degli svincolati, dal più forte: ogni club offre se c'è spazio nel tetto e il giocatore
-    sarebbe titolare o copre un ruolo scoperto; il giocatore sceglie l'offerta migliore.
+class Mercato:
+    """LEG157: il mercato degli svincolati di un'estate, giornata per giornata. Si salva con la partita; le offerte
+    dell'utente stanno in gioco.py e quello che si ricava dalle rose lo rifà Sessione."""
 
-    valuta(s, g): valore del giocatore secondo il club s (predefinito: il valore reale). Il ruolo promesso è
-    quello che il club crede; chiave: ordine in cui il mercato esamina gli svincolati (predefinito: valore reale).
-    utente, offerte_utente: numero del club dell'utente e le sue offerte {id: stipendio} (gioco.py). Quel club non
-    offre da solo: offre solo per i giocatori scelti, se lo stipendio entra ancora nel tetto quando tocca a loro.
-    Il giocatore giudica la sua offerta come le altre. durate_utente: {id: stagioni} offerte (LEG145): una durata
-    diversa da quella naturale vale come uno stipendio più alto o più basso.
-    """
-    durate_utente = durate_utente or {}
-    valuta = valuta or (lambda s, g: g.valore)
-    offerte_utente = offerte_utente or {}
-    # Spazio utilizzabile: il tetto meno quanto il direttore tiene per i rinnovi dell'anno dopo (LEG46)
-    limiti = {s.numero: valore_tetto - dr.riserva_rinnovi(s, stipendio_di_mercato, lambda g, s: nei_piani(g, s, regole))
-              for s in squadre}
-    tagli = Counter()
-    tagliati = []
-    soglie = {s.numero: _soglie(s) for s in squadre}
-    forze = {s.numero: s.forza() for s in squadre}
-    media = statistics.fmean(forze.values())
-    ordine = chiave or (lambda g: -g.valore)
-    candidati = sorted(liberi, key=ordine)[:CONSIDERATI]
-    if offerte_utente:  # anche gli svincolati scelti dall'utente fuori dai più forti
-        visti = {g.id for g in candidati}
-        candidati = sorted(candidati + [g for g in liberi if g.id in offerte_utente and g.id not in visti], key=ordine)
-    firmati = set()
+    def __init__(self, seme):
+        self.seme = seme                  # dei gusti e dell'ambizione di ogni svincolato (LEG158)
+        self.giorno = 0                   # giornate finite
+        self.attesa = None                # quanto piacciono di solito, quest'estate, le offerte migliori
+        self.attese = {}                  # id -> quanto gli piaceva l'offerta migliore all'apertura, se più di così
+        self.interesse = {}               # id -> quanti club del computer gli farebbero un'offerta adesso
+        self.tagli = Counter()            # club -> riserve tagliate per far posto (LEG29)
+        self.firme = []                   # (giornata, id, club, stipendio, stagioni)
 
-    senza_tetto = math.isinf(valore_tetto)
+    @property
+    def finito(self):
+        return self.giorno >= GIORNATE
 
-    def utilita(s, g, offerta, richiesta, titolare, margine):
-        if senza_tetto:  # LEG67: senza tetto i soldi non costano; oltre il premio massimo non convincono di più
+
+class _Club:
+    """Quello che serve sapere di un club mentre firma, rifatto solo quando la sua rosa cambia."""
+
+    def __init__(self, s, limite):
+        self.s, self.limite = s, limite
+        self.tenuto, self.posti = 0.0, 0   # crediti e posti messi da parte per chi sta ancora pensando
+        self.aggiorna()
+
+    def aggiorna(self):
+        s = self.s
+        self.forza = s.forza()             # calcola anche i titolari
+        self.soglie = {}                   # valore del titolare più debole per macro-ruolo: chi lo supera gioca
+        for g in s.rosa:
+            if g.id in s.titolari:
+                self.soglie[g.ruolo] = min(self.soglie.get(g.ruolo, 999.0), g.valore)
+        self.monte, self.quanti = monte(s), len(s.rosa)
+        self.copertura, self.ruoli = s.copertura(), Counter(g.ruolo for g in s.rosa)
+
+
+class Offerta:
+    """L'offerta di un club a uno svincolato, con quanto gli piace."""
+    __slots__ = ("utilita", "club", "stipendio", "taglio", "titolare")
+
+    def __init__(self, utilita, club, stipendio, taglio, titolare):
+        self.utilita, self.club, self.stipendio, self.taglio, self.titolare = utilita, club, stipendio, taglio, titolare
+
+
+class Sessione:
+    """Il mercato `m` con le rose, il monte ingaggi e le offerte di adesso: gioca una giornata o risponde alle domande.
+
+    valuta(s, g): valore del giocatore secondo il club s (predefinito: il valore reale). Il ruolo promesso è quello che
+    il club crede; chiave: ordine in cui il mercato esamina gli svincolati (predefinito: valore reale).
+    utente, offerte, durate: numero del club dell'utente, le sue offerte {id: stipendio} e le stagioni offerte (LEG145).
+    Quel club non offre da solo: offre solo ai giocatori scelti, se lo stipendio entra ancora nel tetto quando tocca a
+    loro. Il giocatore giudica la sua offerta come le altre; una durata diversa da quella naturale vale come uno
+    stipendio più alto o più basso."""
+
+    def __init__(self, m, squadre, valore_tetto, regole, bisogno_posizione, valuta=None, chiave=None, utente=None,
+                 offerte=None, durate=None, contatori=None):
+        self.m, self.squadre, self.tetto, self.regole = m, squadre, valore_tetto, regole
+        self.bisogno, self.valuta = bisogno_posizione, valuta or (lambda s, g: g.valore)
+        self.chiave = chiave or (lambda g: -g.valore)
+        self.utente, self.offerte, self.durate = utente, offerte or {}, durate or {}
+        self.contatori = Counter() if contatori is None else contatori
+        # Spazio utilizzabile: il tetto meno quanto il direttore tiene per i rinnovi dell'anno dopo (LEG46)
+        self.club = {s.numero: _Club(s, valore_tetto - dr.riserva_rinnovi(s, stipendio_di_mercato,
+                                                                         lambda g, s: nei_piani(g, s, regole)))
+                     for s in squadre}
+        self.media = statistics.fmean(c.forza for c in self.club.values())
+        self._stime, self._gusti = {}, {}
+
+    def stima(self, s, g):
+        k = (s.numero, g.id)
+        v = self._stime.get(k)
+        if v is None:
+            v = self._stime[k] = self.valuta(s, g)
+        return v
+
+    def carattere(self, g):
+        """LEG158: l'ambizione dello svincolato (quanto alza o abbassa quello che vuole per firmare subito) e quanto gli
+        piace ogni club: restano gli stessi per tutto il mercato."""
+        v = self._gusti.get(g.id)
+        if v is None:
+            caso = random.Random(f"{self.m.seme}|{g.id}")
+            v = self._gusti[g.id] = (caso.gauss(0, RUMORE_SCELTA),
+                                     {s.numero: caso.gauss(0, RUMORE_SCELTA) for s in self.squadre})
+        return v
+
+    def candidati(self, liberi):
+        """I più forti secondo il mercato, più quelli a cui l'utente ha fatto un'offerta."""
+        ordine = sorted(liberi, key=self.chiave)
+        return ordine[:CONSIDERATI] + [g for g in ordine[CONSIDERATI:] if g.id in self.offerte]
+
+    def utilita(self, c, g, offerta, richiesta, titolare, margine, gusto):
+        if math.isinf(self.tetto):  # LEG67: senza tetto i soldi non costano; oltre il premio massimo non convincono di più
             offerta = min(offerta, richiesta * (1 + PREMIO_MASSIMO))
         lealta = 0.0
-        if g.ex_squadra == s.numero:   # LEG137: chi se n'è andato scontento non torna volentieri
+        if g.ex_squadra == c.s.numero:   # LEG137: chi se n'è andato scontento non torna volentieri
             lealta = PESO_LEALTA if sp.umore(g) >= sp.SCONTENTO else -2 * PESO_LEALTA
         return (PESO_SOLDI * math.log(offerta / richiesta) + PESO_TITOLARE * titolare
-                + PESO_RUOLO * max(0.0, min(10.0, margine)) + lealta
-                + PESO_FORZA * (forze[s.numero] - media) + rnd.gauss(0, RUMORE_SCELTA))
+                + PESO_RUOLO * max(0.0, min(10.0, margine)) + lealta + PESO_FORZA * (c.forza - self.media) + gusto)
 
-    for g in candidati:
-        richiesta = stipendio_di_mercato(g)
+    def promesso(self, c, g):
+        """(sarebbe titolare, punti sopra il titolare più debole del suo ruolo) secondo il club."""
+        stimato = self.stima(c.s, g)
+        return stimato > c.soglie.get(g.ruolo, -1.0), stimato - c.soglie.get(g.ruolo, stimato)
+
+    def offerta_utente(self, c, g, richiesta, gusto):
+        offerta = self.offerte.get(g.id)
+        if offerta is None or c.monte + offerta > self.tetto + 1e-9:
+            return None
+        titolare, margine = self.promesso(c, g)
+        equivale = offerta / fattore_durata(g, self.durate[g.id]) if self.durate.get(g.id) else offerta
+        return Offerta(self.utilita(c, g, equivale, richiesta, titolare, margine, gusto), c, offerta, None, titolare)
+
+    def offerta_computer(self, c, g, richiesta, gusto):
+        """Il club offre se c'è spazio nel tetto e il giocatore sarebbe titolare o copre un ruolo scoperto."""
+        s = c.s
+        if c.quanti + c.posti >= ROSA_MASSIMA_IA:
+            return None
+        stimato = self.stima(s, g)
+        # LEG103: un nuovo titolare costa il tempo per costruire intesa e familiarità (chi torna no)
+        inserimento = getattr(s, "inserimento", 0.0) if g.ex_squadra != s.numero else 0.0
+        titolare = stimato - inserimento > c.soglie.get(g.ruolo, -1.0)
+        impegnati, taglio = c.monte + c.tenuto, None
+        if impegnati + richiesta > c.limite:
+            if titolare:
+                taglio = self._da_tagliare(c, g, stimato, richiesta)
+            if taglio is None:
+                return None
+        elif not (titolare or c.ruoli[g.ruolo] < self.regole.obiettivo[g.ruolo]
+                  or self.bisogno(g, c.copertura, self.regole) > 0):
+            return None
+        spazio = c.limite - impegnati + (taglio.stipendio / 2 if taglio else 0.0)
+        offerta = richiesta * (1 + min(PREMIO_MASSIMO, PREMIO_MASSIMO * (spazio / richiesta - 1) / 2))
+        offerta = min(offerta, spazio)
+        margine = stimato - c.soglie.get(g.ruolo, stimato)
+        return Offerta(self.utilita(c, g, offerta, richiesta, titolare, margine, gusto), c, offerta, taglio, titolare)
+
+    def raccogli(self, g, richiesta, gusti, solo_computer=False):
+        """Le offerte che lo svincolato avrebbe adesso, una per club che gliela fa."""
         offerte = []
-        for s in squadre:
+        for s in self.squadre:
             if g.ex_squadra == s.numero and sp.rifiuta(g):   # LEG137
                 continue
-            if s.numero == utente:
-                offerta = offerte_utente.get(g.id)
-                if offerta is None or monte(s) + offerta > valore_tetto + 1e-9:
-                    continue
-                stimato = valuta(s, g)
-                titolare = stimato > soglie[s.numero].get(g.ruolo, -1.0)
-                margine = stimato - soglie[s.numero].get(g.ruolo, stimato)
-                equivale = offerta / fattore_durata(g, durate_utente[g.id]) if durate_utente.get(g.id) else offerta
-                offerte.append((utilita(s, g, equivale, richiesta, titolare, margine), s, offerta, None))
+            if s.numero == self.utente:
+                o = None if solo_computer else self.offerta_utente(self.club[s.numero], g, richiesta, gusti[s.numero])
+            else:
+                o = self.offerta_computer(self.club[s.numero], g, richiesta, gusti[s.numero])
+            if o is not None:
+                offerte.append(o)
+        return offerte
+
+    def soglia(self, giorno, g):
+        """LEG158: l'utilità con cui il giocatore firma nella giornata `giorno`; nell'ultima firma comunque. Si aspetta
+        quello che i club offrono di solito quest'estate o, se è meglio, quello che offrivano a lui all'apertura: così i
+        più cercati non firmano tutti il primo giorno, se nessuno rilancia."""
+        if giorno >= GIORNATE:
+            return -math.inf
+        return self.m.attese.get(g.id, self.m.attesa) + SOGLIE_FIRMA[giorno - 1] + self.carattere(g)[0]
+
+    def sondaggio(self, liberi):
+        """All'apertura e dopo ogni giornata: quanti club del computer farebbero un'offerta a ogni svincolato, con lo
+        spazio e i posti di adesso. All'apertura anche l'attesa: la mediana dell'offerta migliore per i primi."""
+        m = self.m
+        for c in self.club.values():
+            c.tenuto, c.posti = 0.0, 0
+        m.interesse, migliori, prima_volta = {}, {}, m.attesa is None
+        for i, g in enumerate(self.candidati(liberi)):
+            offerte = self.raccogli(g, stipendio_di_mercato(g), self.carattere(g)[1], solo_computer=True)
+            if offerte:
+                m.interesse[g.id] = len(offerte)
+                if prima_volta:
+                    migliori[g.id] = max(o.utilita for o in offerte), i < ATTESA_PER_CLUB * len(self.squadre)
+        if prima_volta:
+            primi = [u for u, tra_i_primi in migliori.values() if tra_i_primi]
+            m.attesa = statistics.median(primi) if primi else 0.0
+            m.attese = {k: u for k, (u, _) in migliori.items() if u > m.attesa}
+
+    def giornata(self, liberi):
+        """LEG157: dal più forte, ogni svincolato riceve le offerte dei club, con lo spazio e i posti di adesso, e firma
+        la preferita se arriva a quello che vuole oggi. Altrimenti aspetta, e per oggi il club del computer che
+        preferisce gli tiene da parte crediti e posto davanti ai più deboli di lui. Fino alla penultima giornata i club
+        non guardano chi non interessa a nessuno. Restituisce chi è ancora svincolato, con i tagliati."""
+        m = self.m
+        if m.attesa is None:
+            self.sondaggio(liberi)
+        giorno, contatori = m.giorno + 1, self.contatori
+        for c in self.club.values():
+            c.tenuto, c.posti = 0.0, 0
+        firmati, tagliati = set(), []
+        for g in self.candidati(liberi):
+            if giorno < GIORNATE and g.id not in self.offerte and not m.interesse.get(g.id):
                 continue
-            if len(s.rosa) >= ROSA_MASSIMA_IA:
+            richiesta = stipendio_di_mercato(g)
+            offerte = self.raccogli(g, richiesta, self.carattere(g)[1])
+            if not offerte:
                 continue
-            stimato = valuta(s, g)
-            # LEG103: un nuovo titolare costa il tempo per costruire intesa e familiarità (chi torna no)
-            inserimento = getattr(s, "inserimento", 0.0) if g.ex_squadra != s.numero else 0.0
-            titolare = stimato - inserimento > soglie[s.numero].get(g.ruolo, -1.0)
-            limite = limiti[s.numero]
-            taglio = None
-            if monte(s) + richiesta > limite:
-                if not titolare:
-                    continue
-                taglio = _da_tagliare(s, g, stimato, richiesta, limite, valuta, regole, tagli)
-                if taglio is None:
-                    continue
-            serve = (s.conta(g.ruolo) < regole.obiettivo[g.ruolo]
-                     or bisogno_posizione(g, s.copertura(), regole) > 0)
-            if not (titolare or serve):
+            scelta = max(offerte, key=lambda o: o.utilita)
+            if scelta.utilita < self.soglia(giorno, g):
+                sue = [o for o in offerte if o.club.s.numero != self.utente]
+                if sue:
+                    o = max(sue, key=lambda o: o.utilita)
+                    o.club.tenuto += o.stipendio - (o.taglio.stipendio / 2 if o.taglio else 0.0)
+                    o.club.posti += 0 if o.taglio else 1
                 continue
-            spazio = limite - monte(s) + (taglio.stipendio / 2 if taglio else 0.0)
-            offerta = richiesta * (1 + min(PREMIO_MASSIMO, PREMIO_MASSIMO * (spazio / richiesta - 1) / 2))
-            offerta = min(offerta, spazio)
-            margine = stimato - soglie[s.numero].get(g.ruolo, stimato)
-            offerte.append((utilita(s, g, offerta, richiesta, titolare, margine), s, offerta, taglio))
-        if not offerte:
-            continue
-        _, s, richiesta, taglio = max(offerte, key=lambda x: x[0])
-        if taglio is not None:
-            taglia(taglio, s)
-            tagli[s.numero] += 1
-            tagliati.append(taglio)
-            contatori["tagli"] += 1
-        if g.ex_squadra == s.numero:
-            contatori["rinnovi"] += 1
-        elif g.ex_squadra is not None and g.valore >= 75:
-            contatori["cambi_forti"] += 1
-        contatori["firme_mercato"] += 1
-        firma(g, s, richiesta, (durate_utente.get(g.id) if s.numero == utente else None) or durata(g))
-        firmati.add(g.id)
-        soglie[s.numero] = _soglie(s)
-        forze[s.numero] = s.forza()
-    return [g for g in liberi if g.id not in firmati] + tagliati
+            c, s = scelta.club, scelta.club.s
+            if scelta.taglio is not None:
+                taglia(scelta.taglio, s)
+                m.tagli[s.numero] += 1
+                tagliati.append(scelta.taglio)
+                contatori["tagli"] += 1
+            if g.ex_squadra == s.numero:
+                contatori["rinnovi"] += 1
+            elif g.ex_squadra is not None and g.valore >= 75:
+                contatori["cambi_forti"] += 1
+            contatori["firme_mercato"] += 1
+            contatori[f"firme_giornata_{giorno}"] += 1
+            firma(g, s, scelta.stipendio, (self.durate.get(g.id) if s.numero == self.utente else None) or durata(g))
+            m.firme.append((giorno, g.id, s.numero, g.stipendio, g.anni))
+            firmati.add(g.id)
+            c.aggiorna()
+        m.giorno = giorno
+        liberi = [g for g in liberi if g.id not in firmati] + tagliati
+        if not m.finito:
+            self.sondaggio(liberi)
+        return liberi
+
+    # ------------------------------------------------------------ domande dell'utente: non cambiano niente
+    def offerte_di_oggi(self, g):
+        """LEG158: le offerte dei club del computer a uno svincolato, come se toccasse a lui adesso, dalla preferita."""
+        return sorted(self.raccogli(g, stipendio_di_mercato(g), self.carattere(g)[1], solo_computer=True),
+                      key=lambda o: -o.utilita)
+
+    def per_firmare(self, g, altre):
+        """LEG158: lo stipendio con cui l'offerta dell'utente, per la durata naturale, arriverebbe alla soglia della
+        prossima giornata e supererebbe quelle degli altri club (cifra() lo dice per un'altra durata). None se i soldi non
+        bastano (senza tetto). altre: offerte_di_oggi."""
+        c, richiesta = self.club[self.utente], stipendio_di_mercato(g)
+        titolare, margine = self.promesso(c, g)
+        resto = self.utilita(c, g, richiesta, richiesta, titolare, margine, self.carattere(g)[1][self.utente])
+        serve = max([self.soglia(self.m.giorno + 1, g)] + [o.utilita + SUPERA for o in altre[:1]])
+        if serve == -math.inf:
+            return 0.0
+        chiede = richiesta * math.exp((serve - resto) / PESO_SOLDI)
+        return None if math.isinf(self.tetto) and chiede > richiesta * (1 + PREMIO_MASSIMO) + 1e-9 else chiede
+
+    def risposta(self, g):
+        """LEG158: che cosa risponde a fine giornata chi ha un'offerta dell'utente e non ha firmato: quanto chiede per
+        firmare domani e il club con cui sta per firmare, se l'offerta dell'utente non basta."""
+        altre = self.offerte_di_oggi(g)
+        soglia = self.soglia(self.m.giorno + 1, g)
+        return {"giorno": self.m.giorno, "chiede": self.per_firmare(g, altre),
+                "vicino": altre[0].club.s.numero if altre and altre[0].utilita >= soglia else None}
+
+    def _da_tagliare(self, c, g, stimato, richiesta):
+        """LEG29 per i club del computer: una riserva da tagliare per far posto a uno svincolato che giocherebbe
+        titolare e vale almeno SCARTO_TAGLIO di più secondo il club. None se non conviene o non basta."""
+        s = c.s
+        if s.direttore is None or self.m.tagli[s.numero] >= dr.TAGLI_MASSIMI:
+            return None
+        possibili = [x for x in s.rosa if x.id not in s.titolari and x.stipendio > MINIMO
+                     and c.ruoli[x.ruolo] > self.regole.minimi[x.ruolo]
+                     and stimato - self.stima(s, x) >= dr.SCARTO_TAGLIO
+                     and c.monte + c.tenuto - x.stipendio / 2 + richiesta <= c.limite]
+        return min(possibili, key=lambda x: self.stima(s, x), default=None)
 
 
-def _da_tagliare(s, g, stimato, richiesta, limite, valuta, regole, tagli):
-    """LEG29 per i club del computer: una riserva da tagliare per far posto a uno svincolato che giocherebbe
-    titolare e vale almeno SCARTO_TAGLIO di più secondo il club. None se non conviene o non basta."""
-    if s.direttore is None or tagli[s.numero] >= dr.TAGLI_MASSIMI:
-        return None
-    s.forza()
-    possibili = [x for x in s.rosa if x.id not in s.titolari and x.stipendio > MINIMO
-                 and s.conta(x.ruolo) > regole.minimi[x.ruolo]
-                 and stimato - valuta(s, x) >= dr.SCARTO_TAGLIO
-                 and monte(s) - x.stipendio / 2 + richiesta <= limite]
-    return min(possibili, key=lambda x: valuta(s, x), default=None)
+def cifra(chiede, g, anni):
+    """Lo stipendio da offrire per `anni` stagioni a chi ne chiede `chiede` per la sua durata naturale."""
+    return max(MINIMO, math.ceil(chiede * fattore_durata(g, anni) * 100 - 1e-6) / 100)
+
+
+def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bisogno_posizione, valuta=None, chiave=None):
+    """Tutte le giornate del mercato, una dopo l'altra (carriera() senza utente). Restituisce chi resta svincolato."""
+    m = Mercato(rnd.random())
+    while not m.finito:
+        liberi = Sessione(m, squadre, valore_tetto, regole, bisogno_posizione, valuta, chiave,
+                          contatori=contatori).giornata(liberi)
+    return liberi
 
 
 def taglia(g, s):

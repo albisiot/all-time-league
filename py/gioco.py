@@ -193,6 +193,25 @@ CATALOGO, CATALOGO_TECNICI, DATI = [], [], None
 def _crediti(x):
     """Crediti per i testi: fino a due decimali, con la virgola."""
     return f"{round(x, 2):g}".replace(".", ",")
+
+
+def _elenco(nomi):
+    return nomi[0] if len(nomi) == 1 else ", ".join(nomi[:-1]) + " e " + nomi[-1]
+
+
+PROGETTI = {   # LEG159
+    scambi.TITOLO: ("Punta al titolo", "Cerca giocatori pronti e guarda al massimo due stagioni avanti: cede più "
+                    "facilmente giovani e scelte dei draft."),
+    scambi.EQUILIBRIO: ("In equilibrio", "Guarda a presente e futuro secondo il suo direttore sportivo."),
+    scambi.RICOSTRUISCE: ("Ricostruisce", "Pensa alle stagioni dopo la prossima: vuole giovani e scelte dei draft, e cede "
+                          "più facilmente chi ha trent'anni o quasi."),
+}
+
+
+def _stagioni(n):
+    return f"{n} stagion{'e' if n == 1 else 'i'}"
+
+
 INFO, INFO_TECNICI, COMPITI, CAPACITA = {}, {}, {}, {}
 NAZIONI = {}   # id -> nazionalità principale, per l'intesa di partenza (LEG68)
 LEGA = None
@@ -431,6 +450,8 @@ class Lega:
     def __getstate__(self):
         stato = dict(self.__dict__)
         stato.pop("_prezzi_chiesti", None)
+        stato.pop("_affini", None)
+        stato["trofei"] = []   # LEG165: si festeggia una volta sola, non riaprendo la carriera
         stato["riferimento"] = mercato.RIFERIMENTO["valore"]  # globale del mercato: va salvato con la partita
         return stato
 
@@ -442,9 +463,18 @@ class Lega:
         stato.setdefault("tipo_tetto", "Normale")   # salvataggi di prima della LEG67
         stato.setdefault("tetto_fisso", None)       # tetto scelto come cifra dall'utente
         stato.setdefault("finestra_scambi", None)   # salvataggi di prima della LEG78
-        for s in stato["squadre"]:                   # salvataggi di prima della LEG94: le scelte del prossimo draft
-            if "scelte" not in s.__dict__:
-                s.scelte = scambi.nuove_scelte(s.numero, stato["regole"].giri_annuali)
+        prossimo = stato["stagione"] + (stato["fase"] in ("scambi", "svincolati", "completamento"))
+        future = False
+        for s in stato["squadre"]:                   # salvataggi di prima della LEG94 o della LEG161: le scelte future
+            sue = s.__dict__.setdefault("scelte", scambi.nuove_scelte(s.numero, stato["regole"].giri_annuali, prossimo))
+            if any("anno" not in x.__dict__ for x in sue):   # quelle del prossimo draft, con i loro proprietari di adesso
+                future = True
+                for x in sue:
+                    x.fissa_anno(prossimo)
+        if future:
+            for s in stato["squadre"]:
+                s.scelte = s.scelte + [x for x in scambi.nuove_scelte(s.numero, stato["regole"].giri_annuali, prossimo)
+                                       if x.anno > prossimo]
         if "caso_allenamento" not in stato:          # salvataggi di prima della LEG87: piani dalla prossima stagione
             stato["caso_allenamento"] = _caso(stato["seme"], "allenamento")
             for s in stato["squadre"]:
@@ -540,6 +570,8 @@ class Lega:
             self.prossima_classe = None
             if self.fase in ("pre_stagione", "stagione", "meta_stagione", "fine_stagione"):
                 self.prossima_classe, _ = sd.estrai_classe(self.riserva, self.regole, self.rnd)
+        if future and self.finestra_scambi is not None:   # la finestra aperta riparte con progetti e scelte future
+            self._prevedi(self.finestra_scambi.meta)
         scambi.AL_ESEGUI = self._registra_scambio
 
     def _stile(self, t):
@@ -993,7 +1025,7 @@ class Lega:
             d = self.draft
             return next((k + 1 for k in range(d["indice"], len(d["turni"])) if d["turni"][k] == self.utente), None), d["indice"]
         n, dal_fondo = len(self.squadre), {s.numero: k + 1 for k, s in enumerate(reversed(self.ultima_classifica or []))}
-        numeri = [(x.giro - 1) * n + dal_fondo.get(x.origine, n) for x in self.u.scelte]
+        numeri = [(x.giro - 1) * n + dal_fondo.get(x.origine, n) for x in self.u.scelte if x.anno == self.stagione]
         return min(numeri, default=None), 0
 
     def _candidati_consigli(self, canale):
@@ -1432,14 +1464,13 @@ class Lega:
             mercato.contratti_iniziali(self.squadre, self.rnd)
             self.tetto = self._nuovo_tetto()
             self.candidati = None
-            for s in self.squadre:   # LEG94: le scelte del primo draft annuale
-                s.scelte = scambi.nuove_scelte(s.numero, self.regole.giri_annuali)
+            for s in self.squadre:   # LEG94, LEG161: le scelte dei primi draft annuali
+                s.scelte = scambi.nuove_scelte(s.numero, self.regole.giri_annuali, self.stagione)
             self._prepara_stagione()
         else:
             self.liberi += self.candidati.rimasti()
             self.candidati = None
-            for s in self.squadre:   # LEG94: ora si scambiano le scelte del draft della prossima estate
-                s.scelte = scambi.nuove_scelte(s.numero, self.regole.giri_annuali)
+            scambi.rinnova_scelte(self.squadre, self.regole.giri_annuali, self.stagione)   # LEG161
             self.fase = "scambi"   # LEG78: finestra degli scambi tra il draft e gli svincolati
             self._apri_finestra(meta=False)
 
@@ -1578,6 +1609,12 @@ class Lega:
                 self._apri_playoff()
                 return
             self._chiudi_stagione()
+
+    # ------------------------------------------------------------ trofei (LEG165)
+    def _festa(self, tipo, club, **altro):
+        """Un trofeo assegnato da questo comando: la pagina lo festeggia. Restano fino al comando dopo."""
+        self.trofei.append({"tipo": tipo, "mio": club == self.utente, "club_n": club, "club": self.nome(club),
+                            "colori": self.club[club]["colori"], "s": self.stagione, **altro})
 
     # ------------------------------------------------------------ playoff (LEG129)
     def _apri_playoff(self):
@@ -1774,6 +1811,12 @@ class Lega:
                              f"{ris}. {esito.capitalize()}.", "utente")
         if turno["nome"] == "Finale":
             self.notizia(f"{self.nome(c.coppa.vincitore)} vince la coppa.", "lega")
+            v, p = c.coppa.vincitore, turno["partite"][0]
+            casa = p["casa"] == v
+            gol = p["gol"] if casa else p["gol"][::-1]
+            come = (" ai rigori" if p["rigori"] else " dopo i supplementari" if p.get("dts") else "")
+            self._festa("coppa", v, contro=self.nome(p["ospite"] if casa else p["casa"]), risultato=f"{gol[0]}–{gol[1]}{come}",
+                        quante=1 + sum(r.get("coppa_n") == v for r in self.storia))
 
     def risolvi_meta(self):
         """Fine del girone d'andata: i club del computer decidono come in carriera() (LEG33), poi si riparte."""
@@ -2001,6 +2044,13 @@ class Lega:
         self.notizia(f"{self.nome(self.utente)} chiude al {posizione}° posto (obiettivo {obiettivo[0]}°–{obiettivo[1]}°).",
                      "utente")
         self._notizie_premi(premi)
+        self._festa("titolo", campione, contro=self.nome(po["finalista"]) if po else None,
+                    punti=None if po else record["classifica"][0]["pt"], playoff=bool(po),
+                    quante=sum(r.get("campione_n") == campione for r in self.storia),
+                    premi=[{"premio": nome, "chi": x["nome"], "id": x["id"], "club": x["club"], "mio": x["club_n"] == self.utente,
+                            "tecnico": nome == "Tecnico dell'anno"}
+                           for nome, x in [(nome, premi.get(k)) for k, nome in NOMI_PREMI]
+                           + [("Tecnico dell'anno", premi.get("tecnico"))] if x])
         self._hall_of_fame(ritirati, self.stagione)   # LEG148
         testi = {k: testo for k, _, testo in TRAGUARDI}
         for k in nuovi:
@@ -2273,6 +2323,9 @@ class Lega:
         self._ha_lasciato(g, self.utente, rivali.CEDUTO)   # LEG143
         self.liberi.append(g)
         self.notizia(f"Hai tagliato {g.nome}.", "utente")
+        if self.fase == "svincolati":   # LEG157: anche lui è sul mercato
+            m = self._mercato()
+            self._sessione(m).sondaggio(self.liberi)
 
     # ------------------------------------------------------------ draft annuale (LEG09-LEG10)
     def _registra_lotteria(self, estrazione, ordine):
@@ -2310,7 +2363,7 @@ class Lega:
         for g in classe:
             cn.incarico(self.u, g, cn.CLASSE)
         self.candidati = sd.Candidati(classe, sd.chiave_candidati(self.regole))
-        proprietario = scambi.proprietari(self.squadre)   # LEG94: chi possiede la scelta la usa
+        proprietario = scambi.proprietari(self.squadre, self.stagione)   # LEG94: chi possiede la scelta la usa
         turni, origini = [], []
         for giro in range(1, self.regole.giri_annuali + 1):
             for s in ordine:
@@ -2323,6 +2376,11 @@ class Lega:
     # ------------------------------------------------------------ scambi (LEG78-LEG82, LEG91-LEG95)
     FASI_SCAMBI = ("scambi", "meta_stagione")
 
+    def _prevedi(self, meta):
+        """I numeri attesi delle scelte e i progetti dei club (LEG159, LEG161), all'apertura di una finestra."""
+        parziale = [self.squadre[i] for i in self.campionato.classifica_parziale()] if meta else None
+        scambi.prevedi(self.squadre, parziale, senza={self.utente})
+
     def _apri_finestra(self, meta):
         """Apre una finestra di scambi: i club del computer scambiano tra loro (LEG91) e fanno proposte all'utente
         (LEG92). A metà stagione (LEG93) tutti tornano scambiabili e gli infortunati valgono secondo la diagnosi."""
@@ -2331,10 +2389,8 @@ class Lega:
             for s in self.squadre:
                 for g in s.rosa:
                     g.bloccato = False
-            scambi.prevedi(self.squadre, [self.squadre[i] for i in self.campionato.classifica_parziale()])
             scambi.segna_assenze(self.squadre, self.salute, len(self.squadre) - 1)
-        else:
-            scambi.prevedi(self.squadre)
+        self._prevedi(meta)
         scambi.prepara_inserimento(self.squadre, self.stato_intesa, 0.5 if meta else 1.0)   # LEG103
         for x in scambi.tra_computer(self.squadre, self.tetto, self.rnd, f.massimo, esclusi={self.utente}):
             testo = (f"{self.nome(x['da'])} cede {self._elenca(x['cede_da'])} a {self.nome(x['a'])} "
@@ -2368,7 +2424,7 @@ class Lega:
         if isinstance(x, scambi.Crediti):
             return f"{_crediti(x.importo)} crediti"
         if isinstance(x, scambi.Scelta):
-            return f"la scelta del {x.giro}° giro di {self.nome(x.origine)}"
+            return f"la scelta del {x.giro}° giro di {self.nome(x.origine)} (draft della stagione {x.anno})"
         return x.nome
 
     def _elenca(self, cede):
@@ -2378,22 +2434,33 @@ class Lega:
         if isinstance(x, scambi.Crediti):
             return {"id": x.id, "crediti": x.importo, "nome": f"{_crediti(x.importo)} crediti"}
         if isinstance(x, scambi.Scelta):
-            return {"id": x.id, "scelta": True, "giro": x.giro, "di": self.nome(x.origine),
-                    "nome": f"Scelta {x.giro}° giro ({self.nome(x.origine)})", "previsto": x.numero_previsto}
+            return {"id": x.id, "scelta": True, "giro": x.giro, "di": self.nome(x.origine), "anno": x.anno,
+                    "sua": x.origine == self.utente, "nome": f"Scelta del {x.giro}° giro, draft {x.anno} ({self.nome(x.origine)})",
+                    "previsto": None if x.tra else x.numero_previsto, "tra": x.tra, "bloc": x.bloccato}
         return self.breve(x)
+
+    def _vista_scelte(self, s):
+        return [self._vista_elemento(x) for x in sorted(s.scelte, key=lambda x: (x.anno, x.giro, x.origine != s.numero,
+                                                                                 x.origine))]
+
+    def _vista_progetto(self, s):
+        """LEG159: il progetto di un club del computer nell'ultima finestra di scambi, con quello che vuol dire."""
+        k = getattr(s, "progetto", None)
+        return None if k is None or s.numero == self.utente else {"id": k, "nome": PROGETTI[k][0], "testo": PROGETTI[k][1]}
 
     def _vista_proposta(self, s, cede_u, cede_s):
         """Una proposta tra l'utente e il club s, con l'effetto sull'undici secondo le stime dell'utente."""
         valori = {g.id: self.stima(g)[0] for g in self.u.rosa + s.rosa}
         prima, _ = scambi.undici(self.u.rosa, valori)
         dopo, _ = scambi.undici(scambi.dopo(self.u.rosa, cede_u, cede_s), valori)
-        return {"club": s.numero, "nome": self.nome(s.numero), "dai": [self._vista_elemento(x) for x in cede_u],
+        return {"club": s.numero, "nome": self.nome(s.numero), "legami": self._avviso_legami(cede_u),
+                "dai": [self._vista_elemento(x) for x in cede_u],
                 "ricevi": [self._vista_elemento(x) for x in cede_s], "undici": [round(prima, 1), round(dopo, 1)]}
 
     def _elemento(self, s, id_):
         if isinstance(id_, str) and id_.startswith("CR"):   # LEG111: crediti della cassa
             try:
-                importo = round(float(id_[2:].replace(",", ".")) * 2) / 2
+                importo = round(float(id_[2:].replace(",", ".")), 1)
             except ValueError:
                 raise ValueError("Importo non valido") from None
             if importo <= 0:
@@ -2428,11 +2495,11 @@ class Lega:
         f = self.finestra_scambi
         return {"club": s.numero, "nome": self.nome(s.numero), "monte_tuo": monti(u, cede_u, cede_s),
                 "monte_loro": monti(s, cede_s, cede_u), "tetto": self._cifra_tetto(self.tetto),
-                "undici": vista["undici"], "rimaste": f.rimaste(s.numero),
+                "undici": vista["undici"], "legami": vista["legami"], "rimaste": f.rimaste(s.numero),
                 "cassa_tua": round(cassa_.disponibile(u), 2), "cassa_loro": round(cassa_.disponibile(s), 2),
                 "prezzi": {g.id: self._prezzo(g) for g in s.rosa},
-                "scelte_tue": [self._vista_elemento(x) for x in u.scelte],
-                "scelte_loro": [self._vista_elemento(x) for x in s.scelte],
+                "scelte_tue": self._vista_scelte(u), "scelte_loro": self._vista_scelte(s),
+                "progetto": self._vista_progetto(s),
                 "ostacoli": scambi.ostacoli(u, s, cede_u, cede_s, self.tetto, ROSA_MASSIMA, mercato.ROSA_MASSIMA_IA,
                                             self._nome_scambio) if (cede_u or cede_s) else []}
 
@@ -2502,7 +2569,11 @@ class Lega:
             if o is not None:
                 trovate.append((o[0], s, o[1]))
         trovate.sort(key=lambda x: -x[0])
-        buone = [x for x in trovate if x[0] >= -scambi.PERDITA_MASSIMA] or trovate[:3]
+        if scambi.giocatori(cede_u):
+            buone = [x for x in trovate if x[0] >= -scambi.PERDITA_MASSIMA] or trovate[:3]
+        else:   # LEG162: per le sole scelte si mostrano solo le offerte che le pagano davvero
+            buone = [x for x in trovate if x[0] >= -scambi.PERDITA_MASSIMA * scambi.QUOTA_SENZA_GIOCATORI
+                     or scambi.giocatori(x[2]) and x[0] >= -scambi.PERDITA_MASSIMA]
         return {"dai": [self._vista_elemento(x) for x in cede_u], "club": len(trovate),
                 "offerte": [self._vista_proposta(s, cede_u, cede_s) for _, s, cede_s in buone[:scambi.OFFERTE_MASSIME]]}
 
@@ -2591,7 +2662,8 @@ class Lega:
                 "ricevute": [{**self._vista_proposta(self.squadre[p["club"]], p["cede_u"], p["cede_s"]), "indice": k}
                              for k, p in enumerate(f.ricevute)],
                 "contro": [self._vista_proposta(self.squadre[k], *v) for k, v in f.contro.items()],
-                "computer": list(f.computer), "scelte_tue": [self._vista_elemento(x) for x in u.scelte],
+                "computer": list(f.computer), "scelte_tue": self._vista_scelte(u),
+                "progetti": {s.numero: self._vista_progetto(s)["id"] for s in self.ai() if self._vista_progetto(s)},
                 "cassa": round(cassa_.disponibile(u), 2)}
 
     def chiudi_scambi(self):
@@ -2600,6 +2672,8 @@ class Lega:
         self._chiudi_finestra()
         self.offerte, self.offerte_anni, self.esito_mercato = {}, {}, []
         self.fase = "svincolati"
+        self.mercato_estate, self.risposte = None, {}
+        self._mercato()
 
     # ------------------------------------------------------------ svincolati (LEG28)
     def spazio(self):
@@ -2609,6 +2683,24 @@ class Lega:
     def _cifra_tetto(x):
         """Tetto o spazio per l'app: None senza tetto (il JSON non ha l'infinito)."""
         return round(x, 2) if math.isfinite(x) else None
+
+    def _valuta_fissa(self, s, g):
+        self._stime_fisse(s, (g,))
+        return s.stima_attuale(g, self.rnd)
+
+    def _sessione(self, m):
+        return mercato.Sessione(m, self.squadre, self.tetto, self.regole, sd.bisogno_posizione, valuta=self._valuta_fissa,
+                                chiave=sd.chiave_candidati(self.regole), utente=self.utente, offerte=self.offerte,
+                                durate=self.offerte_anni, contatori=self.contatori)
+
+    def _mercato(self):
+        """LEG157: il mercato di quest'estate, aperto se non lo è ancora. Il suo caso è fisso, così guardare non lo
+        cambia."""
+        if self.mercato_estate is None:
+            scambi.prepara_inserimento(self.squadre, self.stato_intesa)   # LEG103
+            self.mercato_estate = mercato.Mercato(f"{self.seme}|mercato|{self.stagione}")
+            self._sessione(self.mercato_estate).sondaggio(self.liberi)
+        return self.mercato_estate
 
     def offri(self, id_, stipendio, anni=None):
         if self.fase != "svincolati":
@@ -2635,34 +2727,85 @@ class Lega:
         self.offerte.pop(id_, None)
         self.offerte_anni.pop(id_, None)
 
-    def chiudi_mercato(self):
+    def giornata_mercato(self):
+        """LEG157: una giornata del mercato degli svincolati, con le offerte dell'utente; l'ultima lo chiude."""
         if self.fase != "svincolati":
             raise ValueError("Il mercato non è aperto")
+        m = self._mercato()
         prima = {g.id: g.ex_squadra for g in self.liberi}
-        rnd = self.rnd
-        scambi.prepara_inserimento(self.squadre, self.stato_intesa)   # LEG103
-        self.liberi = mercato.mercato_svincolati(
-            self.squadre, self.liberi, self.tetto, self.regole, rnd, self.contatori, sd.bisogno_posizione,
-            valuta=lambda s, g: s.stima_attuale(g, rnd), chiave=sd.chiave_candidati(self.regole),
-            utente=self.utente, offerte_utente=self.offerte, durate_utente=self.offerte_anni)
-        self.esito_mercato = []
-        for id_, offerta in self.offerte.items():
+        sessione = self._sessione(m)
+        self.liberi = sessione.giornata(self.liberi)
+        for id_, offerta in list(self.offerte.items()):
             g = self.per_id[id_]
             if g.squadra == self.utente:
-                esito = f"firma per {g.anni} stagioni a {g.stipendio:.2f}"
-                self.notizia(f"{g.nome} firma con te ({g.anni} stagioni, {g.stipendio:.2f} crediti).", "utente")
+                esito = f"firma per {_stagioni(g.anni)} a {_crediti(g.stipendio)}"
+                self.notizia(f"{g.nome} firma con te ({_stagioni(g.anni)}, {_crediti(g.stipendio)} crediti).", "utente")
             elif g.squadra is not None:
-                esito = f"sceglie {self.nome(g.squadra)}"
+                esito = f"sceglie {self.nome(g.squadra)}, {_stagioni(g.anni)} a {_crediti(g.stipendio)}"
+                self.notizia(f"{g.nome} rifiuta la tua offerta e sceglie {self.nome(g.squadra)}.", "utente")
+            elif m.finito:
+                esito = "nessuna firma: l'offerta non entrava nel tetto"
             else:
-                esito = "nessuna firma (offerta fuori dal tetto quando è toccato a lui)"
+                continue
             self.esito_mercato.append({"id": id_, "nome": g.nome, "offerta": offerta, "esito": esito})
+            if not m.finito:
+                self.ritira_offerta(id_)
         for id_, ex in prima.items():
             g = self.per_id[id_]
             if g.squadra is not None and g.squadra != self.utente and (ex == self.utente or g.fascia in "SA"):
                 self.notizia(f"{g.nome} firma con {self.nome(g.squadra)}.", "mercato")
         self._registra_firme(prima)
-        self.offerte, self.offerte_anni = {}, {}
-        self.fase = "completamento"
+        self.risposte = {} if m.finito else {id_: sessione.risposta(self.per_id[id_]) for id_ in self.offerte}
+        if m.finito:
+            self.offerte, self.offerte_anni = {}, {}
+            self.fase = "completamento"
+
+    def chiudi_mercato(self):
+        """LEG157: tutte le giornate che restano, con le offerte di adesso."""
+        if self.fase != "svincolati":
+            raise ValueError("Il mercato non è aperto")
+        while self.fase == "svincolati":
+            self.giornata_mercato()
+
+    def _risposta_svincolato(self, g):
+        """LEG158: la risposta di uno svincolato all'offerta dell'utente, in parole, con quello che chiede per la durata
+        offerta. None se non gli ha ancora risposto."""
+        r = self.risposte.get(g.id)
+        if r is None:
+            return None
+        offerta, anni = self.offerte.get(g.id), self.offerte_anni.get(g.id) or mercato.durata(g)
+        chiede = None if r["chiede"] is None else mercato.cifra(r["chiede"], g, anni)
+        altre = sum(v for k, v in self.offerte.items() if k != g.id)
+        spazio = self.spazio() - altre
+        costo = None if chiede is None else f"{_crediti(chiede)} crediti a stagione per {_stagioni(anni)}"
+        if chiede is not None and chiede > spazio + 1e-9:
+            costo += ", ma adesso non entrano nel tetto"
+        stato, vicino = "aspetta", self.nome(r["vicino"]) if r["vicino"] is not None else None
+        if offerta is not None and offerta > spazio + 1e-9:
+            stato, testo = "ferma", "Non può firmare con te: la tua offerta non entra più nel tetto."
+        elif offerta is not None and chiede is not None and chiede <= offerta + 1e-9:
+            stato, testo = "bene", "Ci pensa: la tua offerta gli va bene, se domani non ne arriva una migliore."
+        elif vicino:
+            stato = "vicino"
+            testo = f"Sta per firmare con {vicino}: " + ("i soldi non bastano a fargli cambiare idea." if costo is None
+                                                         else f"per convincerlo servono {costo}.")
+        elif costo is None:
+            testo = "Aspetta: i soldi non bastano, cerca un posto più importante o una squadra più forte."
+        else:
+            testo = f"Aspetta: per firmare domani chiede {costo}."
+        return {"stato": stato, "testo": testo, "chiede": chiede, "anni": anni}
+
+    def _vista_mercato(self):
+        """LEG157: a che giornata è il mercato e le firme più ricche dell'ultima."""
+        m = self._mercato()
+        ieri = sorted((f for f in m.firme if f[0] == m.giorno), key=lambda f: (-f[3], f[1]))
+        firme = []
+        for _, id_, club, stipendio, anni in ieri[:8]:
+            g = self.per_id[id_]
+            firme.append({"id": id_, "nome": g.nome, "pos": g.posizione, "club": self.nome(club), "n": club,
+                          "stipendio": round(stipendio, 2), "anni": anni})
+        return {"giorno": m.giorno + 1, "giorni": mercato.GIORNATE, "ieri": len(ieri), "firmati": len(m.firme),
+                "firme": firme}
 
     # ------------------------------------------------------------ mercato (LEG125-LEG128)
     def _registra_scambio(self, a, b, cede_a, cede_b):
@@ -2957,11 +3100,12 @@ class Lega:
     # ------------------------------------------------------------ spogliatoio, richieste, rivali (LEG137-LEG149)
     @staticmethod
     def _vita_vuota():
-        """Lo stato delle novità LEG137-LEG155, anche per i salvataggi di prima."""
+        """Lo stato delle novità LEG137-LEG165, anche per i salvataggi di prima."""
         return {"promesse": [], "richieste": [], "numero_richiesta": 0, "spinte": [], "rapporto_tecnico": None,
                 "guadagno_presidente": 0.0, "riposi": 0, "caldo": {}, "ex": {}, "accordi": {}, "no_contratto": {},
                 "offerte_anni": {}, "mese": None, "premi_mese": [], "hall": [], "maglie": {}, "resoconto": None,
-                "graduatorie": None}
+                "graduatorie": None, "mercato_estate": None, "risposte": {},
+                "fascia_scelta": False, "attriti_visti": [], "trofei": []}
 
     def _date(self):
         """LEG146: le date della stagione in corso."""
@@ -2990,10 +3134,13 @@ class Lega:
             self.rapporto_tecnico[1] += pres.STAGIONE * (pres.RAPPORTO_INIZIO - self.rapporto_tecnico[1])
         self.mese = None
         self._aggiorna_maglie()
+        for s in self.squadre:
+            self._capitano(s)
 
     def _cambia_club_vita(self):
         """L'utente passa a un altro club: richieste e promesse del vecchio non valgono più."""
         self.promesse, self.richieste, self.spinte, self.rapporto_tecnico = [], [], [], None
+        self.fascia_scelta = False
         self.guadagno_presidente = 0.0
 
     def _aggiorna_maglie(self):
@@ -3005,6 +3152,100 @@ class Lega:
 
     def _maglia(self, g):
         return (self.maglie.get(g.squadra) or {}).get(g.id) if g.squadra is not None else None
+
+    # -------------------------------------------- capitano e rapporti (LEG163-LEG164)
+    def _autorita(self, s):
+        """id -> autorità di tutta la rosa."""
+        ordine = sorted(s.rosa, key=lambda g: (-g.valore, g.id))
+        return {g.id: sp.autorita(self.seme, g, k, sum(r[1] == s.numero for r in self.carriere.get(g.id, ())))
+                for k, g in enumerate(ordine)}
+
+    def _capitano(self, s):
+        """Il capitano del club (id) e la sua autorità; se manca, o se un altro lo ha superato, la fascia passa. Quella
+        data dall'utente resta finché il giocatore resta nel club."""
+        voti, prima = self._autorita(s), getattr(s, "capitano", None)
+        scelta = s.numero == self.utente and self.fascia_scelta and prima in voti
+        nuovo = prima if scelta else sp.scegli_capitano(voti, prima)
+        if nuovo != prima:
+            s.capitano = nuovo
+            if s.numero == self.utente:
+                self.fascia_scelta = False
+                if nuovo is not None and self.fase != "draft_iniziale":
+                    self.notizia(f"{self.per_id[nuovo].nome} è il nuovo capitano.", "utente")
+        return nuovo, voti.get(nuovo, 0.0)
+
+    def dai_fascia(self, id_):
+        """LEG163: l'utente sceglie il capitano. Chi perde la fascia non la prende bene."""
+        g = self.per_id[id_]
+        if g.squadra != self.utente:
+            raise ValueError("Non è nella tua rosa")
+        prima, _ = self._capitano(self.u)
+        if prima == id_:
+            raise ValueError(f"{g.nome} è già il capitano")
+        self.u.capitano, self.fascia_scelta = id_, True
+        g.umore = sp.limita(sp.umore(g) + sp.FASCIA[0])
+        testo = f"Fascia di capitano a {g.nome}"
+        if prima is not None:
+            vecchio = self.per_id[prima]
+            vecchio.umore = sp.limita(sp.umore(vecchio) + sp.FASCIA[1])
+            testo += f": {vecchio.nome} non l'ha presa bene"
+        self.notizia(testo + ".", "utente")
+
+    def _rapporti(self, s):
+        """LEG164: le coppie di amici e quelle che non si sopportano nella rosa."""
+        ids = tuple(sorted(g.id for g in s.rosa))
+        memoria = self.__dict__.setdefault("_affini", {})   # non si salva
+        if memoria.get(s.numero, (None,))[0] != ids:
+            memoria[s.numero] = (ids, *sp.affini(self.seme, ids))
+        _, amiche, nemiche = memoria[s.numero]
+        return [k for k in amiche if self.stato_intesa.coppia(*k) >= sp.INTESA_AMICI], nemiche
+
+    def _legami(self, s):
+        """id -> (amici, chi non sopporta), solo per chi ne ha."""
+        legami = {}
+        for quale, coppie in enumerate(self._rapporti(s)):
+            for a, b in coppie:
+                legami.setdefault(a, ([], []))[quale].append(b)
+                legami.setdefault(b, ([], []))[quale].append(a)
+        return legami
+
+    def _amici_di(self, g, s):
+        """Gli amici di g nella rosa di s, anche se g è appena andato via."""
+        return [x for x in s.rosa if x is not g and sp.impronta(self.seme, "affinita", *sorted((g.id, x.id)))
+                >= sp.AFFINITA_AMICI and self.stato_intesa.coppia(g.id, x.id) >= sp.INTESA_AMICI]
+
+    def _addio(self, g, s):
+        """LEG163-LEG164: chi se ne va lascia il segno sugli amici e, se era il capitano, su tutti."""
+        amici = self._amici_di(g, s)
+        for x in amici:
+            x.umore = sp.limita(sp.umore(x) + sp.ADDIO_AMICO)
+        era_capitano = getattr(s, "capitano", None) == g.id
+        if era_capitano:
+            for x in s.rosa:
+                x.umore = sp.limita(sp.umore(x) + sp.ADDIO_CAPITANO)
+            s.capitano = None
+        if s.numero == self.utente:
+            if era_capitano:
+                self.fascia_scelta = False
+                self.notizia(f"Se ne va il capitano, {g.nome}: lo spogliatoio ne risente.", "utente")
+            if amici:
+                nomi = _elenco([x.nome for x in amici])
+                self.notizia(f"{nomi} ci rest{'a' if len(amici) == 1 else 'ano'} male: {g.nome} era un amico.", "utente")
+        if era_capitano:
+            self._capitano(s)
+
+    def _avviso_legami(self, cede):
+        """Che cosa succede nello spogliatoio dell'utente se cede questi giocatori."""
+        voci, via = [], {g.id for g in scambi.giocatori(cede)}
+        for g in scambi.giocatori(cede):
+            if g.squadra != self.utente:
+                continue
+            if getattr(self.u, "capitano", None) == g.id:
+                voci.append(f"{g.nome} è il capitano: se va via ne risente tutto lo spogliatoio.")
+            amici = [x.nome for x in self._amici_di(g, self.u) if x.id not in via]
+            if amici:
+                voci.append(f"{g.nome} è amico di {_elenco(amici)}: ci {'resterebbe' if len(amici) == 1 else 'resterebbero'} male.")
+        return voci
 
     # -------------------------------------------- rivali ed ex (LEG142-LEG143)
     def _rivalita(self, a, b):
@@ -3019,6 +3260,7 @@ class Lega:
 
     def _ha_lasciato(self, g, club, come):
         """LEG143: chi ha giocato almeno 2 stagioni in un club se ne ricorda per 2 stagioni."""
+        self._addio(g, self.squadre[club])
         meta = self.fase == "meta_stagione"
         stagioni = {r[0] for r in self.carriere.get(g.id, []) if r[1] == club}
         if len(stagioni) + meta >= rivali.STAGIONI_EX:
@@ -3102,6 +3344,14 @@ class Lega:
             gradimento = self._gradimento(i, sq, giornata)
             media = statistics.fmean(sp.umore(g) for g in s.rosa) if s.rosa else sp.INIZIO
             clima = sp.per_spogliatoio(T.morale[i] if T is not None else 60.0, media)
+            capitano, peso = self._capitano(s)   # LEG163
+            dal_capitano = sp.punti_capitano(sp.umore(self.per_id[capitano]), peso) if capitano is not None else 0.0
+            legami = self._legami(s)   # LEG164
+            if i == self.utente:
+                for a, b in self._rapporti(s)[1]:
+                    if [a, b] not in self.attriti_visti:
+                        self.attriti_visti.append([a, b])
+                        self.notizia(f"{self.per_id[a].nome} e {self.per_id[b].nome} non vanno d'accordo.", "utente")
             distanza = tattica.distanza_obiettivo(sq.get("obiettivo"), posto[i])
             per_ruolo = {}
             for g in sorted(s.rosa, key=lambda g: -g.valore):
@@ -3117,7 +3367,9 @@ class Lega:
                 g.quota_minuti = quota
                 cause = (sp.per_minuti(quota, attesi, g.eta), sp.per_risultati(distanza, giornata),
                          sp.per_contratto(g.stipendio, mercato.stipendio_di_mercato(g), g.esordiente),
-                         sp.per_tecnico(gradimento.get(g.id)), clima, promesse[g.id])
+                         sp.per_tecnico(gradimento.get(g.id)),
+                         clima + (dal_capitano if g.id != capitano else 0.0)
+                         + sp.per_rapporti(*map(len, legami.get(g.id, ((), ())))), promesse[g.id])
                 esito = sp.giornata(g, sp.pesate(sp.carattere(self.seme, g.id), cause))
                 if esito is None:
                     continue
@@ -3646,6 +3898,10 @@ class Lega:
             t = self.squadre[i].tecnico
             tecnico = {"id": t.id, "nome": t.nome, "club": self.nome(i), "club_n": i, "punti": punti[i], "partite": giocate[i]}
         self.premi_mese.append({"s": self.stagione, "mese": nome, "giocatore": giocatore, "tecnico": tecnico})
+        if giocatore or tecnico:
+            miei = [v["nome"] for v in (giocatore, tecnico) if v and v["club_n"] == self.utente]
+            self.trofei.append({"tipo": "mese", "mio": bool(miei), "miei": miei, "mese": nome, "s": self.stagione,
+                                "giocatore": giocatore, "tecnico": tecnico})
         for ruolo, v in (("Giocatore", giocatore), ("Tecnico", tecnico)):
             if v and v["club_n"] == self.utente:
                 self.notizia(f"{ruolo} del mese di {nome}: {v['nome']}, del tuo club.", "utente")
@@ -3722,10 +3978,29 @@ class Lega:
         voci, motivo = self.promesse_possibili(g)
         p = self._promessa_aperta(g.id)
         in_stagione = self.fase in ("stagione", "meta_stagione", "playoff")
-        return {"umore": round(umore), "livello": sp.livello(umore), "chiede": sp.chiede(g), "carattere": [nome, testo],
+        amici, attriti = self._legami(self.u).get(g.id, ((), ()))
+        persone = lambda ids: [{"id": i, "nome": self.per_id[i].nome} for i in ids]
+        return {"capitano": getattr(self.u, "capitano", None) == g.id, "autorita": self._vista_autorita(g),
+                "amici": persone(amici), "attriti": persone(attriti),
+                "umore": round(umore), "livello": sp.livello(umore), "chiede": sp.chiede(g), "carattere": [nome, testo],
                 "cause": cause, "effetto": round(sp.effetto(umore), 1), "promesse": [[k, sp.PROMESSE[k], t] for k, t in voci.items()],
                 "motivo": motivo, "promessa": self._vista_promessa(p) if p else None,
                 "spinta": g.id in self.spinte, "minuti": in_stagione and self.u.tecnico is not None}
+
+    def _vista_autorita(self, g):
+        return sp.livello_autorita(self._autorita(self.u).get(g.id, 0.0))
+
+    def _vista_capitano(self):
+        """LEG163: il capitano dell'utente, che cosa porta ai compagni e chi altro potrebbe avere la fascia."""
+        id_ = getattr(self.u, "capitano", None)
+        voti = self._autorita(self.u)
+        if id_ not in voti:
+            return None
+        g, u = self.per_id[id_], sp.umore(self.per_id[id_])
+        altri = sorted((i for i in voti if i != id_), key=lambda i: -voti[i])[:5]
+        return {"id": id_, "nome": g.nome, "umore": round(u), "livello": sp.livello(u), "autorita": sp.livello_autorita(voti[id_]),
+                "effetto": sp.punti_capitano(u, voti[id_]), "scelto": self.fascia_scelta,
+                "altri": [{"id": i, "nome": self.per_id[i].nome, "autorita": sp.livello_autorita(voti[i])} for i in altri]}
 
     def _vista_promessa(self, p):
         g = self.per_id[p["id"]]
@@ -3741,7 +4016,10 @@ class Lega:
         ordine = sorted(u.rosa, key=sp.umore)
         media = statistics.fmean(sp.umore(g) for g in u.rosa)
         voce = lambda g: {**self.breve(g), "causa": self._testo_causa(sp.causa(g)) if sp.causa(g) else None}
-        return {"media": round(media), "livello": sp.livello(media),
+        coppie = lambda elenco: [[{"id": i, "nome": self.per_id[i].nome} for i in k] for k in elenco]
+        amici, attriti = self._rapporti(u)
+        return {"capitano": self._vista_capitano(), "amici": coppie(amici), "attriti": coppie(attriti),
+                "media": round(media), "livello": sp.livello(media),
                 "scontenti": [voce(g) for g in ordine if sp.umore(g) < sp.SCONTENTO or sp.chiede(g)][:8],
                 "chiedono": sum(sp.chiede(g) for g in u.rosa),
                 "promesse": [self._vista_promessa(p) for p in self.promesse if p["stato"] == "aperta"],
@@ -3931,6 +4209,8 @@ class Lega:
         numero = self._maglia(g)   # LEG149
         if numero is not None:
             d["num"] = numero
+        if g.squadra is not None and getattr(self.squadre[g.squadra], "capitano", None) == g.id:   # LEG163
+            d["cap"] = True
         if g.squadra is not None and sp.chiede(g):   # LEG137: chi chiede la cessione lo sanno tutti
             d["chiede"] = True
         if g.squadra == self.utente:
@@ -4021,6 +4301,8 @@ class Lega:
             d["offerta_anni"] = self.offerte_anni.get(g.id)
             d["durate"] = self._durate_mercato(g)
             d["non_torna"] = g.ex_squadra == self.utente and sp.rifiuta(g)
+            d["interesse"] = self._mercato().interesse.get(g.id, 0)
+            d["risposta"] = self._risposta_svincolato(g)
         return d
 
     def _durate_mercato(self, g):
@@ -4190,7 +4472,8 @@ class Lega:
                 "ruoli": {r: s.conta(r) for r in sd.RUOLI}, "minimi": self.regole.minimi,
                 "formazione": self.formazione(numero),
                 "obiettivo": list(s.direttore.obiettivo) if s.direttore and numero == self.utente else None,
-                "rivali": self.rivali_di(numero)}   # LEG142
+                "rivali": self.rivali_di(numero),   # LEG142
+                "progetto": self._vista_progetto(s), "scelte": self._vista_scelte(s)}   # LEG159, LEG161
 
     # ------------------------------------------------------------ statistiche di sempre
     MIN_PRESENZE_VOTO = 40   # presenze minime per la classifica del voto medio di sempre
@@ -4551,6 +4834,7 @@ class Lega:
                 d["durata"] = mercato.durata(g)
                 d["offerta"] = self.offerte.get(g.id)
                 d["offerta_anni"] = self.offerte_anni.get(g.id)
+                d["interesse"] = self._mercato().interesse.get(g.id, 0)
             if soglie:
                 d["titolare"] = d["stima"] > soglie.get(g.ruolo, -1)
             d["ex"] = g.ex_squadra == self.utente
@@ -4569,6 +4853,7 @@ class Lega:
              "allenamento": self.allenamento_vista() if fase not in self.FASI_SENZA_ALLENAMENTO else None,
              "squadre": len(self.squadre), "notizie": self.notizie[-40:][::-1],
              "da_seguire": list(self.da_seguire), "diretta": list(self.diretta),   # LEG135, LEG134
+             "trofei": list(self.trofei),   # LEG165
              "club_tutti": [{"n": s.numero, **self.club[s.numero]} for s in self.squadre],
              "finestra": getattr(self, "finestra_scambi", None) is not None and fase in self.FASI_SCAMBI,
              "prossima_classe": len(self.prossima_classe) if self.prossima_classe else 0,
@@ -4647,8 +4932,13 @@ class Lega:
         elif fase == "scambi":
             d["scambi"] = self._vista_scambi()
         elif fase == "svincolati":
-            d["offerte"] = [{"id": k, "nome": self.per_id[k].nome, "stipendio": v,
-                             "anni": self.offerte_anni.get(k) or mercato.durata(self.per_id[k])} for k, v in self.offerte.items()]
+            d["mercato"] = self._vista_mercato()
+            interesse = self._mercato().interesse
+            d["offerte"] = [{"id": k, "nome": self.per_id[k].nome, "pos": self.per_id[k].posizione, "stipendio": v,
+                             "anni": self.offerte_anni.get(k) or mercato.durata(self.per_id[k]),
+                             "interesse": interesse.get(k, 0),
+                             "risposta": self._risposta_svincolato(self.per_id[k])} for k, v in self.offerte.items()]
+            d["esito_mercato"] = self.esito_mercato
             d["spazio"] = self._cifra_tetto(self.spazio())
         elif fase == "completamento":
             ruoli, totale = self.mancanti()
@@ -4814,6 +5104,7 @@ def api(comando, argomenti="{}", avanzamento=None):
         }
         if comando in letture:
             return _risposta(letture[comando](), False)
+        L.trofei = []   # LEG165: quelli del comando di prima sono già stati festeggiati
         azioni = {
             "scegli_tecnico": lambda: L.scegli_tecnico(a["id"], a.get("anni")),
             "rinnova_contratto": lambda: L.rinnova_contratto(a["chi"], a.get("anni")),
@@ -4835,6 +5126,8 @@ def api(comando, argomenti="{}", avanzamento=None):
             "offri": lambda: L.offri(a["id"], a["stipendio"], a.get("anni")),
             "ritira_offerta": lambda: L.ritira_offerta(a["id"]),
             "chiudi_mercato": lambda: L.chiudi_mercato(),
+            "giornata_mercato": lambda: L.giornata_mercato(),
+            "dai_fascia": lambda: L.dai_fascia(a["id"]),
             "chiudi_scambi": lambda: L.chiudi_scambi(),
             "accetta_controproposta": lambda: L.accetta_controproposta(a["club"]),
             "rifiuta_controproposta": lambda: L.rifiuta_controproposta(a["club"]),

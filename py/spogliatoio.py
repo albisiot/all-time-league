@@ -1,4 +1,4 @@
-"""Umore dei singoli e promesse (LEG137-LEG138).
+"""Umore dei singoli, promesse, capitano e rapporti tra compagni (LEG137-LEG138, LEG163-LEG164).
 
 - Umore (LEG137): ogni giocatore di un club ha un umore da 0 a 100, che parte da 60. Ogni giornata si sposta di una quota
   verso un bersaglio: 60 più sei cause in punti (minuti, risultati, contratto, tecnico, spogliatoio, promesse), pesate
@@ -6,6 +6,11 @@
   quando torna a 45; sotto 40 per rinnovare chiede di più e sotto 25 non rinnova. Chi cambia club riparte da 60.
 - Promesse (LEG138): solo nel club dell'utente. Al giocatore scontento si può promettere quello che gli interessa: più
   minuti, la cessione, un rinforzo, l'obiettivo. Mantenerla lo rasserena, mancarla lo delude e pesa sui compagni.
+- Capitano (LEG163): in ogni club ha la fascia il compagno con più autorità (carisma, età, stagioni nel club, valore);
+  nel suo club la può dare l'utente. Se sta bene tira su gli altri, se è scontento li tira giù; quando se ne va pesa su
+  tutti.
+- Rapporti (LEG164): certe coppie si trovano bene e, quando l'intesa in campo è cresciuta, diventano amiche; poche non si
+  sopportano. Chi perde un amico ci resta male subito.
 
 L'umore sta sul giocatore (umore, triste, chiede, cause, quota_minuti, club_umore); chi non l'ha mai avuto vale 60. Il
 modulo lavora su numeri e non usa il generatore della partita: i dati li raccoglie gioco.py.
@@ -60,6 +65,26 @@ GARE_MINUTI, GARE_MINIME, QUOTA_PROMESSA = 8, 4, 0.5   # partite giudicate, mini
 PUNTI_PROMESSA = {"aperta": 6.0, "mantenuta": 4.0, "mancata": -10.0}   # nella causa, per la stagione
 SUBITO = {"fatta": 8.0, "mantenuta": 6.0, "mancata": -15.0}            # sull'umore, quando succede
 COMPAGNI = -2.0                 # umore di tutti gli altri per una promessa mancata
+
+
+# ------------------------------------------------------------------ capitano (LEG163)
+PESO_CARISMA = 50.0             # sui circa 110 punti di autorità
+ETA_CAPITANO = (22, 2.5, 25.0)  # punti per ogni anno sopra i 22, fino a 25
+STAGIONI_CAPITANO = (4.0, 16.0) # punti per ogni stagione nel club, fino a 16
+VALORE_CAPITANO = (20.0, 1.5)   # al più forte della rosa, e quanto scende a ogni posto
+LEADER, RISPETTATO = 82.0, 60.0 # autorità da cui trascina il gruppo; da cui è rispettato
+RESTA_CAPITANO = 8.0            # la fascia cambia da sola solo se un altro lo supera di tanto
+SERENO_CAPITANO = 55.0          # umore da cui aiuta i compagni
+PUNTI_CAPITANO = (2.0, -3.0)    # per i compagni: capitano sereno e capitano scontento; la metà se non è un leader
+FASCIA = (3.0, -8.0)            # umore di chi riceve la fascia dall'utente e di chi la perde
+ADDIO_CAPITANO = -2.0           # umore di tutti quando se ne va
+
+# ------------------------------------------------------------------ rapporti (LEG164)
+AFFINITA_AMICI, INTESA_AMICI = 0.90, 50.0
+AFFINITA_ATTRITO = 0.006
+PUNTI_AMICO, MASSIMO_AMICI = 0.7, 2.0
+PUNTI_ATTRITO, MINIMO_ATTRITI = -2.0, -4.0
+ADDIO_AMICO = -3.0              # umore, subito, per ogni amico che se ne va
 
 
 def caso(*parti):
@@ -138,6 +163,55 @@ def per_tecnico(intesa):
 
 def per_spogliatoio(morale, media):
     return PESO_MORALE * (morale - 60.0) + PESO_CLIMA * (media - INIZIO)
+
+
+def impronta(*parti):
+    """Un numero fisso tra 0 e 1 per queste parole: più svelto di un generatore."""
+    return zlib.crc32(":".join(map(str, parti)).encode()) / 2 ** 32
+
+
+def autorita(seme, g, posto, stagioni):
+    """LEG163: quanto il gruppo ascolta un giocatore. posto: nella rosa per valore (da 0); stagioni: già passate nel club."""
+    eta0, per_anno, massimo = ETA_CAPITANO
+    return (PESO_CARISMA * impronta(seme, "carisma", g.id) + min(massimo, max(0.0, per_anno * (g.eta - eta0)))
+            + min(STAGIONI_CAPITANO[1], STAGIONI_CAPITANO[0] * stagioni)
+            + max(0.0, VALORE_CAPITANO[0] - VALORE_CAPITANO[1] * posto))
+
+
+def livello_autorita(a):
+    return "trascina il gruppo" if a >= LEADER else "rispettato" if a >= RISPETTATO else "poco ascoltato"
+
+
+def scegli_capitano(voti, attuale=None):
+    """voti: id -> autorità. Il capitano di adesso resta finché un altro non lo supera di RESTA_CAPITANO."""
+    if not voti:
+        return None
+    primo = max(voti, key=lambda i: (voti[i], i))
+    return attuale if attuale in voti and voti[primo] < voti[attuale] + RESTA_CAPITANO else primo
+
+
+def punti_capitano(u, a):
+    """Punti per i compagni, dall'umore e dall'autorità del capitano."""
+    p = PUNTI_CAPITANO[0] if u >= SERENO_CAPITANO else PUNTI_CAPITANO[1] if u < SCONTENTO else 0.0
+    return p if a >= LEADER else p / 2
+
+
+def affini(seme, ids):
+    """LEG164: le coppie che possono diventare amiche e quelle che non si sopportano: [(a, b)], [(a, b)]."""
+    amiche, nemiche = [], []
+    ids = sorted(ids)
+    for x, a in enumerate(ids):
+        for b in ids[x + 1:]:
+            v = impronta(seme, "affinita", a, b)
+            if v >= AFFINITA_AMICI:
+                amiche.append((a, b))
+            elif v < AFFINITA_ATTRITO:
+                nemiche.append((a, b))
+    return amiche, nemiche
+
+
+def per_rapporti(amici, attriti):
+    return min(MASSIMO_AMICI, PUNTI_AMICO * amici) + max(MINIMO_ATTRITI, PUNTI_ATTRITO * attriti)
 
 
 def pesate(quale, cause):

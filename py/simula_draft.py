@@ -1252,7 +1252,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
     con_scambi = regole.mercato and regole.scambi_computer
     valore_tetto = scambi.tetto_corrente(squadre, regole.margine_tetto) if regole.mercato else math.inf
     for s in squadre:
-        s.scelte = scambi.nuove_scelte(s.numero, regole.giri_annuali)
+        s.scelte = scambi.nuove_scelte(s.numero, regole.giri_annuali, 1)   # LEG161
     avido = next(s for s in squadre if s.numero == regole.scambi_avido) if regole.scambi_avido is not None else None
     esclusi_scambi = {avido.numero} if avido is not None else set()
     finestra_meta = {}
@@ -1287,7 +1287,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             for g in s.rosa:
                 g.bloccato = False
         prima = {s.numero: [g.id for g in s.rosa] for s in squadre}
-        scambi.prevedi(squadre, parziale)
+        scambi.prevedi(squadre, parziale, esclusi_scambi)
         scambi.prepara_inserimento(squadre, intesa_inserimento, 0.5)   # LEG103: resta mezza stagione
         if salute:
             scambi.segna_assenze(squadre, salute, len(squadre) - 1)
@@ -1422,7 +1422,7 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             cn.osservatori(squadre, classe, liberi, priorita_osservatori(squadre, regole))
         candidati = Candidati(classe, chiave_candidati(regole))
         scelte = 0
-        proprietario = scambi.proprietari(squadre)   # LEG94: chi possiede la scelta la usa
+        proprietario = scambi.proprietari(squadre, numero_stagione)   # LEG94: chi possiede la scelta la usa
         stagione["scelte_scambiate"] = sum(o != s.numero for (o, _), s in proprietario.items())
         for giro in range(1, regole.giri_annuali + 1):
             for s in ordine:
@@ -1434,15 +1434,14 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
                         mercato.contratto_esordiente(g, chi, scelte, regole.giri_annuali * len(ordine))
         stagione["scelte"] = scelte
         liberi += candidati.rimasti()
-        for s in squadre:
-            s.scelte = scambi.nuove_scelte(s.numero, regole.giri_annuali)
+        scambi.rinnova_scelte(squadre, regole.giri_annuali, numero_stagione)
         scambi.prepara_inserimento(squadre, intesa_inserimento)   # LEG103: per scambi e svincolati
         if con_scambi:   # LEG91: finestra degli scambi tra i club del computer
-            scambi.prevedi(squadre)
+            scambi.prevedi(squadre, senza=esclusi_scambi)
             fatti = scambi.tra_computer(squadre, valore_tetto, rnd, esclusi=esclusi_scambi)
             stagione["scambi_computer"]["estate"] = statistiche_scambi(fatti, squadre)
         if regole.mercato and avido is not None:  # finestra degli scambi (LEG78, prova LEG81)
-            scambi.prevedi(squadre)
+            scambi.prevedi(squadre, senza=esclusi_scambi)
             stagione["scambi"] = scambi.avido(avido, squadre, valore_tetto, regole, rnd)
         if regole.mercato:
             liberi = mercato.mercato_svincolati(
