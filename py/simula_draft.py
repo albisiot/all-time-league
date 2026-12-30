@@ -360,14 +360,18 @@ def bisogno_posizione(g, copertura, regole):
     return max([manca(g.posizione)] + [0.5 * manca(p) for p in g.secondarie])
 
 
+def mancanza(squadra, g, regole, copertura):
+    """Quanto serve al club: i bonus per ruolo e posizione scoperti."""
+    manca = max(0, regole.obiettivo[g.ruolo] - squadra.conta(g.ruolo)) / regole.obiettivo[g.ruolo]
+    peso = squadra.direttore.peso_bisogni() if squadra.direttore else 1.0
+    return peso * (regole.bonus_bisogno * manca + regole.bonus_posizione * bisogno_posizione(g, copertura, regole))
+
+
 def punteggio(squadra, g, regole, rnd, copertura, errore=None):
-    """Valutazione del club: valore stimato più i bonus per ruolo e posizione scoperti."""
-    mancanza = max(0, regole.obiettivo[g.ruolo] - squadra.conta(g.ruolo)) / regole.obiettivo[g.ruolo]
+    """Valutazione del club: valore stimato più quanto gli serve."""
     if errore is None and not regole.conoscenza:
         errore = regole.errore_stima
-    peso = squadra.direttore.peso_bisogni() if squadra.direttore else 1.0
-    return (squadra.stima(g, rnd, errore)
-            + peso * (regole.bonus_bisogno * mancanza + regole.bonus_posizione * bisogno_posizione(g, copertura, regole)))
+    return squadra.stima(g, rnd, errore) + mancanza(squadra, g, regole, copertura)
 
 
 # ---------------------------------------------------------------- tecnici
@@ -1459,6 +1463,10 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         scelte = 0
         proprietario = scambi.proprietari(squadre, numero_stagione)   # LEG94: chi possiede la scelta la usa
         stagione["scelte_scambiate"] = sum(o != s.numero for (o, _), s in proprietario.items())
+        if regole.conoscenza:   # LEG177
+            cn.provini(squadre, classe, [proprietario.get((s.numero, giro), s).numero
+                                         for giro in range(1, regole.giri_annuali + 1) for s in ordine],
+                       len(squadre), priorita_osservatori(squadre, regole))
         for giro in range(1, regole.giri_annuali + 1):
             for s in ordine:
                 chi = proprietario.get((s.numero, giro), s)

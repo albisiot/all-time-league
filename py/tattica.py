@@ -84,6 +84,22 @@ def marcatura(noi, loro):
             "marcatore": max(marcatori)[1], "costa": MARCA_COSTO}
 
 
+# ------------------------------------------------------------------ chi calcia (LEG174) e finali di gara (LEG175)
+# Li sceglie solo l'utente, per il suo club: per gli altri, e per chi non dice niente, decide il tecnico.
+CALCI = {"rigori": "CAL050", "punizioni": "CAL049"}   # chi calcia: la capacità che conta
+# Finali: logit in più in attacco e in difesa. In parità si moltiplicano per la prudenza del motore (PAREGGIO, meno nei
+# supplementari). None = come fa il tecnico. Tarati il 30/12/2026: tra squadre pari valgono quanto il tecnico (entro
+# 0,03 punti a partita); chi è più forte guadagna qualcosa a giocarsela, chi è più debole a difendersi, e cambia la differenza reti.
+FINALI = {"sotto": {None: (0.12, -0.08), "avanti": (0.35, -0.45), "ordine": (0.0, 0.10)},       # dal 60' se si perde
+          "sopra": {None: (-0.12, 0.15), "gioca": (0.20, 0.13), "chiudi": (-0.50, 0.24)},       # dal 70' se si vince
+          "pari": {None: (-1.0, 1.0), "vinci": (0.0, 0.0), "tieni": (-5 / 3, 5 / 3)}}            # dal 72' in parità
+
+
+def finale(scelte, quando):
+    voci = FINALI[quando]
+    return voci.get(scelte.get(quando), voci[None])
+
+
 def errore_stima(allenatore):
     return ERRORE_STIMA * (1.3 - allenatore.comp["analisi"] / 100)
 

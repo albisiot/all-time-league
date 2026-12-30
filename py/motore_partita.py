@@ -725,6 +725,7 @@ class InCampo:
         self.mod_att = self.mod_def = 0.0
         self.extra = self.spinta = 0.0   # LEG116-LEG118: morale (logit su attacco e difesa) e approccio
         self.approccio = None
+        self.calci, self.finali = {}, {}   # LEG174-LEG175: chi calcia e che cosa fare nel finale, se lo ha detto l'utente
         self.stile()
 
     def adesione(self, ad, s):
@@ -820,8 +821,8 @@ class InCampo:
         self.gk_org = por.base.get("POR010", 50.0) - 70
         self.p_lancio_gk = 0.12 if por.compito == "CMP14" else 0.0
         movimento = [g for g in self.campo if g.pos != "POR"] or self.campo
-        self.rigorista = max(movimento, key=lambda g: g.base.get("CAL050", 0))
-        self.punizionista = max(movimento, key=lambda g: g.base.get("CAL049", 0))
+        self.rigorista = self.calcia("rigori", movimento)
+        self.punizionista = self.calcia("punizioni", movimento)
         self.battitore = max(movimento, key=lambda g: g.base.get("CAL051", 0))
         # superiorità numerica: quanti giocatori occupano ogni fascia, il centrocampo e l'area
         self.n_lato = {l: sum(1 for g in self.campo if g.lato == l and g.pos != "POR") for l in ("sx", "dx")}
@@ -850,6 +851,12 @@ class InCampo:
                 ("combinazione", 0.6 + 0.6 * (1 - f["verticalita"] / 100) + 0.3 * f["costruzione"] / 100),
                 ("lungo", max(0.10, 0.26 + 0.40 * (lungo - 70) / 30)))
         self.canali_centro = self._cumula(pesi)
+
+    def calcia(self, quale, movimento):
+        """LEG174: chi l'utente ha scelto, se è in campo; altrimenti il più bravo tra chi c'è."""
+        voluto = self.calci.get(quale)
+        return (next((g for g in movimento if g.s.id == voluto), None)
+                or max(movimento, key=lambda g: g.base.get(tattica.CALCI[quale], 0)))
 
     @staticmethod
     def _cumula(pesi):
@@ -1242,12 +1249,15 @@ class Partita:
             att = dif = S.bonus_tecnico + S.extra
             att, dif = att + S.spinta, dif - S.spinta   # LEG116: approccio della partita
             if m >= 60 and diff < 0:
-                att, dif = att + 0.12, dif - 0.08
+                a, d = tattica.finale(S.finali, "sotto")   # LEG175
+                att, dif = att + a, dif + d
             if m >= 70 and diff > 0:
-                att, dif = att - 0.12, dif + 0.15
+                a, d = tattica.finale(S.finali, "sopra")
+                att, dif = att + a, dif + d
             if m >= PAREGGIO[0] and diff == 0:  # pareggio nel finale: nessuno vuole perdere
                 prudenza = PAREGGIO[1] if self.tempo <= 2 else PAREGGIO_SUPPLEMENTARI
-                att, dif = att - prudenza, dif + prudenza
+                a, d = tattica.finale(S.finali, "pari")
+                att, dif = att + a * prudenza, dif + d * prudenza
             if self.tempo >= 2 and getattr(S, "diff_intervallo", 1) <= 0:
                 lett = 0.15 * (S.all.comp["lettura"] - 70) / 30
                 att, dif = att + lett, dif + lett
@@ -1381,7 +1391,8 @@ class Partita:
         """Rigori dopo i 90 minuti o i supplementari (LEG59, LEG83): 5 per squadra, poi a oltranza; tirano i giocatori in campo, i più bravi
         prima; ogni tiro come un rigore in partita, senza vantaggio di casa."""
         rnd = self.rnd
-        tiratori = {S: sorted(S.campo, key=lambda g: -g.v(TIRO_CAP["rigore"])) for S in (self.casa, self.ospite)}
+        tiratori = {S: sorted(S.campo, key=lambda g: (g.s.id != S.calci.get("rigori"), -g.v(TIRO_CAP["rigore"])))
+                    for S in (self.casa, self.ospite)}   # LEG174: comincia chi ha scelto l'utente
 
         def tira(A, D, k):
             t = tiratori[A][k % len(tiratori[A])]
@@ -1458,6 +1469,7 @@ def gioca_partita(nome_casa, form_casa, all_casa, nome_ospite, form_ospite, all_
                 S.spinta = x.get("spinta", 0.0)
                 S.extra = K * x.get("morale", 0.0)
                 S.approccio = x.get("approccio")
+                S.calci, S.finali = x.get("calci") or {}, x.get("finali") or {}   # LEG174-LEG175
     if andata:
         casa.andata, ospite.andata = andata
     partita = Partita(casa, ospite, seme, registro)
@@ -2168,6 +2180,9 @@ class Campionato:
             scelto = (self.squadre[i].get("piani_avv") or {}).get(b if i == a else a)   # LEG173
             x = tattica.piano_partita(self.squadre[i]["allenatore"], d, self.rnd, scelto and scelto.get("approccio"))
             x["morale"] = tattica.effetto_morale(T.morale[i])
+            for voce in ("calci", "finali"):   # LEG174-LEG175: solo il club dell'utente
+                if self.squadre[i].get(voce):
+                    x[voce] = self.squadre[i][voce]
             T.approcci[i] = x
             k = T.conteggi
             k["partite"] += 1

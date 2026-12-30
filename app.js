@@ -201,9 +201,9 @@ function vaiA(pos) {
   ({ scheda, rosaClub = rosaClub, sezioneLega = sezioneLega, sezioneSempre = sezioneSempre, sezioneMercato = sezioneMercato, vistaStoria = vistaStoria } = JSON.parse(pos));
 }
 // Filtri e scelte dentro le pagine: non sono pagine a sé, ma tornando si ritrovano
-const leggiScelte = () => JSON.stringify({ filtro, filtroMercato, filtroMovimenti, sempreGiocatori, clubTabellone, vistaCalendario, meseCalendario });
+const leggiScelte = () => JSON.stringify({ ordini, filtro, filtroMercato, filtroMovimenti, sempreGiocatori, clubTabellone, vistaCalendario, meseCalendario });
 function rimettiScelte(testo) {
-  ({ filtro, filtroMercato, filtroMovimenti, sempreGiocatori, clubTabellone, vistaCalendario, meseCalendario } = JSON.parse(testo));
+  ({ ordini, filtro, filtroMercato, filtroMovimenti, sempreGiocatori, clubTabellone, vistaCalendario, meseCalendario } = JSON.parse(testo));
 }
 // Ogni cambio di pagina parte da un tocco: scorrimento e scelte si leggono lì, prima che il tocco li cambi
 document.addEventListener("click", () => { altoPagina = window.scrollY; sceltePagina = leggiScelte(); }, true);
@@ -774,7 +774,7 @@ function passoGuidato() {
     fine_stagione: ["La stagione è finita", "Leggi com'è andata e apri il resoconto: dice chi è cresciuto e chi conviene tenere. Poi comincia l'estate, un passo alla volta."],
     tecnico: ["Estate, passo 1: il tecnico", "Se ti è piaciuto confermalo, rinnovando chi ha il contratto scaduto. Altrimenti scegline un altro tra i liberi."],
     rinnovi: ["Estate, passo 2: i contratti", "Tieni prima i più forti e i giovani. Guarda quanto resta nel tetto ingaggi: ti servirà anche per gli svincolati."],
-    draft: ["Estate, passo 3: il draft", "Arrivano i ragazzi. Costano poco e crescono con gli anni: scegli chi può diventare forte, non chi lo è già."],
+    draft: ["Estate, passo 3: il draft", "Arrivano i ragazzi. Costano poco e crescono con gli anni: scegli chi può diventare forte, non chi lo è già. Prima di cominciare ne puoi vedere 6 da vicino con i provini."],
     scambi: ["Estate, passo 4: gli scambi", "Tocca uno dei tuoi e «Cerca offerte» per sentire tutta la lega. Le offerte che vedi sono già valide. Se non ti serve niente, vai avanti."],
     svincolati: ["Estate, passo 5: gli svincolati", "Fai qualche offerta e vai avanti di una giornata: ognuno ti dice che cosa gli manca per firmare. Tieni un secondo nome per ogni ruolo."],
     completamento: ["Estate, passo 6: completa la rosa", "Servono almeno 18 giocatori e i minimi per ruolo. Poi comincia la seconda stagione, e da lì vai da solo."],
@@ -997,10 +997,21 @@ function filtriElenco(ammessi = null) {
       data-azione="filtro-pos" data-pos="${p}" ${ammessi && p && !ammessi.includes(RUOLO_POS[p]) ? "disabled" : ""}>${p || "Tutti"}</button>`).join("")}</div>
     <div class="cerca"><input id="cerca" placeholder="Cerca per nome" value="${esc(filtro.testo)}">
       <select id="ordine"><option value="stima" ${filtro.ordine === "stima" ? "selected" : ""}>Stima</option>
+      <option value="potenziale" ${filtro.ordine === "potenziale" ? "selected" : ""}>Potenziale</option>
       <option value="pubblico" ${filtro.ordine === "pubblico" ? "selected" : ""}>Notorietà</option>
       <option value="eta" ${filtro.ordine === "eta" ? "selected" : ""}>Età</option></select></div>
     <div id="elenco" class="lista"><div class="vuoto">Carico…</div></div>`;
 }
+
+// LEG179: gli ordini delle liste che la pagina ha già tutte: rosa, classe del prossimo draft, provini
+const ORDINI = { ruolo: "ruolo", noti: "notorietà", posto: "posto atteso", stima: "stima", potenziale: "potenziale", eta: "età", stipendio: "stipendio" };
+let ordini = { rosa: "ruolo", classe: "noti", provini: "posto" };
+const CONFRONTI = { stima: (a, b) => b.stima - a.stima, eta: (a, b) => a.eta - b.eta || b.stima - a.stima, stipendio: (a, b) => b.stip - a.stip,
+  potenziale: (a, b) => (a.pot == null) - (b.pot == null) || (b.pot ?? b.stima) - (a.pot ?? a.stima) || b.stima - a.stima };   // prima chi può ancora crescere
+const inOrdine = (lista, dove) => (CONFRONTI[ordini[dove]] ? lista.slice().sort(CONFRONTI[ordini[dove]]) : lista);
+const sceltaOrdine = (dove, voci) => `<div class="ordina"><label for="ordine-${dove}">In ordine di</label><select id="ordine-${dove}" data-ordina="${dove}">
+    ${voci.map((k) => `<option value="${k}" ${ordini[dove] === k ? "selected" : ""}>${ORDINI[k]}</option>`).join("")}</select></div>`;
+const potenziale = (g) => (g.pot != null ? `<small class="pot">può arrivare a ${g.pot}</small>` : "");
 
 // Intesa con il tecnico (MOT023): punti di valore in ogni partita, da -4 a +0,5; stessi gradini di gioco.py
 const giudizioIntesa = (x) => (x >= 0.25 ? "ottima" : x >= -0.5 ? "buona" : x >= -1.5 ? "discreta" : "scarsa");
@@ -1015,13 +1026,14 @@ function voceGiocatore(g, destra = null) {
   const extra = [g.cap ? '<span class="etichetta gialla">capitano</span>' : "", g.titolare ? '<span class="etichetta verde">titolare</span>' : "",
     g.interesse ? `<span class="etichetta">${loCercano(g.interesse)}</span>` : "", g.tagliato ? '<span class="etichetta rossa">tagliato da te</span>' : g.ex ? '<span class="etichetta gialla">tuo ex</span>' : "",
     g.club === stato.utente ? etichettaIndicazione(g.id) : "",
+    g.prev ? `<span class="etichetta">previsto ${g.prev}°</span>` : "", g.prov ? '<span class="etichetta verde">provino fatto</span>' : "",
     g.offerta ? `<span class="etichetta verde">offerta ${num(g.offerta)}</span>` : "", "per_tecnico" in g ? "" : etichettaIncedibile(g.id), etichettaUmore(g),   // nell'elenco degli incedibili c'è già il perché
     g.piano ? `<span class="etichetta">${esc(g.piano)}</span>` : ""].join("");
   return `<button class="voce" data-giocatore="${esc(g.id)}">${posB(g.pos)}
     <div class="corpo"><div class="nome">${g.num != null && g.club === stato.utente ? `<span class="n-maglia">${g.num}</span> ` : ""}${esc(g.nome)} ${fasciaB(g.fascia)}${seguito(g.id)}</div>
       <div class="dett">${g.intesa != null ? `${intesaB(g.intesa)} ` : ""}${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${esc(g.naz || "—")} · conoscenza ${g.con}</div>
       ${inf || extra ? `<div class="etichette-voce">${inf}${extra}</div>` : ""}</div>
-    <div class="valore">${destra ?? `${g.min}–${g.max}<small>stima</small>`}</div></button>`;
+    <div class="valore">${destra ?? `${g.min}–${g.max}<small>stima</small>${potenziale(g)}`}</div></button>`;
 }
 
 const loCercano = (n) => (n ? `lo cerca${n === 1 ? "" : "no"} ${tanti(n, "club", "club")}` : "non lo cerca nessuno");   // LEG157
@@ -1036,7 +1048,7 @@ async function caricaElenco() {
     const r = await chiama("elenco", args);
     if (mia !== richiestaElenco || !$("#elenco")) return;
     $("#elenco").innerHTML = r.giocatori.length ? aPezzi(r.giocatori.map((g) => voceGiocatore(g,
-      g.richiesta != null ? `${g.min}–${g.max}<small>chiede ~${num(g.richiesta)}</small>` : null)))
+      g.richiesta != null ? `${g.min}–${g.max}<small>chiede ~${num(g.richiesta)}</small>${potenziale(g)}` : null)))
       + (r.totale > r.giocatori.length ? `<p class="tenue piccolo centro">Primi ${r.giocatori.length} di ${r.totale}: usa i filtri.</p>` : "")
       : `<div class="vuoto">Nessun giocatore</div>`;
   } catch (e) { avviso(e.message); }
@@ -1053,8 +1065,9 @@ function ufficioDraft() {
   const d = stato.draft;
   const annuale = d.tipo === "annuale";
   const titolo = annuale ? "Draft annuale" : "Draft iniziale";
+  const bottonePrevisto = annuale ? '<button class="bottone secondario piccolo" data-azione="previsto">Draft previsto</button>' : "";
   const ultime = `<h3>Ultime scelte</h3><div class="carta">${d.ultime.map(([k, club, nome, pos]) => `<div class="piccolo">${k}. ${esc(club)} — ${nome ? `${esc(nome)} <span class="tenue">${pos}</span>` : "passa"}</div>`).join("") || '<span class="tenue">Nessuna</span>'}
-      <div class="bottoni"><button class="bottone secondario piccolo" data-azione="tabellone">Tabellone di tutte le scelte</button></div></div>`;
+      <div class="bottoni"><button class="bottone secondario piccolo" data-azione="tabellone">Tabellone di tutte le scelte</button>${bottonePrevisto}</div></div>`;
   const mie = d.mie.length ? `Le tue prossime scelte: n. ${d.mie.join(", ")}.` : "Non hai altre scelte.";
   if (!d.avviato) {
     const coperta = annuale && d.lotteria && !lotteriaVista(d.lotteria);   // LEG130: prima l'estrazione
@@ -1064,7 +1077,7 @@ function ufficioDraft() {
         <p class="tenue piccolo">${annuale ? "Le scelte segnate con «da» sono passate di mano con uno scambio. " : ""}Quando cominci, il draft va avanti una scelta alla volta e si ferma sempre al tuo turno.</p>
         <div class="bottoni"><button class="bottone" data-azione="avvia-draft">Inizia il draft</button>
           <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button></div></div>
-      ${annuale && d.lotteria ? cartaLotteria(d.lotteria, !coperta) : ""}${coperta ? "" : gruppo("", [rigaMercato()])}${righePareri()}
+      ${annuale && d.lotteria ? cartaLotteria(d.lotteria, !coperta) : ""}${d.provini && !coperta ? cartaProvini(d.provini, bottonePrevisto) : ""}${coperta ? "" : gruppo("", [rigaMercato()])}${righePareri()}
       ${coperta ? "" : `<div id="tabellone"><div class="vuoto">Carico l'ordine…</div></div>`}`;
   }
   if (!d.tocca) {
@@ -1075,7 +1088,7 @@ function ufficioDraft() {
           <button class="bottone secondario" data-azione="avanza-draft" data-modo="fino_a_me">${d.mie.length ? "Fino alla mia scelta" : "Fino alla fine"}</button>
           <button class="bottone secondario" data-azione="avanza-calma">Avanza tutto con calma</button>
           <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button>`}</div></div>
-      ${gruppo("", [rigaMercato()])}${righePareri()}${ultime}`;
+      ${gruppo("", [rigaGiovani(), rigaMercato()])}${righePareri()}${ultime}`;
   }
   return `<div class="carta evidenza"><h2>${titolo}: tocca a te</h2>
       <p>Scelta <b>${d.scelta}</b> di ${d.totale} · giro ${d.giro}${d.posti != null ? ` · ti mancano ${d.posti} giocatori` : ""}</p>
@@ -1084,8 +1097,66 @@ function ufficioDraft() {
       Osservatori: ${stato.incarichi} incarichi (ogni incarico restringe la stima di un giocatore)${stato.staff && stato.staff.osservatore ? `; il tuo capo osservatore rende di più in ${esc(stato.staff.osservatore.specialita)}` : ""}.</p>
       <div class="bottoni"><button class="bottone secondario" data-azione="scelta-auto">Scegli per me</button>
         <button class="bottone secondario" data-azione="completa-draft">Completa il draft</button></div></div>
-    ${gruppo("", [rigaMercato()])}${righePareri()}${filtriElenco(d.ammessi)}
+    ${gruppo("", [rigaGiovani(), rigaMercato()])}${righePareri()}${filtriElenco(d.ammessi)}
     ${ultime}`;
+}
+
+// LEG176: chi hai scelto al draft è già in rosa, ma fino all'inizio della stagione puoi non farlo firmare
+function rigaGiovani() {
+  const xs = stato.scelti_draft || [];
+  return xs.length > 0 && tendina("giovani", `<h3>I giovani che hai scelto</h3>
+    <p class="piccolo">Firmano da soli. Se uno non ti serve più puoi rinunciare: nel monte non resta niente, diventa svincolato e fino all'estate dopo non lo puoi prendere.</p>
+    <div class="lista">${xs.map((g) => `<div class="voce toccabile" data-giocatore="${esc(g.id)}">${posB(g.pos)}<div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}</div>
+        <div class="dett">${g.eta} anni · ${num(g.stip)} × ${stagioni(g.anni)}</div></div>
+      <div class="valore">${g.min}–${g.max}${potenziale(g)}<button class="bottone secondario piccolo" data-azione="rinuncia" data-id="${esc(g.id)}">Rinuncia</button></div></div>`).join("")}</div>`,
+  xs.length === 1 ? esc(xs[0].nome) : tanti(xs.length, "giovane", "giovani"));
+}
+
+// LEG177: i provini prima del draft
+const cartaProvini = ([fatti, inviti], altro) => `<div class="carta"><h3 style="margin-top:0">Provini</h3>
+    <p class="piccolo">${fatti < inviti ? `Prima di cominciare puoi vedere da vicino ${inviti} giovani: la loro stima si stringe.${fatti ? ` Ne hai già visti ${fatti}.` : ""} Gli inviti che non usi li fanno gli osservatori quando parte il draft.`
+      : `Hai visto da vicino ${inviti} giovani: le loro stime ora sono più strette.`}</p>
+    <div class="bottoni"><button class="bottone secondario piccolo" data-azione="provini">${fatti < inviti ? `Scegli chi invitare (${inviti - fatti})` : "Rivedi i provini"}</button>${altro}</div></div>`;
+function htmlProvini(p) {
+  const voce = (g, destra, dett = "") => `<div class="voce toccabile" data-giocatore="${esc(g.id)}">${posB(g.pos)}<div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${seguito(g.id)}</div>
+      <div class="dett">${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${dett || `atteso ${g.posto}°`}</div></div><div class="valore">${g.min}–${g.max}${potenziale(g)}${destra}</div></div>`;
+  const vengono = p.giovani.filter((g) => g.viene), altri = p.giovani.filter((g) => !g.viene);
+  return `<p class="piccolo">${p.aperti ? `${p.rimasti ? `Puoi invitare ancora <b>${tanti(p.rimasti, "giovane", "giovani")}</b>.` : "Hai usato tutti gli inviti."} ${p.prima_scelta ? `La tua prima scelta è la n. ${p.prima_scelta}` : "Non hai scelte"}${altri.length ? `: chi si aspetta di essere preso tra i primi ${p.dal - 1} non viene` : ""}.`
+    : "I provini si fanno d'estate, prima che cominci il draft."}</p>
+    ${p.aperti && p.rimasti && vengono.length ? '<div class="bottoni" style="margin-bottom:12px"><button class="bottone secondario" data-azione="provini-staff">Fai scegliere agli osservatori</button></div>' : ""}
+    ${p.fatti.length ? `<h3>Già visti</h3><div class="lista">${p.fatti.map((g) => voce(g, "", `prima ${g.prima[0]}–${g.prima[1]}`)).join("")}</div>` : ""}
+    ${vengono.length ? `<div class="testa-lista"><h3>${p.rimasti ? "Chi puoi invitare" : "Gli altri"}</h3>${sceltaOrdine("provini", ["posto", "stima", "potenziale", "eta"])}</div>
+      <div class="lista">${aPezzi(inOrdine(vengono, "provini").map((g) => voce(g, p.rimasti ? `<button class="bottone piccolo" data-azione="provino" data-id="${esc(g.id)}">Invita</button>` : "")), 25)}</div>` : ""}
+    ${altri.length ? `<h3>Non vengono</h3><div class="lista">${aPezzi(altri.map((g) => voce(g, "")), 5)}</div>` : ""}`;
+}
+async function mostraProvini() {
+  const p = await perFoglio("provini");
+  if (p) apriFoglio(`<h2>Provini</h2><div id="provini">${htmlProvini(p)}</div>`);
+}
+// L'elenco dei provini può stare in un foglio coperto dalla scheda di un giovane: si aggiorna anche lì
+async function rifaiProvini() {
+  const p = await chiama("provini");
+  for (const dove of [document, ...fogliSotto.map((f) => f.nodi)]) {
+    const el = dove.querySelector("#provini");
+    if (el) el.innerHTML = htmlProvini(p);
+  }
+}
+
+// LEG178: il draft previsto
+function htmlPrevisto(p, quanti = 100) {
+  if (!p.righe.length) return '<p class="tenue piccolo">Il primo draft previsto esce prima del campionato, poi si rifà alla fine di ogni mese.</p>';
+  const e = p.esito, s = p.scorso, conto = (x) => `${tanti(x.giuste, "scelta indovinata", "scelte indovinate")} su ${x.fatte}, e ${x.nel_giro} dei giovani previsti ${x.nel_giro === 1 ? "è uscito" : "sono usciti"} al primo giro`;
+  return `${e ? `<p class="piccolo">Finora: ${conto(e)}.</p>` : ""}<div class="lista">${aPezzi(p.righe.map((r) => `<button class="voce ${r.club === stato.utente ? "mia" : ""}" data-giocatore="${esc(r.id)}"><b class="posto">${r.k}°</b>${posB(r.pos)}
+      <div class="corpo"><div class="nome">${esc(r.nome)}</div><div class="dett a-capo">${pallino(r.colori)}${esc(r.nome_club)}${r.da ? ` <span class="tenue">(da ${esc(r.da)})</span>` : ""}</div>
+        ${r.vero ? `<div class="etichette-voce">${r.vero[0] === r.id ? '<span class="etichetta verde">indovinata</span>' : `<span class="etichetta">scelto ${esc(r.vero[1])}${r.vero[2] ? ` · ${r.vero[2]}` : ""}</span>`}</div>` : ""}</div>
+      <div class="valore"><small>${r.eta} anni</small><small>${r.nuovo ? '<span class="t-verde">nuovo</span>' : frecciaPosti(r.mossa)}</small></div></button>`), quanti)}</div>
+    <p class="tenue piccolo">${p.definitivo ? "Con l'ordine vero delle scelte." : "L'ordine è quello che ci sarebbe con la classifica di adesso, o con la classifica di forza se il campionato non è cominciato."}
+      Lo scrivono gli esperti: conoscono la fama dei giovani, i ruoli che mancano ai club e qualche voce. Sbagliano spesso, e non cambia niente nella lega.${s ? ` Nel draft della stagione ${s.stagione}: ${conto(s)}.` : ""}</p>`;
+}
+const uscitaPrevisto = (p) => (!p.nome ? "" : p.nome === "oggi" ? " · a oggi" : p.nome.startsWith("prima") ? ` · ${p.nome}` : ` · fine ${p.nome}`);
+async function mostraPrevisto() {
+  const p = await perFoglio("previsto");
+  if (p) apriFoglio(`<h2>Draft previsto${esc(uscitaPrevisto(p))}</h2>${htmlPrevisto(p)}`);
 }
 
 // Tabellone del draft: ordine per giri, scelte fatte, le tue in evidenza (LEG122-LEG123)
@@ -1171,6 +1242,11 @@ function aggiornaVerso() {
 }
 document.addEventListener("change", (ev) => {
   if (ev.target.id === "m-dim") aggiornaVerso();
+  if (ev.target.dataset.ordina) {
+    ordini[ev.target.dataset.ordina] = ev.target.value;
+    if (ev.target.closest("#provini")) rifaiProvini().catch((e) => avviso(e.message)); else disegna();
+  }
+  if (ev.target.dataset.calcia) azione("scegli_calcia", { quale: ev.target.dataset.calcia, id: ev.target.value || null }, null, true).then((s) => s && mostraCalci(true));
   if (ev.target.id === "opz-diretta") localStorage.setItem(CHIAVE_DIRETTA, ev.target.checked ? "si" : "no");
   if (ev.target.id === "n-tetto") $("#n-tetto-libero").hidden = ev.target.value !== "Personalizzato";   // la cifra scelta a mano
   if (ev.target.id === "n-squadre") {
@@ -1295,10 +1371,49 @@ function cartaTattica() {
       ${t.piano ? `<h3>Prossima partita: ${esc(t.piano.nome)}</h3><p class="piccolo">${pianoInBreve(t.piano)}</p>
         <div class="bottoni"><button class="bottone secondario piccolo" data-azione="prepara">Prepara la partita</button></div>` : ""}
       ${t.indicazioni.length ? `<h3>Chi gioca</h3>${elencoIndicazioni(t.indicazioni)}` : ""}
+      ${t.calci && inPartita() ? `<h3>Rigori, punizioni e finali</h3><p class="piccolo">${calciInBreve(t.calci)}</p>
+        <div class="bottoni"><button class="bottone secondario piccolo" data-azione="calci">Scegli chi calcia e come finire</button></div>` : ""}
       <h3>Priorità della prossima partita</h3>${sceltaPriorita(t.priorita, false)}
       ${stato.fase === "playoff" ? '<p class="tenue piccolo">Nei playoff si parte da massima, come fanno tutti i club; la scelta vale per una partita.</p>' : ""}
       ${stato.coppa_viva ? `<h3>Priorità in coppa</h3>${sceltaPriorita(t.priorita_coppa, true)}<p class="tenue piccolo">Vale per tutti i turni di coppa, finché non la cambi.</p>` : ""}
       ${t.girone == null ? "" : `<h3>Discorso alla squadra</h3>${discorso}`}</div>`;
+}
+
+// LEG174-LEG175: chi tira rigori e punizioni, e che cosa fare nei finali di gara
+const CALCI = { rigori: ["Rigori", "Calcia per primo anche quando la coppa o i playoff si decidono ai rigori."], punizioni: ["Punizioni", "Quelle da cui si può tirare in porta."] };
+const FINALI = {
+  sotto: ["Quando perdi", "dal 60°", { "": ["Decide il tecnico", "Va un po' più avanti."], avanti: ["Tutti avanti", "Rimonti un po' più spesso, ma lasci spazio: quando va male perdi con più gol di scarto."],
+    ordine: ["In ordine", "Non ti scopri: subisci meno gol, ma rimonti più di rado."] }],
+  sopra: ["Quando vinci", "dal 70°", { "": ["Decide il tecnico", "Si copre un po'."], gioca: ["Continuare a giocare", "Cerchi un altro gol: aiuta la differenza reti, ma qualche volta ti riprendono. Va bene se sei più forte."],
+    chiudi: ["Difendere il risultato", "Si segna poco da tutte e due le parti. Va bene contro chi è più forte."] }],
+  pari: ["Quando sei in parità", "negli ultimi 20 minuti", { "": ["Decide il tecnico", "Frena un po', di più se è prudente."], vinci: ["Provare a vincere", "Non freni: più vittorie e più sconfitte. Va bene se sei più forte."],
+    tieni: ["Tenere il pari", "Freni la partita. Va bene contro chi è più forte."] }] };
+function calciInBreve(c) {
+  const scelte = [...c.calci.map(([q, id, nome]) => `${CALCI[q][0].toLowerCase()} a <a data-giocatore="${esc(id)}">${esc(nome)}</a>`),
+    ...Object.entries(c.finali).map(([q, k]) => `${FINALI[q][0].toLowerCase()} ${FINALI[q][2][k][0].toLowerCase()}`)];
+  return scelte.length ? `Hai scelto: ${scelte.join("; ")}.` : "Decide tutto il tecnico: calcia il più bravo in campo.";
+}
+async function mostraCalci(alPosto = false) {
+  const c = await perFoglio("calci");
+  if (!c) return;
+  const calcio = ([k, [nome, nota]]) => {
+    const x = c.calci[k], suo = x.voci.find((v) => v[0] === x.tecnico), scelto = x.voci.find((v) => v[0] === x.scelto);
+    const voce = (v) => `<option value="${esc(v[0])}" ${v[0] === x.scelto ? "selected" : ""}>${v[3]} · ${esc(v[1])} (${v[2]})</option>`;
+    return `<div class="riga-form"><label for="calcia-${k}">${nome}</label><select id="calcia-${k}" data-calcia="${k}">
+        <option value="">Decide il tecnico${suo ? `: ora ${esc(suo[1])}` : ""}</option>
+        <optgroup label="Titolari probabili">${x.voci.filter((v) => v[4]).map(voce).join("")}</optgroup><optgroup label="Gli altri">${x.voci.filter((v) => !v[4]).map(voce).join("")}</optgroup></select>
+      <p class="tenue piccolo">${nota}${scelto ? ` Se ${esc(scelto[1])} non è in campo, calcia il più bravo tra gli altri.` : ""}</p></div>`;
+  };
+  apriFoglio(`<h2>Rigori, punizioni e finali</h2>
+    <p class="tenue piccolo">Non costa niente e vale in tutte le partite, finché non cambi idea.</p>
+    <div class="carta"><h3 style="margin-top:0">Chi calcia</h3>${Object.entries(CALCI).map(calcio).join("")}
+      <p class="tenue piccolo">Il numero è quanto è bravo a calciare, da 1 a 99, secondo le tue stime: il tecnico può pensarla in un altro modo.</p></div>
+    ${Object.entries(FINALI).map(([q, [titolo, quando, scelte]]) => {
+      const ora = c.finali[q] || "";
+      return `<div class="carta"><h3 style="margin-top:0">${titolo} <span class="tenue piccolo">${quando}</span></h3>
+        <div class="filtri">${Object.entries(scelte).map(([k, [nome]]) => `<button class="chip ${k === ora ? "attiva" : ""}" data-azione="scegli-finale" data-quando="${q}" data-cosa="${k}" ${k === ora ? 'aria-pressed="true"' : ""}>${nome}</button>`).join("")}</div>
+        <p class="piccolo">${scelte[ora][1]}</p></div>`;
+    }).join("")}`, alPosto);
 }
 
 // LEG172-LEG173: quello che hai chiesto al tecnico: chi gioca, chi riposa e come affrontare un avversario
@@ -1322,29 +1437,27 @@ function schedaIndicazione(g) {
 }
 const SPIEGA_APPROCCIO = { "": "Sceglie il tecnico, da come vede la differenza di forza.", prudente: "Meno gol fatti e meno subiti. Va bene contro chi è più forte.",
   equilibrato: "Va bene tra squadre di forza simile.", propositivo: "Più gol fatti e più subiti. Va bene contro chi è più debole." };
-let pianoVisto = null;
 async function mostraPiano(club = null, alPosto = false) {
   const p = await perFoglio("piano", club == null ? {} : { club });
   if (!p) return;
-  pianoVisto = p;
   const u = p.uomo, ora = p.approccio || "", serve = u && u.scarto >= 11;
+  const cambia = (approccio, marca) => `data-azione="cambia-piano" data-n="${p.n}" data-approccio="${approccio}" data-marca="${marca ? 1 : ""}"`;
   apriFoglio(`<h2>Contro ${esc(p.nome)}</h2>
     <p class="tenue piccolo">Quello che scegli vale in tutte le partite di questa stagione contro di loro.</p>
     ${p.forza ? `<div class="cifre due"><div class="cifra"><b>${num(p.forza[0], 1)}</b><span>il tuo undici</span></div><div class="cifra"><b>${num(p.forza[1], 1)}</b><span>il loro, secondo le tue stime</span></div></div>` : ""}
     <div class="carta"><h3 style="margin-top:0">Approccio</h3>
-      <div class="filtri">${["", ...p.approcci].map((k) => `<button class="chip ${k === ora ? "attiva" : ""}" data-azione="piano-approccio" data-valore="${k}">${k ? APPROCCI[k][0].toUpperCase() + APPROCCI[k].slice(1) : "Decide il tecnico"}</button>`).join("")}</div>
+      <div class="filtri">${["", ...p.approcci].map((k) => `<button class="chip ${k === ora ? "attiva" : ""}" ${cambia(k, p.marca)}>${k ? APPROCCI[k][0].toUpperCase() + APPROCCI[k].slice(1) : "Decide il tecnico"}</button>`).join("")}</div>
       <p class="piccolo">${SPIEGA_APPROCCIO[ora]}</p></div>
     <div class="carta"><h3 style="margin-top:0">Marcatura a uomo</h3>
       ${u ? `<p class="piccolo"><a data-giocatore="${esc(u.id)}">${esc(u.nome)}</a> (${esc(u.pos)}) vale ${num(u.scarto, 0)} punti più dei compagni. Lo marcherebbe <a data-giocatore="${esc(u.marcatore_id)}">${esc(u.marcatore)}</a>:
           lui rende ${num(u.toglie, 1)} punti in meno, il tuo ${num(u.costa, 0)} in meno.</p>
-        <div class="filtri"><button class="chip ${p.marca ? "" : "attiva"}" data-azione="piano-marca" data-valore="">No</button><button class="chip ${p.marca ? "attiva" : ""}" data-azione="piano-marca" data-valore="1">Marcalo a uomo</button></div>
+        <div class="filtri"><button class="chip ${p.marca ? "" : "attiva"}" ${cambia(ora, false)}>No</button><button class="chip ${p.marca ? "attiva" : ""}" ${cambia(ora, true)}>Marcalo a uomo</button></div>
         <p class="tenue piccolo">${serve ? "Dipendono molto da lui: marcarlo può convenire." : "Non dipendono abbastanza da lui: di solito non conviene."}</p>`
       : '<p class="piccolo">Nella loro squadra nessuno spicca abbastanza: marcare a uomo non serve.</p>'}</div>
     ${stato.tattica && stato.tattica.indicazioni.length ? `<div class="carta"><h3 style="margin-top:0">Chi gioca</h3>${elencoIndicazioni(stato.tattica.indicazioni)}</div>` : ""}
     <p class="tenue piccolo">Per dire chi parte titolare e chi riposa apri la scheda di un tuo giocatore, dalla Rosa.</p>`, alPosto);
 }
-async function cambiaPiano(approccio, marca) {
-  const club = pianoVisto.n;
+async function cambiaPiano(club, approccio, marca) {
   const s = await azione("piano_avversario", { club, approccio: approccio || null, marca }, null, true);
   return s && mostraPiano(club, true);
 }
@@ -1830,7 +1943,7 @@ let idScelte = new Set();   // id delle scelte del draft nel compositore
 function ufficioScambi() {
   return `<div class="carta evidenza"><h2>Finestra degli scambi</h2>
       <p class="tenue piccolo">Non si scambia chi ha firmato quest'estate: si potrà a metà stagione.</p></div>
-    ${righePareri()}${bloccoScambi()}
+    ${gruppo("", [rigaGiovani()])}${righePareri()}${bloccoScambi()}
     <div class="bottoni"><button class="bottone" data-azione="chiudi-scambi">Chiudi la finestra e vai agli svincolati</button></div>`;
 }
 
@@ -1969,7 +2082,7 @@ function ufficioSvincolati() {
       ${esitiMercato()}${stato.offerte.map(voceOfferta).join("")}
       <div class="bottoni"><button class="bottone" data-azione="${ultima ? "chiudi-mercato" : "giornata-mercato"}">${ultima ? "Gioca l'ultima giornata" : "Avanti di una giornata"}</button>
         ${ultima ? "" : '<button class="bottone secondario" data-azione="chiudi-mercato">Fino alla fine del mercato</button>'}</div></div>
-    ${gruppo("", [m.ieri > 0 && tendina("firme-ieri", `<h3>Firme dell'ultima giornata</h3><div class="lista">${m.firme.map(voceFirma).join("")}</div>${m.ieri > m.firme.length ? `<p class="tenue piccolo">Le ${m.firme.length} più ricche su ${m.ieri}.</p>` : ""}`, String(m.ieri))])}
+    ${gruppo("", [rigaGiovani(), m.ieri > 0 && tendina("firme-ieri", `<h3>Firme dell'ultima giornata</h3><div class="lista">${m.firme.map(voceFirma).join("")}</div>${m.ieri > m.firme.length ? `<p class="tenue piccolo">Le ${m.firme.length} più ricche su ${m.ieri}.</p>` : ""}`, String(m.ieri))])}
     ${righePareri()}${filtriElenco()}`;
 }
 
@@ -1982,7 +2095,7 @@ function ufficioCompletamento() {
       <p class="tenue piccolo">Ora gli svincolati rimasti firmano allo stipendio minimo per una stagione${stato.tetto == null ? "" : ", anche oltre il tetto"}.</p>
       <div class="bottoni">${manca ? `<button class="bottone secondario" data-azione="completa-minimi">Completa i minimi per me</button>` : ""}
         <button class="bottone" data-azione="inizia-stagione" ${manca ? "disabled" : ""}>Inizia la stagione ${stato.stagione + 1}</button></div></div>
-    ${righePareri()}${filtriElenco()}`;
+    ${gruppo("", [rigaGiovani()])}${righePareri()}${filtriElenco()}`;
 }
 
 // ------------------------------------------------------------ liste lunghe a pezzi
@@ -2044,8 +2157,10 @@ async function vistaRosa(v, mio) {
     }).join("")}<p class="tenue piccolo centro">Panchina: ${form.panchina.map((p) => esc(p.nome)).join(", ")}</p>
       <p class="tenue piccolo centro legenda">${["ottima", "buona", "discreta", "scarsa"].map((k) => `${intesaB({ ottima: 1, buona: 0, discreta: -1, scarsa: -3 }[k])} ${k}`).join(" · ")}</p></div>` : ""}
     <h3>Ruoli</h3>${contaRuoli(r.ruoli, r.minimi)}
-    <h3>Giocatori</h3><div class="lista">${r.giocatori.map((g) => voceGiocatore(g,
-      `${g.min}–${g.max}<small>${g.pres != null ? `${g.pres} pres · ${g.gol} gol${g.voto ? " · " + num(g.voto, 1) : ""}` : `${num(g.stip)} × ${g.anni}`}</small>`)).join("")}</div>
+    <div class="testa-lista"><h3>Giocatori</h3>${sceltaOrdine("rosa", ["ruolo", "stima", "potenziale", "eta", "stipendio"])}</div>
+    <div class="bottoni" style="margin:0 0 8px"><button class="bottone secondario piccolo" data-azione="stipendi" data-n="${r.numero}">Stipendi stagione per stagione</button></div>
+    <div class="lista">${inOrdine(r.giocatori, "rosa").map((g) => voceGiocatore(g,
+      ordini.rosa === "potenziale" ? null : ordini.rosa === "stipendio" ? `${g.min}–${g.max}<small>${num(g.stip)} × ${g.anni}</small>` : `${g.min}–${g.max}<small>${g.pres != null ? `${g.pres} pres · ${g.gol} gol${g.voto ? " · " + num(g.voto, 1) : ""}` : `${num(g.stip)} × ${g.anni}`}</small>`)).join("")}</div>
     ${righeScelte("scelte-rosa", r.scelte)}
     ${mia && (estate || (stato.svincolati && stato.svincolati.aperto)) ? `<p class="tenue piccolo">Puoi tagliare un giocatore dalla sua scheda: metà dello stipendio resta nel monte di questa stagione e fino all'estate dopo non lo puoi riprendere.</p>` : ""}`);
 }
@@ -2281,6 +2396,7 @@ function mercatoCerca(box) {
       <div class="riga-form"><label>Prezzo massimo (crediti)</label><input data-f="prezzo_max" type="number" min="0" step="0.5" value="${esc(f.prezzo_max)}" placeholder="qualsiasi"></div>
       <div class="cerca"><input data-f="testo" placeholder="Cerca per nome" value="${esc(f.testo)}">
         <select data-f="ordine"><option value="stima" ${f.ordine === "stima" ? "selected" : ""}>Stima</option>
+        <option value="potenziale" ${f.ordine === "potenziale" ? "selected" : ""}>Potenziale</option>
         <option value="prezzo" ${f.ordine === "prezzo" ? "selected" : ""}>Prezzo</option>
         <option value="eta" ${f.ordine === "eta" ? "selected" : ""}>Età</option></select></div>
       <p class="tenue piccolo">Stima secondo la tua conoscenza. Il prezzo di riferimento è indicativo: il club decide secondo le sue stime e i suoi bisogni.</p></div>
@@ -2304,7 +2420,7 @@ async function caricaMercato() {
       <div class="corpo"><div class="nome">${esc(g.nome)} ${fasciaB(g.fascia)}${seguito(g.id)}</div>
         <div class="dett">${esc(g.nome_club)} · ${g.eta} anni${g.sec.length ? " · " + g.sec.join(", ") : ""} · ${num(g.stip)} × ${stagioni(g.anni)} · prezzo ~${num(g.prezzo, 1)} cr</div>
         ${g.bloc ? '<div class="etichette-voce"><span class="etichetta">non scambiabile ora</span></div>' : ""}</div>
-      <div class="valore">${g.min}–${g.max}<small>stima</small>
+      <div class="valore">${g.min}–${g.max}<small>stima</small>${potenziale(g)}
         ${r.finestra && !g.bloc ? `<button class="bottone piccolo" data-azione="tratta" data-n="${g.club}" data-id="${esc(g.id)}">Tratta</button>` : ""}</div></div>`), 25)
     + (r.totale > r.giocatori.length ? `<p class="tenue piccolo centro">Primi ${r.giocatori.length} di ${r.totale}: usa i filtri.</p>` : "")
     : `<div class="vuoto">Nessun giocatore con questi filtri</div>`;
@@ -2330,9 +2446,34 @@ async function mercatoTrattative(box) {
   return caricaScambio();
 }
 
+// LEG180: gli stipendi di un club stagione per stagione. La casella in giallo è l'ultima stagione di contratto
+async function mostraStipendi(club = null) {
+  const t = await perFoglio("stipendi", club == null ? {} : { club });
+  if (!t) return;
+  const mio = t.numero === stato.utente, prima = t.stagioni[0], ora = prima === stato.stagione;
+  const casella = (r, k) => (k < r.anni ? `<td class="${k === r.anni - 1 ? "st-ultima" : ""}">${num(r.stip)}</td>`
+    : k < r.anni + r.opzione ? `<td class="st-opzione">${num(r.stip_opzione)}</td>` : "<td></td>");
+  const riga = (r) => `<tr data-giocatore="${esc(r.id)}"><th scope="row">${esc(r.nome)}<small>${r.pos} · ${r.eta} anni${r.prelazione ? " · prelazione" : ""}${r.anni ? "" : ` · <span class="t-rossa">${mio ? "da decidere" : "in scadenza"}</span>`}</small></th>${t.stagioni.map((_, k) => casella(r, k)).join("")}</tr>`;
+  const fondo = (nome, celle, classe = "") => `<tr class="${classe}"><th scope="row">${nome}</th>${celle.map((x) => `<td>${x}</td>`).join("")}</tr>`;
+  const scadono = t.righe.filter((r) => r.anni === 1), libero = t.tetto == null ? null : t.tetto - t.totali[1];
+  apriFoglio(`<h2>Stipendi di ${esc(t.nome)}</h2>
+    <p class="piccolo">${ora ? "In questa stagione" : `Nella stagione ${prima}`} ${mio ? "spendi" : "spende"} <b>${num(t.totali[0])}</b>${t.tetto == null ? "" : ` su un tetto di ${num(t.tetto)}`}. ${t.righe.length ? `Per la stagione ${prima + 1} ${mio ? "hai" : "ha"} già impegni per <b>${num(t.totali[1])}</b>${libero == null ? "" : `: con il tetto di oggi ${libero >= 0 ? `ne resterebbero ${num(libero)}` : `sarebbe${libero > -1 ? "" : "ro"} ${num(-libero)} di troppo`}`}.` : ""}
+      ${scadono.length ? `${ora ? "A fine stagione" : `Dopo la stagione ${prima}`} ${scadono.length === 1 ? "scade 1 contratto" : `scadono ${scadono.length} contratti`}.` : ""}</p>
+    <div class="carta"><table class="stipendi"><thead><tr><th>Giocatore</th>${t.stagioni.map((s) => `<th>S${s}</th>`).join("")}</tr></thead>
+      <tbody>${t.righe.map(riga).join("")}</tbody>
+      <tfoot>${t.morto ? fondo("Giocatori tagliati", t.stagioni.map((_, k) => (k ? "" : num(t.morto)))) : ""}
+        ${fondo("Totale", t.totali.map((x) => (x ? num(x) : "")), "st-totale")}
+        ${t.tetto == null ? "" : fondo("Resta nel tetto", t.totali.map((x) => `<span class="${t.tetto - x < 0 ? "t-rossa" : ""}">${num(t.tetto - x)}</span>`))}
+        ${fondo("Giocatori", t.conta.map((x) => x || ""))}</tfoot></table>
+      <p class="piccolo legenda"><span class="st-campione st-ultima"></span> ultima stagione del contratto <span class="st-campione st-opzione"></span> opzione del club, non contata nel totale</p>
+      <p class="tenue piccolo">Il tetto delle prossime stagioni si ricalcola ogni estate: qui è quello di oggi. Con «prelazione», alla scadenza il club può tenere il giocatore allo stipendio di mercato.</p></div>
+    ${t.persone.length ? `<h3>Tecnico e staff</h3><div class="carta"><p class="tenue piccolo" style="margin-top:0">Si pagano dalla cassa, non contano nel tetto.</p>
+      ${t.persone.map(([ruolo, nome, cifra, anni]) => `<div class="riga-staff"><span>${esc(ruolo)}: ${esc(nome)}</span><b>${anni ? `${num(cifra)} × ${stagioni(anni)}` : "scaduto"}</b></div>`).join("")}</div>` : ""}`);
+}
+
 async function mercatoContratti(box) {
   const c = await chiama("contratti");
-  box.innerHTML = `<div class="carta"><h3 style="margin-top:0">Rinnovi anticipati</h3>
+  box.innerHTML = `<div class="bottoni" style="margin:0 0 12px"><button class="bottone secondario" data-azione="stipendi">Stipendi stagione per stagione</button></div><div class="carta"><h3 style="margin-top:0">Rinnovi anticipati</h3>
       <p class="piccolo">Monte ingaggi ${num(c.monte)}${c.tetto == null ? " · nessun tetto" : ` · tetto ${num(c.tetto)}`}</p>
       <p class="tenue piccolo">${c.aperto ? "Puoi rinnovare adesso" : "Si rinnova in anticipo in estate e a metà stagione"} chi ha firmato un contratto di almeno 2 stagioni e non è in scadenza.
       Il nuovo contratto vale da subito: durata e stipendio li tratti con lui, ma mai meno di quello che prende. Deve entrare nel tetto.
@@ -2372,11 +2513,12 @@ async function mercatoMovimenti(box) {
 
 // La classe del prossimo draft e l'ultimo tabellone (LEG124, LEG123)
 async function legaDraft() {
-  const [pc, tb] = await Promise.all([chiama("prossima_classe"), chiama("tabellone_draft")]);
-  return `<div class="carta"><h3 style="margin-top:0">Prossimo draft</h3>
+  const [pc, tb, pr] = await Promise.all([chiama("prossima_classe"), chiama("tabellone_draft"), chiama("previsto")]);
+  const coperta = stato.fase === "draft" && !stato.draft.avviato && stato.draft.lotteria && !lotteriaVista(stato.draft.lotteria);   // prima l'estrazione
+  return `${pr.righe.length && !coperta ? `<h3 style="margin-top:0">Draft previsto${esc(uscitaPrevisto(pr))}</h3>${htmlPrevisto(pr, 5)}` : ""}<div class="carta"><h3 style="margin-top:0">Prossimo draft</h3>
       <p class="tenue piccolo">${pc.totale ? `${pc.totale} giocatori: la classe si forma a inizio stagione, con l'età che avranno al draft.
         Le stime sono larghe: al draft gli osservatori le restringono. Gli altri club ne sanno quanto te.` : "La classe del prossimo draft si conosce a inizio stagione."}</p></div>
-    ${pc.totale ? `<div class="lista">${aPezzi(pc.giocatori.map((g) => voceGiocatore(g)), 20)}</div>` : ""}
+    ${pc.totale ? `${sceltaOrdine("classe", ["noti", "stima", "potenziale", "eta"])}<div class="lista">${aPezzi(inOrdine(pc.giocatori, "classe").map((g) => voceGiocatore(g)), 20)}</div>` : ""}
     ${tb ? `<h3>Tabellone ${tb.tipo === "iniziale" ? "del draft iniziale" : `del draft della stagione ${tb.stagione}`}</h3><div id="tabellone"></div>` : ""}`;
 }
 
@@ -2685,14 +2827,17 @@ async function mostraGiocatore(id, alPosto = false) {
   const turno = (f === "draft_iniziale" || f === "draft") && g.club == null;
   const ammesso = turno && stato.draft.ammessi.includes(g.ruolo);
   const azioni = [];
-  if (turno) azioni.push(`<button class="bottone" data-azione="scegli" data-id="${esc(g.id)}" ${ammesso ? "" : "disabled"}>${ammesso ? "Sceglilo" : "Ruolo non ammesso ora"}</button>`);
+  const coperta = turno && stato.draft.lotteria && !stato.draft.avviato && !lotteriaVista(stato.draft.lotteria);   // LEG177: prima l'estrazione
+  if (g.provino && g.provino.viene && g.provino.rimasti && !coperta) azioni.push(`<button class="bottone" data-azione="provino" data-id="${esc(g.id)}">Invitalo a un provino (${g.provino.rimasti})</button>`);
+  if (turno && stato.draft.avviato && stato.draft.tocca) azioni.push(`<button class="bottone" data-azione="scegli" data-id="${esc(g.id)}" ${ammesso ? "" : "disabled"}>${ammesso ? "Sceglilo" : "Ruolo non ammesso ora"}</button>`);
   if (!mio && g.con < 100 && ["draft_iniziale", "draft", "svincolati", "completamento"].includes(f))
     azioni.push(`<button class="bottone secondario" data-azione="osserva" data-id="${esc(g.id)}" ${stato.incarichi > 0 ? "" : "disabled"}>Osserva (${stato.incarichi})</button>`);
   if (f === "completamento" && g.club == null && !g.tagliato) azioni.push(`<button class="bottone" data-azione="firma-minimo" data-id="${esc(g.id)}">Firma al minimo (1 stagione)</button>`);
   const candidato = mio && stato.allenamento ? stato.allenamento.candidati.find((c) => c.id === g.id) : null;
   if (g.piano && stato.allenamento) azioni.push(`<button class="bottone secondario" data-azione="togli-piano" data-id="${esc(g.id)}">Togli il piano</button>`);
   else if (candidato) azioni.push(`<button class="bottone secondario" data-azione="piano-giocatore" data-id="${esc(g.id)}">Piano di allenamento</button>`);
-  if (mio && (g.tagliabile || ["rinnovi", "draft", "svincolati", "completamento"].includes(f))) azioni.push(`<button class="bottone pericolo" data-azione="taglia" data-id="${esc(g.id)}">Taglia</button>`);
+  if (g.rinunciabile && ["draft", "scambi", "svincolati", "completamento"].includes(f)) azioni.push(`<button class="bottone pericolo" data-azione="rinuncia" data-id="${esc(g.id)}">Rinuncia: non farlo firmare</button>`);
+  else if (mio && (g.tagliabile || ["rinnovi", "draft", "svincolati", "completamento"].includes(f))) azioni.push(`<button class="bottone pericolo" data-azione="taglia" data-id="${esc(g.id)}">Taglia</button>`);
   const offerta = g.tagliato ? `<div class="carta"><p class="piccolo" style="margin:0">${esc(g.tagliato)}.</p></div>`
     : g.non_firma ? `<div class="carta"><p class="piccolo" style="margin:0">${esc(g.non_firma)}.</p></div>`
     : f === "svincolati" && g.club == null ? `<div class="carta"><h3 style="margin-top:0">Offerta</h3>
@@ -2722,9 +2867,9 @@ async function mostraGiocatore(id, alPosto = false) {
     <p class="tenue piccolo">${g.eta} anni · ${esc(g.naz || "—")}${g.anno ? " · nato nel " + g.anno : ""}${fisico ? "<br>" + fisico : ""}</p>
     ${sal || g.piano || g.chiede || g.ex_club ? `<p class="etichette">${sal}${g.piano ? `<span class="etichetta">piano: ${esc(g.piano)}</span>` : ""}${g.chiede ? '<span class="etichetta rossa">chiede la cessione</span>' : ""}${g.ex_club ? `<span class="etichetta">ex ${esc(g.ex_club[0])}</span>` : ""}</p>` : ""}</div>
     <div class="carta"><div style="display:flex;justify-content:space-between;align-items:end"><div>
-        <div class="stima-grande">${g.min}–${g.max}</div><div class="tenue piccolo">valore stimato oggi</div></div>
+        <div class="stima-grande">${g.min}–${g.max}</div><div class="tenue piccolo">valore stimato oggi</div>${g.pot != null ? `<div class="piccolo">può arrivare a <b>${g.pot}</b></div>` : ""}</div>
         <div class="destra piccolo">tra 3 stagioni<br><b>${g.futuro.prudente} · ${g.futuro.probabile} · ${g.futuro.ottimista}</b><br><span class="tenue">prudente · probabile · ottimista</span></div></div>
-      <div class="conoscenza"><div style="width:${g.con}%"></div></div><div class="tenue piccolo">Conoscenza ${g.con}/100: più conosci un giocatore, più la stima è stretta.</div></div>
+      <div class="conoscenza"><div style="width:${g.con}%"></div></div><div class="tenue piccolo">Conoscenza ${g.con}/100: più conosci un giocatore, più la stima è stretta.${g.prima_del_provino ? ` Prima del provino la stima era ${g.prima_del_provino[0]}–${g.prima_del_provino[1]}.` : ""}${g.provino && !g.provino.viene && !coperta ? " Non viene a un provino: si aspetta di essere scelto prima del tuo turno." : ""}</div></div>
     ${azioni.length ? `<div class="bottoni">${azioni.join("")}</div>` : ""}${offerta}${schedaIndicazione(g)}${schedaUmore(g)}
     ${g.intesa ? schedaIntesa(g.intesa, g.adattamento) : ""}
     ${g.compagni ? schedaCompagni(g.compagni, mio) : ""}
@@ -3002,64 +3147,61 @@ async function mostraConfronto(a, b) {
 
 // ------------------------------------------------------------ «Cerca offerte» e «Che cosa volete per lui?» (LEG144)
 const finestraAperta = () => Boolean(stato && stato.finestra && stato.scambi);
-let offerteViste = [];
-const bottoniOfferta = (i) => `<button class="bottone" data-azione="accetta-offerta" data-i="${i}">Accetta</button>
-  <button class="bottone secondario" data-azione="modifica-offerta" data-i="${i}">Modifica</button>`;
+// I pulsanti portano con sé la proposta: un foglio coperto da un altro resta buono quando ci si torna
+const bottoniOfferta = (p) => {
+  const lato = (v) => v.map((x) => (x.crediti != null ? { id: x.id, crediti: x.crediti } : { id: x.id }));
+  const dati = esc(JSON.stringify({ club: p.club, dai: lato(p.dai), ricevi: lato(p.ricevi) }));
+  return `<button class="bottone" data-azione="accetta-offerta" data-proposta="${dati}">Accetta</button>
+    <button class="bottone secondario" data-azione="modifica-offerta" data-proposta="${dati}">Modifica</button>`;
+};
 async function cercaOfferte(dai) {
   attesa("I club fanno le loro offerte…");
   const r = await perFoglio("cerca_offerte", { dai }).finally(fineAttesa);
   if (!r) return;
-  offerteViste = r.offerte;
   const nomi = r.dai.map((x) => x.nome || `scelta del ${x.giro}° giro`).join(" e ");
   apriFoglio(`<h2>Offerte per ${esc(nomi)}</h2>
     <p class="tenue piccolo">${r.offerte.length ? `${r.club === 1 ? "Un club è interessato" : `${r.club} club sono interessati`}. Le offerte sono in ordine, dalla migliore per la tua squadra. Sono già valide: se accetti, lo scambio è fatto.`
       : "Nessun club può offrirti qualcosa che gli convenga e che stia nelle regole (tetto ingaggi, rose, minimi per ruolo)."}</p>
-    ${r.offerte.map((p, i) => cartaProposta(p, bottoniOfferta(i), esc(p.nome))).join("")}`);
+    ${r.offerte.map((p) => cartaProposta(p, bottoniOfferta(p), esc(p.nome))).join("")}`);
 }
 async function chiediPrezzo(id) {
   const r = await perFoglio("chiedi_prezzo", { id });
   if (!r) return;
-  offerteViste = r.richieste;
   apriFoglio(`<h2>Che cosa volete per ${esc(r.nome)}?</h2>
     ${r.chiede ? `<p class="piccolo"><span class="etichetta rossa">ha chiesto la cessione</span> Il suo club si accontenta di meno.</p>` : ""}
     ${r.richieste.length ? `<p class="tenue piccolo">${esc(r.nome_club)} accetterebbe ${r.richieste.length === 1 ? "questo" : "uno di questi scambi"}: se accetti, è fatto.</p>
-      ${r.richieste.map((p, i) => cartaProposta(p, bottoniOfferta(i), `Richiesta ${i + 1}`)).join("")}` : `<div class="carta"><p style="margin:0">«${esc(r.motivo)}»</p><p class="tenue piccolo">${esc(r.nome_club)}</p></div>`}`);
+      ${r.richieste.map((p, i) => cartaProposta(p, bottoniOfferta(p), `Richiesta ${i + 1}`)).join("")}` : `<div class="carta"><p style="margin:0">«${esc(r.motivo)}»</p><p class="tenue piccolo">${esc(r.nome_club)}</p></div>`}`);
 }
 
 // ------------------------------------------------------------ trattative sui contratti (LEG145)
-let trattativaVista = null;   // { id, anni }
-async function mostraTrattativa(id, alPosto = false, risposta = null, cifra = null) {
+async function mostraTrattativa(id, alPosto = false, risposta = null, cifra = null, anni = null) {
   const t = await perFoglio("trattativa", { id });
   if (!t) return;
-  if (!trattativaVista || trattativaVista.id !== id || !t.durate.some((d) => d.anni === trattativaVista.anni)) {
-    const d = t.durate.find((x) => x.anni === t.naturale) || t.durate[t.durate.length - 1];
-    trattativaVista = { id, anni: d ? d.anni : null };
-  }
-  const ora = t.durate.find((d) => d.anni === trattativaVista.anni);
+  const ora = t.durate.find((d) => d.anni === anni) || t.durate.find((d) => d.anni === t.naturale) || t.durate[t.durate.length - 1];
   apriFoglio(`<h2>Contratto di ${esc(t.nome)}</h2>
     <div class="cifre">${t.libero ? `<div class="cifra"><b>${t.eta}</b><span>anni, senza squadra</span></div>` : `<div class="cifra"><b>${num(t.stipendio)}</b><span>stipendio di oggi</span></div>
       <div class="cifra"><b>${Math.max(0, t.restano)}</b><span>${t.restano > 0 ? (t.restano === 1 ? "stagione rimasta" : "stagioni rimaste") : "contratto scaduto"}</span></div>`}
       <div class="cifra"><b>${t.spazio == null ? "∞" : num(Math.max(0, t.spazio))}</b><span>${t.spazio == null ? "nessun tetto" : "spazio per lui"}</span></div></div>
     ${risposta ? `<div class="carta evidenza"><p style="margin:0">«${esc(risposta)}»</p></div>` : ""}
     ${t.tipo ? `<div class="carta"><h3 style="margin-top:0">Quanto dura?</h3>
-      <div class="durate">${t.durate.map((d) => `<button class="chip ${d.anni === trattativaVista.anni ? "attiva" : ""}" data-azione="tratta-durata" data-id="${esc(id)}" data-anni="${d.anni}">${stagioni(d.anni)}<small>chiede ${t.circa ? "~" : ""}${num(d.chiede)}</small></button>`).join("")}</div>
+      <div class="durate">${t.durate.map((d) => `<button class="chip ${d === ora ? "attiva" : ""}" data-azione="tratta-durata" data-id="${esc(id)}" data-anni="${d.anni}">${stagioni(d.anni)}<small>chiede ${t.circa ? "~" : ""}${num(d.chiede)}</small></button>`).join("")}</div>
       <div class="riga-form"><label for="t-stipendio">La tua proposta, in crediti a stagione</label>
         <div class="cerca"><input id="t-stipendio" type="number" inputmode="decimal" min="${t.minimo}" step="0.05" value="${(cifra ?? ora.chiede).toFixed(2)}">
-        <button class="bottone" data-azione="tratta-proponi" data-id="${esc(id)}">Proponi</button></div></div>
+        <button class="bottone" data-azione="tratta-proponi" data-id="${esc(id)}" data-anni="${ora.anni}">Proponi</button></div></div>
       <p class="tenue piccolo">${t.circa ? "La richiesta è una stima, secondo quanto lo conosci: quella vera te la dice dopo la prima proposta. " : ""}Può accettare anche un po' meno di quello che chiede. A ogni no alza la richiesta del 5%; dopo ${t.no_massimi} no non tratta più fino alla prossima stagione${t.no ? ` (finora ${t.no})` : ""}.${t.libero ? " Il contratto comincia subito e questa stagione conta come la prima." : ""}</p></div>`
     : `<div class="carta"><p style="margin:0">${esc(t.motivo)}.</p></div>`}
     <p class="piccolo"><b>${esc(t.carattere[0])}</b>: ${esc(t.carattere[1].toLowerCase())}. Umore ${t.umore} (${esc(t.livello)}).${t.nota ? ` ${esc(t.nota)}` : ""}</p>`, alPosto);
 }
-async function proponiContratto(id) {
+async function proponiContratto(id, anni) {
   const stipendio = Number(String($("#t-stipendio").value).replace(",", "."));
   if (!(stipendio > 0)) return avviso("Scrivi uno stipendio");
   let s;
-  try { s = await chiama("tratta", { id, anni: trattativaVista.anni, stipendio }); } catch (e) { return avviso(e.message); }
+  try { s = await chiama("tratta", { id, anni, stipendio }); } catch (e) { return avviso(e.message); }
   const r = s.risposta_contratto;
   stato = s;
   if (r.accettato) { chiudiFoglio(); disegna(); return avviso(r.testo, true); }
   disegna();
-  return mostraTrattativa(id, true, r.testo, stipendio);
+  return mostraTrattativa(id, true, r.testo, stipendio, anni);
 }
 
 // ------------------------------------------------------------ calendario a mese (LEG146)
@@ -3162,6 +3304,7 @@ const GUIDA = [
         Il capo osservatore rende di più nel suo reparto di specialità.</li>
       <li>I giovani restano sempre un po' incerti: il loro futuro non è mai sicuro.</li>
       <li>L'<b>analista</b> segnala chi rende più di quanto lo stimi.</li>
+      <li>Sotto la stima dei giocatori fino a 29 anni leggi fin dove <b>possono arrivare</b>, se giocano e crescono come ci si aspetta. Le liste si possono mettere in ordine di potenziale: prima chi può ancora crescere.</li>
       <li>Con <b>☆ Segui</b> nella scheda metti un giocatore nella lista «Da seguire» del Mercato (fino a 40): lo ritrovi con stima, contratto, prezzo e statistiche, e nelle liste ha una ★.</li></ul>`],
   ["Tetto ingaggi, cassa e contratti", `
     <p>I conti sono due, separati.</p>
@@ -3179,7 +3322,8 @@ const GUIDA = [
       <li>gli esordienti del draft annuale firmano per 3 stagioni a stipendio basso, un po' più alto per le prime scelte. Poi il club ha l'opzione per altre 2 stagioni a stipendio doppio
         e, fino a 24 anni, la prelazione: li tiene allo stipendio di mercato, se entra nel tetto;</li>
       <li>puoi <b>tagliare</b> un giocatore dalla sua scheda, in estate o finché non manca meno di un quarto del campionato: metà dello stipendio resta nel monte di quella stagione,
-        e fino all'estate dopo non lo puoi riprendere, neanche a meno.</li></ul>`],
+        e fino all'estate dopo non lo puoi riprendere, neanche a meno.</li>
+      <li><b>Stipendi stagione per stagione</b>, da Mercato → Contratti o dalla Rosa di ogni club: quanto si spende in questa stagione e nelle prossime quattro, e chi scade quando.</li></ul>`],
   ["Il tecnico e il mandato", `
     <p>Il tecnico è la scelta più importante. Il suo indice è la media delle sue competenze, con le fasce da S a C; lo paghi dalla cassa.</p>
     <p>A ogni inizio stagione gli dai il <b>mandato</b>: fino a tre richieste tra modulo, dimensione di gioco (per esempio la pressione: proteggere lo spazio o aggredire il portatore)
@@ -3189,7 +3333,9 @@ const GUIDA = [
     <ul><li>dalla scheda di un tuo giocatore: <b>più minuti</b> (fino a 2 giocatori, costa 4 punti di rapporto), <b>titolare</b> finché non cambi idea (fino a 3, costa 2)
         o <b>a riposo</b> nella prossima giornata (fino a 3, non costa niente). Alle prime due dice di no se il rapporto è teso o se il giocatore è troppo lontano dai titolari;</li>
       <li>con <b>«Prepara la partita»</b>: l'approccio contro un avversario (prudente contro chi è più forte, propositivo contro chi è più debole) e la <b>marcatura a uomo</b> sul loro giocatore migliore.
-        Chi è marcato rende meno, ma anche chi lo marca: conviene solo contro le squadre che dipendono da un giocatore. Vale in tutte le partite della stagione contro quel club.</li></ul>
+        Chi è marcato rende meno, ma anche chi lo marca: conviene solo contro le squadre che dipendono da un giocatore. Vale in tutte le partite della stagione contro quel club;</li>
+      <li>con <b>«Scegli chi calcia e come finire»</b>, nella riga «Squadra»: chi tira i rigori e le punizioni quando è in campo, e che cosa fare quando perdi (dal 60°), quando vinci (dal 70°) e in parità (negli ultimi 20 minuti).
+        Non costa niente. Nessuna scelta è la migliore per tutti: chi è più forte guadagna qualcosa a cercare il gol, chi è più debole a difendersi.</li></ul>
     <p>A metà stagione puoi cambiarlo una volta: chi arriva costa metà stipendio per quella stagione. In estate lo confermi, lo rinnovi se il contratto è scaduto, o ne scegli un altro.</p>`],
   ["L'intesa", `
     <p><b>Con il tecnico</b>: conta lo scarto tra le tendenze del giocatore e quello che il tecnico chiede. Vale da −4 a +0,5 punti di valore in ogni partita,
@@ -3255,7 +3401,7 @@ const GUIDA = [
       Dal riepilogo puoi condividere la stagione come immagine.</p>
     <p><b>Resoconto</b>: tecnico e analista danno un voto da 4 a 10 a chi ha giocato almeno un quarto dei minuti. L'analista guarda solo i numeri;
       il tecnico conta anche quanto ha giocato e quanto ci si aspettava da lui. Accanto leggi quanto ognuno è cresciuto o calato.</p>
-    <p><b>Graduatorie</b>, nella Lega: la classifica di forza dei club e la corsa al giocatore dell'anno. Escono prima del campionato e alla fine di ogni mese, e si guardano e basta.
+    <p><b>Graduatorie</b>, nella Lega: la classifica di forza dei club e la corsa al giocatore dell'anno. Escono prima del campionato e alla fine di ogni mese, e si guardano e basta. Con loro esce il <b>draft previsto</b>, in Lega → Draft: chi potrebbe scegliere chi al primo giro del prossimo draft.
       La classifica di forza parte dalla rosa e poi conta sempre di più i gol fatti e subiti; la corsa mostra i primi dieci per voto medio.</p>
     <p><b>Premi del mese</b>: giocatore (voto medio più alto con almeno il 70% delle partite del mese) e tecnico (più punti di quelli attesi dal suo club). Li trovi nella Lega.</p>
     <p><b>Hall of Fame</b>: ci entra chi si ritira dopo almeno 4 stagioni nella lega con abbastanza premi, titoli e voti alti. È in «Di sempre», con chi in attività ci si avvicina.</p>
@@ -3272,7 +3418,9 @@ const GUIDA = [
         Chi lasci andare diventa svincolato e preferisce un poco il club di prima.</li>
       <li><b>Draft annuale</b>: 2 giri, con ragazzi tra 17 e 22 anni, più spesso 18. L'ordine è inverso alla classifica, oppure c'è la <b>lotteria</b> se l'hai scelta:
         le ultime si sorteggiano le prime scelte con le probabilità decise alla creazione, chi esce lascia l'urna e poi si va in ordine inverso.
-        Con i playoff alla lotteria vanno solo le squadre rimaste fuori.
+        Con i playoff alla lotteria vanno solo le squadre rimaste fuori.<br>
+        Prima di cominciare ogni club fa 6 <b>provini</b>: vede da vicino un giovane e la sua stima si stringe. Chi si aspetta di essere scelto molto prima del tuo turno non viene; gli inviti che non usi li fanno i tuoi osservatori.
+        Chi scegli firma da solo, ma fino all'inizio della stagione puoi <b>rinunciare</b>: nel monte non resta niente, diventa svincolato e fino all'estate dopo non lo puoi prendere.<br>
         Tra una scelta e l'altra puoi fare <b>scambi</b>: le scelte che restano hanno già il loro numero, quindi il loro valore si conosce meglio.</li>
       <li><b>Scambi</b>: giocatori sotto contratto, scelte dei prossimi tre draft e crediti; un acquisto è uno scambio in cui dai solo crediti.
         Il club risponde secondo le sue stime: accetta se ci guadagna e se non rafforza te più di sé; dopo un rifiuto chiede di più e a volte fa una controproposta.
@@ -3660,16 +3808,15 @@ async function eseguiAzione(nome, el) {
       if (s) avviso(s.notizie_ultima || "Rinnovo firmato", true);
       return;
     }
-    case "tratta-contratto": trattativaVista = null; return mostraTrattativa(id);
-    case "tratta-durata": trattativaVista = { id, anni: Number(el.dataset.anni) }; return mostraTrattativa(id, true);
-    case "tratta-proponi": return proponiContratto(id);
+    case "tratta-contratto": return mostraTrattativa(id);
+    case "tratta-durata": return mostraTrattativa(id, true, null, null, Number(el.dataset.anni));
+    case "tratta-proponi": return proponiContratto(id, Number(el.dataset.anni));
     case "scegli-confronto": return scegliConfronto(id);
     case "confronta": return mostraConfronto(el.dataset.a, el.dataset.b);
     case "cerca-offerte": return cercaOfferte(id ? [id] : scambio.dai);
     case "chiedi-prezzo": return chiediPrezzo(id);
     case "accetta-offerta": {
-      const p = offerteViste[Number(el.dataset.i)];
-      if (!p) return;
+      const p = JSON.parse(el.dataset.proposta);
       const prima = scambio;
       scambio = { club: null, dai: [], ricevi: [], crDai: 0, crRicevi: 0 };   // la pagina si ridisegna senza i giocatori ceduti
       if (await azione("accetta_offerta", { club: p.club, ...idProposta(p) }, "Si firma lo scambio…")) avviso("Scambio fatto: rose e scelte sono già aggiornate.", true);
@@ -3677,8 +3824,7 @@ async function eseguiAzione(nome, el) {
       return;
     }
     case "modifica-offerta": {
-      const p = offerteViste[Number(el.dataset.i)];
-      if (!p) return;
+      const p = JSON.parse(el.dataset.proposta);
       const crediti = (v) => (v.find((x) => x.crediti != null) || { crediti: 0 }).crediti, soli = (v) => v.filter((x) => x.crediti == null).map((x) => x.id);
       scambio = { club: p.club, dai: soli(p.dai), ricevi: soli(p.ricevi), crDai: crediti(p.dai), crRicevi: crediti(p.ricevi) };
       scheda = "mercato"; sezioneMercato = "trattative"; inCima();
@@ -3695,8 +3841,24 @@ async function eseguiAzione(nome, el) {
       return s && mostraGiocatore(id, true);
     }
     case "prepara": return mostraPiano(el.dataset.clubN == null ? null : Number(el.dataset.clubN));
-    case "piano-approccio": return cambiaPiano(el.dataset.valore, pianoVisto.marca);
-    case "piano-marca": return cambiaPiano(pianoVisto.approccio, el.dataset.valore === "1");
+    case "cambia-piano": return cambiaPiano(Number(el.dataset.n), el.dataset.approccio, Boolean(el.dataset.marca));
+    case "calci": return mostraCalci();
+    case "scegli-finale": {
+      const s = await azione("scegli_finale", { quando: el.dataset.quando, cosa: el.dataset.cosa || null }, null, true);
+      return s && mostraCalci(true);
+    }
+    case "stipendi": return mostraStipendi(el.dataset.n == null ? null : Number(el.dataset.n));
+    case "previsto": return mostraPrevisto();
+    case "provini": return mostraProvini();
+    case "provini-staff": return await azione("provini_staff", {}, "Gli osservatori scelgono…", true) && rifaiProvini();
+    case "provino": {
+      const elenco = el.closest("#provini");   // o la scheda del giovane
+      const s = await azione("provino", { id }, "Il giovane si allena con voi…", true);
+      if (!s) return;
+      await rifaiProvini();
+      return elenco ? undefined : mostraGiocatore(id, true);
+    }
+    case "rinuncia": if (!confirm("Rinunciare a questo giovane? Non firma e nel monte non resta niente. Diventa svincolato e tu non puoi prenderlo fino all'estate dopo.")) return; return azione("rinuncia", { id });
     case "vai-mercato": if (fogliAperti()) lasciaFogli(); scheda = "mercato"; sezioneMercato = el.dataset.sezione; inCima(); return disegna();
     case "nascondi-guidata": accendiGuidata(false); avviso("Nascosta: la riaccendi da «Come si gioca».", true); return disegna();
     case "mostra-guidata": accendiGuidata(true); chiudiFoglio(); scheda = "ufficio"; inCima(); return disegna();

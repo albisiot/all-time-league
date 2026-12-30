@@ -124,6 +124,12 @@ div.oltre { display: contents; }
 .voce .dett { font-size: 12px; color: var(--tenue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* descrizioni lunghe (es. i discorsi alla squadra): vanno a capo invece di allargare la pagina */
 .voce .dett.a-capo { white-space: normal; }
+/* la scelta dell'ordine sopra una lista */
+.testa-lista { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 18px 0 8px; }
+.testa-lista h3 { margin: 0; }
+.ordina { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 13px; color: var(--tenue); }
+.lista + .ordina, .carta + .ordina { margin-bottom: 8px; }
+.ordina select { width: auto; min-height: 0; padding: 6px 28px 6px 10px; font-size: 13px; }
 /* etichette (infortunio, titolare, offerta…) su una riga loro: accanto al nome finivano tagliate dai puntini */
 .etichette-voce { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .etichette-voce .etichetta { margin-left: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -359,7 +365,7 @@ tr.riserva td { color: var(--tenue); }
 .evidenza-riga { background: rgba(212, 160, 23, .14); border-radius: 8px; }
 .movimento { padding: 6px 0; border-bottom: 1px solid var(--bordo); }
 .movimento:last-child { border-bottom: 0; }
-.valore .bottone.piccolo { margin-top: 4px; display: block; }
+.valore .bottone.piccolo { margin: 4px 0 0 auto; display: block; }
 
 /* scheda giocatore: testata con il campo e la posizione (mockup "Campo chiaro").
    Il campo galleggia a destra sotto il bottone di chiusura; il testo gli scorre accanto. */
@@ -573,6 +579,18 @@ a.bottone { text-decoration: none; }
 .testa-confronto { min-width: 0; background: var(--carta); border: 1px solid var(--bordo); border-radius: var(--raggio); padding: 8px 8px 12px; text-align: center; overflow-wrap: anywhere; }
 .testa-confronto small { display: block; color: var(--tenue); font-size: 12px; }
 .testa-confronto .senza-maglia { display: flex; height: 89px; align-items: center; justify-content: center; }
+/* gli stipendi stagione per stagione: il nome a sinistra e cinque stagioni, anche a 320 px */
+.stipendi { table-layout: fixed; font-size: 12px; }
+.stipendi th, .stipendi td { padding: 6px 2px; text-align: right; }
+.stipendi th:first-child { width: 36%; padding-left: 0; text-align: left; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.stipendi tbody th, .stipendi .st-totale > * { color: var(--testo); }
+.stipendi th small { display: block; font-size: 11px; font-weight: 500; color: var(--tenue); }
+.st-ultima { background: #fdf0d5; font-weight: 700; }
+.st-opzione { background: repeating-linear-gradient(135deg, var(--carta2) 0 4px, transparent 4px 8px); color: var(--tenue); }
+.stipendi .st-totale > * { font-weight: 800; }
+.st-campione { display: inline-block; width: 16px; height: 12px; border: 1px solid var(--bordo-forte); border-radius: 3px; vertical-align: -1px; }
+.riga-staff { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: 13px; }
+.riga-staff b { flex: none; }
 .confronto { table-layout: fixed; width: 100%; }
 .confronto th { width: 40%; text-align: center; font-weight: 500; overflow-wrap: anywhere; }
 .confronto td { text-align: center; font-weight: 700; overflow-wrap: anywhere; }
@@ -586,6 +604,7 @@ a.bottone { text-decoration: none; }
 .bottoni.sopra-lista { margin: 0 0 10px; }
 #foglio-contenuto > .bottoni { margin-bottom: 12px; }
 #foglio-contenuto > .cifre { clear: both; margin-bottom: 12px; }
+#foglio-contenuto > .lista { clear: both; }
 .cifre.squadra + .lista { margin-top: 12px; }
 .prossima a, .rivali a { font-weight: 700; }
 .testa-mese { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
@@ -620,6 +639,7 @@ a.bottone { text-decoration: none; }
 .membro.mio .nome b { color: var(--verde-scuro); }
 @media (prefers-color-scheme: dark) {
   .confronto td.meglio, .giorno b.V { color: #5cc98b; }
+  .st-ultima { background: #4a3a12; }
   .traccia-umore { background: #26302b; }
   .giorno.gara.coppa, .punto.coppa { background: #3d2f0c; }
   .giorno.gara.playoff, .punto.playoff { background: #1b2647; }

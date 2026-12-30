@@ -15,6 +15,9 @@ Capo osservatore e analista (LEG96-LEG99, persone di staff.py): l'osservatore de
 (valutazione dello sviluppo); l'analista decide quanta conoscenza danno le partite. Il numero di incarichi resta uguale
 per tutti (LEG97). Senza staff, o con valori pari a MEDIO, tutto resta come prima.
 
+Provini (LEG177): prima del draft ogni club vede da vicino fino a INVITI giovani della classe. Un giovane che si aspetta
+di essere scelto molto prima della prima scelta del club non viene. Niente caso: conta solo la fama nella classe.
+
 Il mercato conosce solo la stima pubblica (dalla notorietà): ordina candidati e svincolati, non sceglie al
 posto dei club. Tutti i valori sono da tarare.
 """
@@ -33,6 +36,9 @@ MEDIO = 55               # competenza di staff che lascia tutto come senza staff
 PENDENZA = 1.0           # resa per punto di competenza sopra MEDIO, in centesimi (taratura LEG100)
 SPECIALITA = 1.3         # incarichi nel reparto di specialità dell'osservatore
 MINIMO_GIOVANI = 0.2     # l'incertezza dei giovani non scende sotto questa quota
+INVITI = 6               # provini per club prima del draft (LEG177)
+PROVINO = 40             # conoscenza che dà un provino, per la resa dell'osservatore (la specialità non conta: viene lui)
+ANTICIPO = 3             # viene chi è previsto al massimo un terzo dei club prima della prima scelta del club
 
 
 def iniziale(g):
@@ -110,6 +116,44 @@ def incarico(s, g, base=OSSERVATI):
     """Un incarico degli osservatori del club s su g (anche l'osservazione della classe del draft, base CLASSE)."""
     o = getattr(s, "osservatore", None)
     s.conoscenza.osserva(g, punti_incarico(s, g, base), sviluppo=o.valori["sviluppo"] if o is not None else None)
+
+
+# ------------------------------------------------------------------ provini prima del draft (LEG177)
+def posti_nella_classe(classe):
+    """{id: posto}: l'ordine in cui ci si aspetta che i giovani vengano scelti, dalla stima pubblica."""
+    return {g.id: k for k, g in enumerate(sorted(classe, key=lambda g: (chiave_pubblica(g), g.id)), start=1)}
+
+
+def primo_che_viene(turni, numero, squadre):
+    """Il posto nella classe da cui un giovane accetta l'invito del club. turni: il club di ogni scelta, in ordine. Chi non
+    ha scelte invita come se scegliesse dopo tutti."""
+    prima = turni.index(numero) + 1 if numero in turni else len(turni) + 1
+    return max(1, prima - squadre // ANTICIPO)
+
+
+def inviti_dello_staff(s, classe, posti, dal, interesse, gia=()):
+    """Gli inviti che restano, dopo quelli già fatti (gia: id): i più interessanti tra chi viene e si conosce poco."""
+    vengono = [g for g in classe if posti[g.id] >= dal and g.id not in gia and s.conoscenza.livello(g) < 80]
+    return sorted(vengono, key=lambda g: (-interesse(g), g.id))[:max(0, INVITI - len(gia))]
+
+
+def provino(s, g):
+    """Il club vede g da vicino: conoscenza e rapporto sullo sviluppo, come un incarico."""
+    o = getattr(s, "osservatore", None)
+    s.conoscenza.osserva(g, PROVINO * (resa(o.valori["attuale"]) if o is not None else 1),
+                         sviluppo=o.valori["sviluppo"] if o is not None else None)
+
+
+def provini(squadre, classe, turni, quanti_club, priorita, gia=None):
+    """I provini dei club, o quelli che restano a chi ne ha già fatti (gia: {numero: id}). priorita(s, g): interesse del
+    club, senza la crescita possibile. Restituisce {numero: [giovani]}."""
+    posti, esito = posti_nella_classe(classe), {}
+    for s in squadre:
+        esito[s.numero] = inviti_dello_staff(s, classe, posti, primo_che_viene(turni, s.numero, quanti_club),
+                                             lambda g: priorita(s, g) + 0.5 * g.margine, (gia or {}).get(s.numero, ()))
+        for g in esito[s.numero]:
+            provino(s, g)
+    return esito
 
 
 def punti_partite(s):

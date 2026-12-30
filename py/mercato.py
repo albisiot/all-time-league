@@ -537,7 +537,7 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
     return liberi
 
 
-NON_SI_RIPRENDE = "L'hai tagliato: potrai riprenderlo dalla prossima estate"
+NON_SI_RIPRENDE = "L'hai lasciato andare: potrai riprenderlo dalla prossima estate"
 
 
 def taglia(g, s):
@@ -547,6 +547,14 @@ def taglia(g, s):
     s.tagliati.add(g.id)
     s.rosa.remove(g)
     s.morto += g.stipendio / 2
+    g.squadra, g.stipendio, g.anni, g.esordiente, g.opzione, g.ex_squadra = None, 0.0, 0, False, False, None
+
+
+def rinuncia(g, s):
+    """LEG176: il giovane appena scelto al draft non firma. Diventa svincolato e nel monte non resta niente, ma come chi è
+    tagliato non si riprende fino all'estate dopo: altrimenti chi costa molto si rifirmerebbe a meno."""
+    s.tagliati.add(g.id)
+    s.rosa.remove(g)
     g.squadra, g.stipendio, g.anni, g.esordiente, g.opzione, g.ex_squadra = None, 0.0, 0, False, False, None
 
 
