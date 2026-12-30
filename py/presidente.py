@@ -8,6 +8,8 @@
   lui (0-100, parte da 50) decide se ascolta le richieste di minuti.
 - Minuti (LEG141): si può chiedere al tecnico di far giocare di più un giocatore; accetta secondo il rapporto e la
   distanza dai titolari.
+- Formazione (LEG172): si può chiedere al tecnico di far partire titolare un giocatore, che ascolta come per i minuti, o
+  di lasciarlo a riposo nella prossima giornata.
 
 Le richieste sono dizionari semplici; tutto dal seme della carriera, senza usare il generatore della partita.
 """
@@ -57,6 +59,10 @@ COSTO_MINUTI = -4.0             # rapporto, quando accetta
 RAPPORTO_MINIMO = 30.0          # sotto non ascolta
 DISTANZA = (6.0, 0.08)          # punti sotto il titolare che accetta con rapporto 50; in più per punto di rapporto
 MASSIMO_SPINTE = 2
+# Indicazioni per la formazione (LEG172)
+SPINTA_TITOLARE = 12.0          # punti di vantaggio nella scelta dell'undici di chi deve partire titolare
+COSTO_TITOLARE = -2.0           # rapporto, quando il tecnico accetta
+MASSIMO_INDICAZIONI = 3         # titolari chiesti insieme, e altrettanti giocatori a riposo
 
 
 def carattere(seme, numero):

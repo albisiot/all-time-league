@@ -2,7 +2,7 @@
 // Messaggi dalla pagina: {id, cmd, args}, eseguiti uno alla volta. Risposte: {id, ok, dati | errore, nonSalvata};
 // durante le partite {tipo: "avanzamento"}.
 // I comandi che cambiano la partita la salvano in IndexedDB: fino a SLOT carriere, chiavi "carriera" (la prima,
-// come quando la carriera era una sola), "carriera-2", "carriera-3". Se il salvataggio non riesce la partita va avanti in
+// come quando la carriera era una sola), "carriera-2" e così via. Se il salvataggio non riesce la partita va avanti in
 // memoria: nonSalvata dice perché (null = salvata) e la pagina lo mostra finché un salvataggio riesce.
 // Se intanto la carriera è andata avanti in un'altra scheda non si scrive niente: si riapre com'è adesso e la risposta ha
 // superata e lo stato nuovo (LEG166).
@@ -12,7 +12,7 @@ let pyodide = null;
 let gioco = null;
 
 const post = (m) => self.postMessage(m);
-const SLOT = 3;
+const SLOT = 10;
 let slot = null;        // la carriera aperta: dove si salva (null = nessuna)
 let infoAperta = null;  // com'era all'ultimo salvataggio, riuscito o no
 let nonSalvata = null;  // perché le ultime scelte stanno solo in memoria; null se sono salvate

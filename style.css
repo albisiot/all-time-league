@@ -56,6 +56,8 @@ header { display: flex; align-items: center; gap: 12px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .sottotitolo { font-size: 12px; line-height: 1.35; color: var(--tenue); margin-top: 1px; }
 .sottotitolo .obiettivo-testata { display: block; }
+.sottotitolo .obiettivo-testata b { color: var(--testo); }
+.sottotitolo .intero { white-space: nowrap; }
 .fiducia { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: none; font-size: 10px; line-height: 1;
   color: var(--tenue); }
 .fiducia .anello { width: 42px; height: 42px; flex: none; border-radius: 50%; display: grid; place-items: center;
@@ -556,6 +558,13 @@ a.bottone { text-decoration: none; }
 .richiesta.chiusa .etichette-voce { align-items: center; gap: 8px; }
 .cifre + .richiesta { margin-top: 10px; }
 .carta > details > summary { cursor: pointer; font-size: 13px; font-weight: 700; padding: 8px 0; }
+.nomi-club textarea { display: block; width: 100%; box-sizing: border-box; margin: 4px 0 6px; resize: vertical; }
+/* la prima stagione, passo per passo */
+.carta.guidata { border-left: 4px solid var(--giallo); }
+.carta.guidata > small { display: block; font-size: 11px; font-weight: 700; color: var(--tenue); text-transform: uppercase; letter-spacing: .03em; }
+.carta.guidata h3 { margin: 2px 0 6px; }
+.carta.guidata p { margin: 0; }
+.scade { display: block; font-size: 12px; font-weight: 600; color: var(--tenue); }
 .n-maglia { display: inline-block; min-width: 18px; color: var(--tenue); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .due-figure { float: right; width: 112px; margin: 8px 0 6px 12px; }
 .due-figure .campo-mini { float: none; display: block; margin: 0; }

@@ -184,6 +184,7 @@ class Regole:
     margine_tetto: float = None     # tetto = margine × monte medio; None = mercato.MARGINE_TETTO, inf = senza (LEG67)
     scambi_avido: int = None        # prova LEG81: numero del club che fa l'utente avido negli scambi; None = nessuno
     scambi_computer: bool = True    # scambi tra club del computer, anche a metà stagione, e scelte (LEG91-LEG94)
+    mercato_in_stagione: bool = True   # con il motore: scambi nell'andata e sostituti degli infortunati (LEG168, LEG170)
     tecnici_iniziali: float = 0.6   # quota dei tecnici disponibili che entra nella lega all'inizio
     ingressi_tecnici: int = 3       # tecnici che entrano dalla riserva a ogni stagione
     eta_tecnico: tuple = (40, 55, 46)       # chi entra dalla riserva nelle stagioni successive
@@ -271,6 +272,8 @@ class Squadra:
     conoscenza: object = field(default_factory=cn.Conoscenza)
     direttore: object = None   # direttore sportivo del computer (direttore.py); None = nessuno
     morto: float = 0.0         # metà degli stipendi dei tagliati nella stagione (LEG29)
+    tagliati: set = field(default_factory=set)   # id di chi ha tagliato dall'ultima estate: non lo riprende (LEG167)
+    sostituiti: set = field(default_factory=set)   # id degli infortunati per cui ha già cercato un sostituto (LEG170)
     mandati: list = field(default_factory=list)  # (Mandato, esito) della stagione, anche al cambio di tecnico
     medico: object = None      # staff medico (staff.py, LEG84); None = nessuno
     preparatore: object = None
@@ -812,7 +815,7 @@ def completa_rose(ordine, regole, liberi, riserva, rnd, contatori):
                 firme_libere[s.numero] += 1
             else:
                 continue
-            disponibili = [g for r in ammessi for g in mercato.migliori(r, 6)]
+            disponibili = [g for r in ammessi for g in mercato.migliori(r, 6) if g.id not in s.tagliati]   # LEG167
             if disponibili:
                 copertura = s.copertura()
                 g = max(disponibili, key=lambda g: punteggio(s, g, regole, rnd, copertura))
@@ -1018,7 +1021,7 @@ def statistiche_competizioni(squadre, esito):
 
 
 def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=None, coppa=None, squalifiche=None,
-                   intesa=None, scambi_meta=None):
+                   intesa=None, scambi_meta=None, dopo_giornata=None):
     """Doppio girone. Restituisce le squadre in ordine di classifica, le forze delle rose (senza il tecnico)
     e le prestazioni dei giocatori ({id: minuti, voti, gol, assist}).
 
@@ -1030,6 +1033,7 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
     squalifiche: quelle non ancora scontate della carriera, aggiornate sul posto (LEG65).
     intesa: intesa.StatoIntesa della carriera, aggiornata sul posto (LEG68-LEG72); None = senza.
     scambi_meta(classifica parziale): finestra di metà stagione (LEG93); restituisce le squadre con la rosa cambiata.
+    dopo_giornata(giocate, totale): il mercato durante la stagione (LEG168-LEG170), solo con il motore; come scambi_meta.
     """
     rose = {s.numero: s.forza() for s in squadre}
     if dati is not None and regole is not None and regole.motore:
@@ -1056,7 +1060,11 @@ def gioca_stagione(squadre, rnd, regole=None, dati=None, a_meta=None, salute=Non
             return {indice[s.numero]: motore_partita.rosa_per_motore(s, dati)
                     for s in scambi_meta([squadre[i] for i in parziale])}
 
+        def rose_giornata(giocate, totale):
+            return {indice[s.numero]: motore_partita.rosa_per_motore(s, dati) for s in dopo_giornata(giocate, totale)}
+
         esito = motore_partita.gioca_campionato(per_motore, dati, rnd, a_meta=cambi if a_meta else None,
+                                                dopo_giornata=rose_giornata if dopo_giornata else None,
                                                 salute=salute, coppa=coppa, squalifiche=squalifiche,
                                                 intesa=intesa, rose_meta=rose_meta if scambi_meta else None,
                                                 playoff=regole.playoff)
@@ -1299,6 +1307,19 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
         scambi.azzera_assenze(squadre)
         return [s for s in squadre if [g.id for g in s.rosa] != prima[s.numero]]
 
+    def in_stagione(giocate, totale):
+        """LEG168-LEG170: dopo ogni giornata scambi tra club del computer (nell'andata) e sostituti degli infortunati."""
+        prima = {s.numero: {g.id for g in s.rosa} for s in squadre}
+        if giocate < totale // 2:
+            finestra_andata["fatti"] += scambi.giornata_in_stagione(squadre, valore_tetto, rnd, finestra_andata["f"],
+                                                                    salute, totale - giocate, esclusi_scambi)
+        if mercato.aperto(giocate, totale):
+            finestra_andata["firme"] += mercato.sostituti(squadre, liberi, valore_tetto, salute or {}, rnd,
+                                                          lambda s, g: s.stima_attuale(g, rnd), chiave_candidati(regole),
+                                                          esclusi_scambi)
+        return [s for s in squadre if {g.id for g in s.rosa} != prima[s.numero]]
+
+    finestra_andata = {}
     salute = {} if (regole.salute and regole.motore and dati is not None) else None
     squalifiche = {}            # DEC12: le squalifiche non scontate passano alla stagione dopo (LEG65)
     stato_intesa = (intesa_.StatoIntesa({g["id"]: g.get("nazione_principale") for g in catalogo})
@@ -1324,7 +1345,16 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             for s in squadre:
                 allenamento.scegli(s, caso_allenamento)
         finestra_meta.clear()
+        finestra_andata.update(fatti=[], firme=[])
+        aperta = con_scambi and regole.mercato_in_stagione and regole.motore and dati is not None
+        if aperta:   # LEG168
+            finestra_andata["f"] = scambi.apri_andata(squadre, intesa_inserimento, salute,
+                                                      2 * (len(squadre) - 1 + len(squadre) % 2), numero_stagione == 1,
+                                                      esclusi_scambi)
+            if avido is not None:
+                finestra_andata["avido"] = scambi.avido(avido, squadre, valore_tetto, regole, rnd)
         classifica, forze, esito = gioca_stagione(squadre, rnd, regole, dati,
+                                                  dopo_giornata=in_stagione if aperta else None,
                                                   a_meta=a_meta if regole.direttori else None, salute=salute,
                                                   coppa=ordine_coppa, squalifiche=squalifiche, intesa=stato_intesa,
                                                   scambi_meta=scambi_meta if con_scambi else None)
@@ -1349,6 +1379,11 @@ def carriera(catalogo, regole, seme, catalogo_tecnici, dati=None):
             stagione["esoneri_meta"] = contatori["esoneri_meta"] - esoneri_meta
         if con_scambi:
             stagione["scambi_computer"] = {"meta": statistiche_scambi(finestra_meta.get("computer", []), squadre)}
+            if aperta:
+                stagione["scambi_computer"]["andata"] = statistiche_scambi(finestra_andata["fatti"], squadre)
+                stagione["sostituti"] = [(s.numero, g.valore - x.valore, g.stipendio) for s, g, x in finestra_andata["firme"]]
+                if avido is not None:
+                    stagione["scambi_andata"] = finestra_andata["avido"]
             if "avido" in finestra_meta:
                 stagione["scambi_meta"] = finestra_meta["avido"]
         if esito is not None and regole.direttori:

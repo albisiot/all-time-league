@@ -20,6 +20,10 @@
 - Crediti della cassa (LEG111-LEG114): un elemento Crediti per parte, da una parte sola, fino a quanto il club ha
   disponibile (cassa.disponibile); il club del computer li misura in punti di undici con valore_credito, più alto
   se la sua cassa è bassa. Offerte in crediti nelle proposte del computer, nelle controproposte e per l'avido.
+- Finestra dell'andata (LEG168): dall'inizio del campionato alla fine del girone d'andata si scambia chi non ha firmato
+  in estate; dopo ogni giornata qualche club del computer prova uno scambio, con un altro club o con l'utente
+  (giornata_in_stagione). A metà stagione si apre la finestra di sempre (LEG93), poi basta fino all'estate.
+- Durante il draft annuale (LEG171) scambia solo l'utente: le scelte di quel draft hanno il loro numero vero.
 - Inserimento dei nuovi (LEG103): ogni nuovo arrivo che entra nell'undici costa al club il tempo per costruire intesa
   e familiarità, più caro quanto più il club è affiatato (prepara_inserimento prima di ogni finestra).
 """
@@ -39,6 +43,14 @@ SCAMBI_PER_CLUB = 3        # LEG160: scambi che un club del computer può conclu
 PROPOSTE_META = 2          # nella finestra di metà stagione (LEG93)
 MARGINE_CONTRO = 0.5       # la controproposta deve rendere al club anche questo in più (taratura LEG95)
 RICEVUTE_MASSIME = 3       # proposte del computer all'utente aperte in una finestra (LEG92)
+# Finestra dell'andata (LEG168)
+P_COMPUTER = (0.02, 0.12)  # dopo ogni giornata: probabilità che un club del computer provi uno scambio; la seconda se
+                           # ha un titolare fuori a lungo o un giocatore che chiede la cessione
+ASSENZA_LUNGA = 0.2        # parte del resto della stagione che il titolare salterà
+ALTRI_ANDATA = 8           # club, presi a caso, con cui prova
+SCAMBI_ANDATA = 1          # scambi con altri club del computer che un club può concludere in tutta l'andata
+PROPOSTE_ANDATA = 3.0      # volte, in media, in cui durante l'andata i club cercano uno scambio con l'utente
+DURATA_RICEVUTA = 3        # giornate in cui una proposta ricevuta resta aperta
 SOGLIA = 0.2               # punti di undici previsto che il club del computer vuole guadagnare
 RIALZO = 0.2               # in più per ogni rifiuto già dato a quel club nella finestra
 QUOTA_SENZA_GIOCATORI = 0.1  # LEG162: parte della soglia chiesta se si scambiano solo scelte e crediti
@@ -79,6 +91,7 @@ class Scelta:
     scarti = {}
     anni, bloccato, stipendio, assenza, margine = 1, False, 0.0, 0.0, 0.0
     numero_previsto, sicurezza, squadre, tra = None, 0.0, 24, 0   # tra: draft da aspettare prima di quello
+    certo = False   # LEG171: durante il draft numero_previsto è il numero vero
 
     def __init__(self, origine, giro, anno):
         self.origine, self.giro = origine, giro
@@ -149,6 +162,18 @@ def rinnova_scelte(squadre, giri, fatto):
                                                               for k in range(1, giri + 1)]
 
 
+def nel_draft(squadre, origini, indice, anno):
+    """LEG171: durante il draft di fine stagione `anno` (origini: club di origine di ogni scelta, in ordine) le scelte non
+    ancora fatte hanno il loro numero vero e quelle già fatte non ci sono più."""
+    n = len(squadre)
+    numero = {(o, k // n + 1): k + 1 for k, o in enumerate(origini)}
+    for s in squadre:
+        s.scelte = [x for x in s.scelte if x.anno != anno or numero.get((x.origine, x.giro), 0) > indice]
+        for x in s.scelte:
+            if x.anno == anno:
+                x.numero_previsto, x.sicurezza, x.certo = numero[x.origine, x.giro], 1.0, True
+
+
 def proprietari(squadre, anno):
     """{(club di origine, giro): club che possiede la scelta} per il draft di fine stagione `anno`."""
     return {(x.origine, x.giro): s for s in squadre for x in s.scelte if x.anno == anno}
@@ -179,7 +204,7 @@ def prevedi(squadre, classifica=None, senza=()):
                       else TITOLO if posto > n - quanti else EQUILIBRIO)
         for x in s.scelte:
             x.numero_previsto, x.squadre, x.tra = (x.giro - 1) * n + posizione[x.origine], n, x.anno - prossimo
-            x.bloccato = False
+            x.bloccato = x.certo = False
             x.sicurezza = (SICUREZZA_ESTATE if classifica is None else SICUREZZA_META) * 0.5 ** x.tra
 
 
@@ -248,8 +273,9 @@ def valore_di(s, x, rnd):
 
 
 def segna_assenze(squadre, salute, giornate_rimaste):
-    """Finestra di metà stagione: frazione del resto della stagione che ogni infortunato salterà, secondo la stima
-    del club in cui è (la diagnosi, LEG54, LEG85)."""
+    """Finestre a campionato in corso: frazione del resto della stagione che ogni infortunato salterà, secondo la stima
+    del club in cui è (la diagnosi, LEG54, LEG85). Chi è sano torna a zero."""
+    azzera_assenze(squadre)
     for s in squadre:
         for g in s.rosa:
             stato = salute.get(g.id) if salute else None
@@ -409,7 +435,7 @@ def ostacoli(a, b, cede_a, cede_b, tetto, rosa_massima_a, rosa_massima_b, nome=N
             elif g.anni <= 0:
                 problemi.append(f"{g.nome} non è sotto contratto")
             elif g.bloccato:
-                problemi.append(f"{g.nome} ha firmato quest'estate: non si può scambiare")
+                problemi.append(f"{g.nome} ha firmato o cambiato club da poco: per ora non si può scambiare")
     if len({g.id for g in cede_a} | {g.id for g in cede_b}) != len(cede_a) + len(cede_b):
         problemi.append("giocatori ripetuti")
     for s, cede, riceve, massima in ((a, cede_a, cede_b, rosa_massima_a), (b, cede_b, cede_a, rosa_massima_b)):
@@ -470,7 +496,11 @@ def _calo_reparto(rosa, t0, nuova, t1, valori):
 class Finestra:
     """Stato di una finestra di scambi: proposte e rifiuti per club, esiti."""
 
-    def __init__(self, massimo=PROPOSTE_MASSIME, meta=False):
+    def __init__(self, massimo=PROPOSTE_MASSIME, meta=False, andata=False):
+        self.andata = andata   # LEG168: aperta durante il girone d'andata
+        self.giornata = 0      # giornate passate da quando è aperta
+        self.conclusi = Counter()   # club del computer -> scambi fatti con altri club del computer nell'andata
+        self.chiesti = set()   # id dei giocatori già chiesti all'utente nell'andata: non li si chiede due volte
         self.proposte = Counter()
         self.rifiuti = Counter()
         self.esiti = []
@@ -485,6 +515,10 @@ class Finestra:
         stato.setdefault("ricevute", [])
         stato.setdefault("contro", {})
         stato.setdefault("computer", [])
+        stato.setdefault("andata", False)   # finestre salvate prima della LEG168
+        stato.setdefault("giornata", 0)
+        stato.setdefault("conclusi", Counter())
+        stato.setdefault("chiesti", set())
         self.__dict__.update(stato)
 
     def rimaste(self, numero):
@@ -512,7 +546,7 @@ def proponi(u, s, cede_u, cede_s, tetto, rnd, finestra, rosa_massima_u, rosa_mas
     """Proposta dell'utente u al club del computer s. Solleva ValueError se non si può fare; altrimenti conta la
     proposta, la esegue se accettata e restituisce (accettata, motivo, controproposta o None) (LEG92)."""
     if finestra.rimaste(s.numero) <= 0:
-        raise ValueError("Proposte finite con questo club per quest'estate")
+        raise ValueError("Proposte finite con questo club: se ne riparla alla prossima finestra")
     problemi = ostacoli(u, s, cede_u, cede_s, tetto, rosa_massima_u, rosa_massima_s, nome)
     if problemi:
         raise ValueError("; ".join(problemi))
@@ -740,6 +774,26 @@ def proposta_del_computer(s, altri, tetto, rnd, rosa_massima_s, rosa_massima, es
     return migliore
 
 
+def _prova(s, altri, tetto, rnd, rosa_massima, provati=()):
+    """Il club del computer s propone il suo scambio migliore a uno degli altri club del computer. Restituisce (proposta
+    trovata o None, scambio fatto o None)."""
+    p = proposta_del_computer(s, altri, tetto, rnd, rosa_massima, lambda o: rosa_massima, provati,
+                              lambda o, g: valore_di(o, g, rnd))
+    if p is None:
+        return None, None
+    o, cede_s, cede_o, mio, _ = p
+    accetta, _, mio_o, _ = valuta(o, s, cede_o, cede_s, tetto, rnd)
+    if not accetta:
+        return p, None
+    veri = {g.id: g.valore for g in s.rosa + o.rosa}
+    prima = undici(s.rosa, veri)[0], undici(o.rosa, veri)[0]
+    esegui(s, o, cede_s, cede_o)
+    return p, {"da": s.numero, "a": o.numero, "cede_da": list(cede_s), "cede_a": list(cede_o),
+               "crediti": crediti(cede_s) + crediti(cede_o), "stima_da": mio, "stima_a": mio_o,
+               "progetti": (getattr(s, "progetto", None), getattr(o, "progetto", None)),
+               "vero_da": undici(s.rosa, veri)[0] - prima[0], "vero_a": undici(o.rosa, veri)[0] - prima[1]}
+
+
 def tra_computer(squadre, tetto, rnd, massimo=PROPOSTE_MASSIME, esclusi=(), rosa_massima=mercato.ROSA_MASSIMA_IA):
     """LEG91: ogni club del computer, in ordine casuale, propone fino a `massimo` scambi agli altri club del computer;
     al massimo SCAMBI_PER_CLUB (e `massimo`) conclusi per club (LEG160). Restituisce l'elenco degli scambi fatti."""
@@ -754,23 +808,13 @@ def tra_computer(squadre, tetto, rnd, massimo=PROPOSTE_MASSIME, esclusi=(), rosa
             if conclusi[s.numero] >= limite:
                 break
             altri = [o for o in club if o is not s and conclusi[o.numero] < limite]
-            p = proposta_del_computer(s, altri, tetto, rnd, rosa_massima, lambda o: rosa_massima, provati,
-                                      lambda o, g: valore_di(o, g, rnd))
+            p, fatto = _prova(s, altri, tetto, rnd, rosa_massima, provati)
             if p is None:
                 break
-            o, cede_s, cede_o, mio, suo = p
-            provati.update(g.id for g in cede_o)
-            accetta, motivo, mio_o, suo_o = valuta(o, s, cede_o, cede_s, tetto, rnd)
-            if accetta:
-                veri = {g.id: g.valore for g in s.rosa + o.rosa}
-                prima = undici(s.rosa, veri)[0], undici(o.rosa, veri)[0]
-                esegui(s, o, cede_s, cede_o)
-                conclusi.update((s.numero, o.numero))
-                fatti.append({"da": s.numero, "a": o.numero, "cede_da": list(cede_s), "cede_a": list(cede_o),
-                              "crediti": crediti(cede_s) + crediti(cede_o),
-                              "stima_da": mio, "stima_a": mio_o, "progetti": (getattr(s, "progetto", None),
-                                                                              getattr(o, "progetto", None)),
-                              "vero_da": undici(s.rosa, veri)[0] - prima[0], "vero_a": undici(o.rosa, veri)[0] - prima[1]})
+            provati.update(g.id for g in p[2])
+            if fatto:
+                conclusi.update((fatto["da"], fatto["a"]))
+                fatti.append(fatto)
     return fatti
 
 
@@ -788,7 +832,7 @@ def proposte_all_utente(u, squadre, tetto, rnd, finestra, rosa_massima_u, rosa_m
     l'utente potrebbe accettare, fino a `quante` proposte aperte (una per club)."""
     club = [s for s in squadre if s is not u]
     rnd.shuffle(club)
-    chiesti = {g.id for p in finestra.ricevute for g in p["cede_u"]}   # ogni proposta chiede un giocatore diverso
+    chiesti = finestra.chiesti | {g.id for p in finestra.ricevute for g in p["cede_u"]}   # ogni proposta chiede un altro
     for s in club:
         if len(finestra.ricevute) >= quante:
             break
@@ -800,6 +844,59 @@ def proposte_all_utente(u, squadre, tetto, rnd, finestra, rosa_massima_u, rosa_m
             _, cede_s, cede_u, mio, suo = p
             chiesti.update(g.id for g in cede_u)
             finestra.ricevute.append({"club": s.numero, "cede_u": cede_u, "cede_s": cede_s})
+
+
+# ---------------------------------------------------------------- durante l'andata (LEG168)
+
+def apri_andata(squadre, intesa, salute, giornate, prima_stagione=False, senza=()):
+    """All'inizio del campionato: progetti dei club e numeri attesi delle scelte dalla forza delle rose, che valgono per
+    tutta l'andata. Chi ha firmato in estate resta bloccato fino a metà stagione; nella prima stagione no, perché tutti
+    hanno appena firmato. intesa: come in prepara_inserimento; giornate: quante ne restano. Non usa il caso."""
+    if prima_stagione:
+        for s in squadre:
+            for g in s.rosa:
+                g.bloccato = False
+    prevedi(squadre, senza=senza)
+    prepara_inserimento(squadre, intesa)
+    segna_assenze(squadre, salute, giornate)
+    return Finestra(PROPOSTE_MASSIME, andata=True)
+
+
+def giornata_in_stagione(squadre, tetto, rnd, finestra, salute, restano, esclusi=(), rosa_massima=mercato.ROSA_MASSIMA_IA):
+    """LEG168: dopo una giornata dell'andata. Le controproposte scadono, le proposte ricevute dall'utente restano per
+    DURATA_RICEVUTA giornate, gli infortunati valgono secondo la diagnosi; ogni club del computer prova uno scambio con
+    un altro con probabilità P_COMPUTER (di più se ne ha bisogno), al massimo SCAMBI_ANDATA conclusi per club. Restituisce gli scambi fatti."""
+    finestra.giornata += 1
+    finestra.contro.clear()
+    finestra.ricevute = [p for p in finestra.ricevute if finestra.giornata - p.get("g", 0) < DURATA_RICEVUTA]
+    segna_assenze(squadre, salute, restano)
+    liberi = [s for s in squadre if s.numero not in esclusi and finestra.conclusi[s.numero] < SCAMBI_ANDATA]
+    fatti = []
+    cerca = lambda s: any(sp.chiede(g) or (g.assenza >= ASSENZA_LUNGA and g.id in s.titolari) for g in s.rosa)
+    for s in [s for s in liberi if rnd.random() < P_COMPUTER[cerca(s)]]:
+        altri = [o for o in liberi if o is not s and finestra.conclusi[o.numero] < SCAMBI_ANDATA]
+        if finestra.conclusi[s.numero] >= SCAMBI_ANDATA or not altri:
+            continue
+        _, fatto = _prova(s, rnd.sample(altri, min(ALTRI_ANDATA, len(altri))), tetto, rnd, rosa_massima)
+        if fatto:
+            finestra.conclusi.update((fatto["da"], fatto["a"]))
+            fatti.append(fatto)
+    return fatti
+
+
+def proposta_in_stagione(u, squadre, tetto, rnd, finestra, rosa_massima_u):
+    """LEG168: dopo una giornata, PROPOSTE_ANDATA volte in media in tutta l'andata, i club cercano uno scambio con l'utente:
+    il primo che lo trova lo propone. Restituisce la proposta, o None."""
+    if rnd.random() >= PROPOSTE_ANDATA / len(squadre):
+        return None
+    prima = len(finestra.ricevute)
+    proposte_all_utente(u, squadre, tetto, rnd, finestra, rosa_massima_u, quante=prima + 1)
+    if len(finestra.ricevute) == prima:
+        return None
+    p = finestra.ricevute[-1]
+    p["g"] = finestra.giornata
+    finestra.chiesti.update(g.id for g in p["cede_u"])
+    return p
 
 
 # ---------------------------------------------------------------- domande dell'utente (LEG144)

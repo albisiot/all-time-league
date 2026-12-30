@@ -23,6 +23,8 @@ I club decidono chi vale il posto da titolare secondo la propria stima (conoscen
 Taglio (LEG29): un club con direttore sportivo del computer (direttore.py) può tagliare una riserva per far
 posto a uno svincolato che giocherebbe titolare; metà dello stipendio resta nel suo monte per la stagione.
 Il direttore competente tiene anche spazio nel tetto per i rinnovi dell'anno dopo.
+Chi taglia un giocatore non lo riprende tra gli svincolati fino all'estate dopo (LEG167): può farlo un altro club.
+Durante la stagione (LEG169-LEG170) gli svincolati firmano finché non manca meno di un quarto del campionato.
 """
 import math
 import random
@@ -104,6 +106,7 @@ def tetto(squadre, margine=None):
     RIFERIMENTO["valore"] = statistics.fmean(s.forza() for s in squadre)
     for s in squadre:
         s.morto = 0.0  # i tagli pesano solo sulla stagione in cui avvengono
+        s.tagliati, s.sostituiti = set(), set()   # LEG167, LEG170
         for g in s.rosa:
             g.bloccato = False  # inizio dell'estate: si possono di nuovo scambiare (LEG78)
     margine = MARGINE_TETTO if margine is None else margine
@@ -229,20 +232,21 @@ def fattore_durata(g, anni):
     return PASSO_LUNGO[tipo] ** k if k >= 0 else PASSO_CORTO[tipo] ** -k
 
 
-def richiesta(g, anni, no=0):
-    """Quello che chiede per restare: stipendio di mercato, durata, umore e i no già detti."""
+def richiesta(g, anni, no=0, di_fuori=False, base=None):
+    """Quello che chiede per restare: stipendio di mercato, durata, umore e i no già detti. di_fuori: uno svincolato che
+    non viene da quel club (LEG169), dove l'umore non c'entra; base: lo stipendio stimato da chi tratta, se non è quello vero."""
     soglia, sconto = SERENO
     u = sp.umore(g)
-    sereno = 1 - sconto * max(0.0, u - soglia) / (100 - soglia)
-    return max(MINIMO, round(stipendio_di_mercato(g) * fattore_durata(g, anni) * sp.rincaro(g) * sereno
-                             * OSTINAZIONE ** no, 2))
+    umore = 1.0 if di_fuori else sp.rincaro(g) * (1 - sconto * max(0.0, u - soglia) / (100 - soglia))
+    base = stipendio_di_mercato(g) if base is None else base
+    return max(MINIMO, round(base * fattore_durata(g, anni) * umore * OSTINAZIONE ** no, 2))
 
 
-def gli_basta(g, anni, no, seme, stagione):
+def gli_basta(g, anni, no, seme, stagione, di_fuori=False):
     """La cifra più bassa che accetta davvero: un po' meno di quella che chiede, secondo il carattere."""
     basso, alto = MARGINE.get(sp.carattere(seme, g.id), MARGINE_BASE)
     margine = sp.caso(seme, "contratto", g.id, stagione).uniform(basso, alto)
-    return max(MINIMO, round(richiesta(g, anni, no) * (1 - margine), 2))
+    return max(MINIMO, round(richiesta(g, anni, no, di_fuori) * (1 - margine), 2))
 
 
 # ------------------------------------------------------------------ mercato degli svincolati a giornate (LEG157-LEG158)
@@ -394,7 +398,7 @@ class Sessione:
         """Le offerte che lo svincolato avrebbe adesso, una per club che gliela fa."""
         offerte = []
         for s in self.squadre:
-            if g.ex_squadra == s.numero and sp.rifiuta(g):   # LEG137
+            if g.id in s.tagliati or (g.ex_squadra == s.numero and sp.rifiuta(g)):   # LEG167, LEG137
                 continue
             if s.numero == self.utente:
                 o = None if solo_computer else self.offerta_utente(self.club[s.numero], g, richiesta, gusti[s.numero])
@@ -533,11 +537,72 @@ def mercato_svincolati(squadre, liberi, valore_tetto, regole, rnd, contatori, bi
     return liberi
 
 
+NON_SI_RIPRENDE = "L'hai tagliato: potrai riprenderlo dalla prossima estate"
+
+
 def taglia(g, s):
-    """Il giocatore diventa svincolato; metà dello stipendio resta nel monte del club per la stagione."""
+    """Il giocatore diventa svincolato; metà dello stipendio resta nel monte del club per la stagione. Il club non può
+    riprenderlo tra gli svincolati fino all'estate dopo (LEG167): altrimenti basterebbe tagliare chi costa molto e
+    rifirmarlo al minimo."""
+    s.tagliati.add(g.id)
     s.rosa.remove(g)
     s.morto += g.stipendio / 2
     g.squadra, g.stipendio, g.anni, g.esordiente, g.opzione, g.ex_squadra = None, 0.0, 0, False, False, None
+
+
+# ------------------------------------------------------------------ svincolati durante la stagione (LEG169-LEG170)
+CHIUSURA = 0.25               # quando manca meno di questa parte del campionato gli svincolati non firmano più
+FUORI_A_LUNGO = 5.0           # giornate che mancano al rientro di un titolare perché il club cerchi un sostituto
+SOSTITUTI_VISTI = 40          # gli svincolati migliori tra cui sceglie
+SCARTO_SOSTITUTO = 1.0        # di quanto deve valere più della riserva che giocherebbe al suo posto
+
+
+def aperto(giocate, totale):
+    """LEG169: dopo `giocate` giornate su `totale` gli svincolati si possono ancora firmare (e i giocatori tagliare)."""
+    return giocate < totale and totale - giocate >= CHIUSURA * totale
+
+
+def sostituti(squadre, liberi, valore_tetto, salute, rnd, valuta, chiave, esclusi=()):
+    """LEG170: i club del computer con un titolare fuori a lungo cercano una volta sola un sostituto tra gli svincolati
+    migliori: chi vale più della riserva per quel posto firma per una stagione allo stipendio di mercato, se entra nel
+    tetto (al minimo sempre). Il direttore ci pensa con probabilità pari alla competenza. valuta(s, g): valore secondo
+    il club. Toglie da liberi chi firma e restituisce [(club, chi firma, l'infortunato)]."""
+    fatti, migliori = [], None
+
+    def fuori(g):
+        stato = salute.get(g.id)
+        return 0.0 if stato is None or stato.fuori <= 0 else sum(stato.stima) / 2 if stato.stima else stato.fuori
+
+    for s in squadre:
+        if s.numero in esclusi:
+            continue
+        lesi = [g for g in s.rosa if g.id not in s.sostituiti and fuori(g) >= FUORI_A_LUNGO]
+        if not lesi:
+            continue
+        s.forza()   # i titolari con tutti sani
+        for x in [g for g in lesi if g.id in s.titolari]:
+            s.sostituiti.add(x.id)
+            competenza = s.direttore.competenza if s.direttore else 50.0
+            if rnd.random() >= competenza / 100 or len(s.rosa) >= ROSA_MASSIMA_IA:
+                continue
+            if migliori is None:
+                migliori = sorted(liberi, key=chiave)[:SOSTITUTI_VISTI]
+            posto, spazio = x.posizione, valore_tetto - monte(s)
+            nel_posto = lambda g: valuta(s, g) + g.scarti[posto]
+            riserva = max((nel_posto(g) for g in s.rosa if g.id not in s.titolari and posto in g.scarti
+                           and fuori(g) <= 0), default=-math.inf)
+            buoni = [g for g in migliori if posto in g.scarti and g.id not in s.tagliati and fuori(g) <= 0
+                     and not (g.ex_squadra == s.numero and sp.rifiuta(g))
+                     and (stipendio_di_mercato(g) <= max(spazio, MINIMO) + 1e-9)
+                     and nel_posto(g) >= riserva + SCARTO_SOSTITUTO]
+            if not buoni:
+                continue
+            g = max(buoni, key=nel_posto)
+            migliori.remove(g)
+            liberi.remove(g)
+            firma(g, s, stipendio_di_mercato(g), 1)
+            fatti.append((s, g, x))
+    return fatti
 
 
 def completa_contratti(squadre):

@@ -1979,7 +1979,7 @@ class Campionato:
             del self.cache[chiave]
 
     def aggiorna_rose(self, nuove):
-        """Scambi di metà stagione (LEG93): nuove = {i: rosa_per_motore della squadra i}. Cambiano rosa, giovani,
+        """Scambi, firme e tagli durante la stagione (LEG93, LEG168-LEG170): nuove = {i: rosa_per_motore della squadra i}. Cambiano rosa, giovani,
         età e piani; tecnico e staff restano. L'intesa si riallinea: chi arriva parte da zero o dalla memoria
         (LEG72); le statistiche della stagione seguono il giocatore nel club nuovo."""
         if not nuove:
@@ -1994,6 +1994,8 @@ class Campionato:
                 self.squadra_del_giocatore[g.id] = i
                 if g.id in self.giocatori:
                     self.giocatori[g.id]["squadra"] = i
+                if self.salute is not None:   # LEG169: uno svincolato che arriva adesso
+                    self.salute.setdefault(g.id, Salute())
         if self.intesa is not None:
             self.intesa.allinea(self.squadre)
 
@@ -2055,6 +2057,21 @@ class Campionato:
             if any(punti.values()):
                 formazioni[i] = Formazione(f.modulo, [(s, d + punti.get(s.id, 0.0), *resto) for s, d, *resto in f.titolari],
                                            [(s, d + punti.get(s.id, 0.0)) for s, d in f.panchina])
+
+    def marcature(self, formazioni, a, b):
+        """LEG173: chi ha deciso di marcare a uomo il giocatore più pericoloso di questo avversario."""
+        undici = lambda f: [(s.id, p, s.valore_in(p) + d) for s, d, p, *_ in f.titolari]
+        punti = {}
+        for i, altro in ((a, b), (b, a)):
+            piano = (self.squadre[i].get("piani_avv") or {}).get(altro)
+            m = tattica.marcatura(undici(formazioni[i]), undici(formazioni[altro])) if piano and piano.get("marca") else None
+            if m:
+                punti.setdefault(altro, {})[m["uomo"]] = -m["toglie"]
+                punti.setdefault(i, {})[m["marcatore"]] = -m["costa"]
+        for i, voci in punti.items():
+            f = formazioni[i]
+            formazioni[i] = Formazione(f.modulo, [(s, d + voci.get(s.id, 0.0), *resto) for s, d, *resto in f.titolari],
+                                       f.panchina)
 
     def peso_partita(self, a, b):
         """LEG142: quanto conta la partita per il morale (1; di più tra rivali)."""
@@ -2148,7 +2165,8 @@ class Campionato:
             return None, diff
         piani = []
         for i, d in ((a, diff), (b, -diff)):
-            x = tattica.piano_partita(self.squadre[i]["allenatore"], d, self.rnd)
+            scelto = (self.squadre[i].get("piani_avv") or {}).get(b if i == a else a)   # LEG173
+            x = tattica.piano_partita(self.squadre[i]["allenatore"], d, self.rnd, scelto and scelto.get("approccio"))
             x["morale"] = tattica.effetto_morale(T.morale[i])
             T.approcci[i] = x
             k = T.conteggi
@@ -2229,6 +2247,7 @@ class Campionato:
         self.dettagli_settimana = {}
         for a, b in giornata:
             self.ex_in_campo(formazioni, a, b)
+            self.marcature(formazioni, a, b)
             piani, diff = self.piani(a, b, formazioni)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
@@ -2379,6 +2398,7 @@ class Campionato:
         turno = {"nome": nome, "giornata": numero_giornata + 1, "partite": []}
         for a, b in coppie:
             self.ex_in_campo(formazioni, a, b, finale)
+            self.marcature(formazioni, a, b)
             piani, _ = self.piani(a, b, formazioni, neutro=finale)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
@@ -2457,6 +2477,7 @@ class Campionato:
                 andata = (g0[1], g0[0])
             decisiva = finale or gara == 1
             self.ex_in_campo(formazioni, a, b, finale)
+            self.marcature(formazioni, a, b)
             piani, _ = self.piani(a, b, formazioni, neutro=finale)
             e = gioca_partita(squadre[a]["nome"], formazioni[a], squadre[a]["allenatore"],
                               squadre[b]["nome"], formazioni[b], squadre[b]["allenatore"],
@@ -2515,7 +2536,7 @@ class Campionato:
 
 
 def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, salute=None, coppa=None,
-                     squalifiche=None, intesa=None, rose_meta=None, playoff=0):
+                     squalifiche=None, intesa=None, rose_meta=None, playoff=0, dopo_giornata=None):
     """squadre: lista di dict {nome, rosa: [(Scheda, delta)], allenatore}. Restituisce classifica (indici), punti,
     statistiche per giocatore (con l'indice della sua squadra), partite, coppa e squalifiche.
 
@@ -2527,7 +2548,8 @@ def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, sa
     (vedi Campionato). intesa: intesa.StatoIntesa della carriera, aggiornata sul posto; None = senza.
     rose_meta(classifica): dopo il girone d'andata, scambi di metà stagione (LEG93); restituisce {indice: rosa
     nuova come da rosa_per_motore} per i club che hanno cambiato rosa. playoff: 4 o 8 squadre ai playoff dopo
-    l'ultima giornata (LEG129), 0 = senza."""
+    l'ultima giornata (LEG129), 0 = senza. dopo_giornata(giocate, totale): il mercato durante la stagione
+    (LEG168-LEG170), dopo ogni giornata tranne l'ultima; restituisce le rose cambiate come rose_meta."""
     c = Campionato(squadre, dati, rnd, raccogli_partite, salute, coppa, squalifiche, intesa)
     while not c.finito:
         if a_meta is not None and c.a_meta:
@@ -2536,6 +2558,8 @@ def gioca_campionato(squadre, dati, rnd, raccogli_partite=False, a_meta=None, sa
         if rose_meta is not None and c.a_meta:
             c.aggiorna_rose(rose_meta(c.classifica_parziale()))
         c.gioca_giornata()
+        if dopo_giornata is not None and not c.finito:
+            c.aggiorna_rose(dopo_giornata(c.numero_giornata, len(c.giornate)))
     if playoff:
         c.avvia_playoff(playoff)
         while not c.playoff.finito:

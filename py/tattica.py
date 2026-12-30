@@ -62,14 +62,37 @@ def classe(diff):
     return "equilibrato"
 
 
+# ------------------------------------------------------------------ marcatura a uomo (LEG173)
+# L'utente può far marcare a uomo il giocatore più pericoloso di un avversario: perde una parte di quanto vale più dei
+# compagni, il marcatore gioca per lui e perde un po'. Conviene contro chi dipende da un giocatore solo: provata il
+# 30/12/2026, sotto 11 punti di scarto ci si rimette un po', sopra ci si guadagna, in media zero.
+MARCATI = ("MED", "CC", "TRQ", "ALA", "ATT")   # posti di chi si può marcare
+MARCATORI = ("MED", "DC", "TER", "CC")         # posti di chi marca
+MARCA_QUOTA, MARCA_MASSIMO, MARCA_COSTO = 0.35, 6.0, 5.0
+
+
+def marcatura(noi, loro):
+    """noi, loro: [(id, posto, valore)] dei due undici. Restituisce {uomo, scarto, toglie, marcatore, costa}, o None."""
+    di_movimento = [v for _, p, v in loro if p != "POR"]
+    pericolosi = [(v, i) for i, p, v in loro if p in MARCATI]
+    marcatori = [(v, i) for i, p, v in noi if p in MARCATORI]
+    if not pericolosi or not marcatori:
+        return None
+    v, uomo = max(pericolosi)
+    scarto = v - (sum(di_movimento) - v) / (len(di_movimento) - 1)
+    return {"uomo": uomo, "scarto": scarto, "toglie": min(MARCA_MASSIMO, MARCA_QUOTA * max(0.0, scarto)),
+            "marcatore": max(marcatori)[1], "costa": MARCA_COSTO}
+
+
 def errore_stima(allenatore):
     return ERRORE_STIMA * (1.3 - allenatore.comp["analisi"] / 100)
 
 
-def piano_partita(allenatore, diff_vera, rnd):
-    """Approccio scelto, se è quello giusto, variazione del vantaggio del tecnico (logit) e spinta (logit)."""
+def piano_partita(allenatore, diff_vera, rnd, scelto=None):
+    """Approccio scelto, se è quello giusto, variazione del vantaggio del tecnico (logit) e spinta (logit). scelto:
+    l'approccio deciso dall'utente per questo avversario (LEG173), al posto di quello del tecnico."""
     stima = diff_vera + rnd.gauss(0.0, errore_stima(allenatore))
-    approccio = classe(stima)
+    approccio = scelto if scelto in APPROCCI else classe(stima)
     giusto = approccio == classe(diff_vera)
     c = allenatore.comp
     guadagno = GUADAGNO * (c["analisi"] + c["piano"]) / 140
