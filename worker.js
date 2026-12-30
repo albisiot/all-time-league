@@ -5,7 +5,7 @@
 // come quando la carriera era una sola), "carriera-2", "carriera-3". Se il salvataggio non riesce la partita va avanti in
 // memoria: nonSalvata dice perché (null = salvata) e la pagina lo mostra finché un salvataggio riesce.
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/";
-const MODULI = ["avvio.py", "conoscenza.py", "direttore.py", "mercato.py", "motore_partita.py", "simula_draft.py", "intesa.py", "scambi.py", "staff.py", "allenamento.py", "cassa.py", "tattica.py", "nomi.py", "inventati.py", "spogliatoio.py", "presidente.py", "rivali.py", "calendario.py", "maglie.py", "albo.py", "gioco.py"];
+const MODULI = ["avvio.py", "conoscenza.py", "direttore.py", "mercato.py", "motore_partita.py", "simula_draft.py", "intesa.py", "scambi.py", "staff.py", "allenamento.py", "cassa.py", "tattica.py", "nomi.py", "inventati.py", "spogliatoio.py", "presidente.py", "rivali.py", "calendario.py", "maglie.py", "albo.py", "consigli.py", "graduatorie.py", "gioco.py"];
 let pyodide = null;
 let gioco = null;
 

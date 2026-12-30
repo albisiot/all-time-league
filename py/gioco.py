@@ -28,7 +28,9 @@ from collections import Counter, OrderedDict, defaultdict, deque
 import albo
 import calendario as date_
 import conoscenza as cn
+import consigli
 import direttore as dr
+import graduatorie
 import intesa as intesa_
 import inventati
 import maglie
@@ -428,6 +430,7 @@ class Lega:
 
     def __getstate__(self):
         stato = dict(self.__dict__)
+        stato.pop("_prezzi_chiesti", None)
         stato["riferimento"] = mercato.RIFERIMENTO["valore"]  # globale del mercato: va salvato con la partita
         return stato
 
@@ -826,6 +829,391 @@ class Lega:
                               "club_nome": self.nome(g.squadra) if g.squadra is not None else "svincolato"})
         return {"stagione": r["stagione"], "quando": r["quando"], "analista": r["analista"], "giocatori": giocatori}
 
+    FASI_ESTATE = ("tecnico", "rinnovi", "draft", "scambi", "svincolati", "completamento")
+
+    # ------------------------------------------------------------ resoconto di fine stagione (LEG150-LEG151)
+    FASI_RESOCONTO = ("fine_stagione", "esonerato") + FASI_ESTATE
+
+    def _fa_resoconto(self, club=None):
+        """LEG150: i voti di tecnico e analista a chi ha giocato, con la rosa com'è a fine campionato (il valore di
+        adesso serve per dire poi chi è cresciuto). club: numeri dei club, di solito tutti."""
+        c = self.campionato
+        possibili = 90 * len(c.giornate)
+        righe = {}
+        for gid, p in c.giocatori.items():
+            g = self.per_id.get(gid)
+            if g is not None and p["voti"] and p["minuti"] >= consigli.QUOTA_GIUDIZIO * possibili:
+                righe[gid] = (g.ruolo, statistics.fmean(p["voti"]), p["gol"], p["assist"], p["minuti"], self.stima(g)[0])
+        voci = consigli.giudizi(righe)
+        r = {"s": self.stagione, "club": {}}
+        for n in range(len(self.squadre)) if club is None else club:
+            s = self.squadre[n]
+            t, a = s.tecnico, getattr(s, "analista", None)
+            bravura = {"tecnico": self._stile(t).comp["analisi"] if t is not None else None,
+                       "analista": a.valori["analisi"] if a is not None else None}
+            elenco = []
+            for g in s.rosa:
+                p, v, z = c.giocatori.get(g.id), voci.get(g.id), {}
+                if v:
+                    for chi, pesi in (("tecnico", consigli.PESI_TECNICO), ("analista", consigli.PESI_ANALISTA)):
+                        if bravura[chi] is not None:
+                            errore = _caso(self.seme, "pagella", self.stagione, chi, g.id).gauss(
+                                0, consigli.ERRORE_VOTO * (1 - bravura[chi] / 100))
+                            z[chi] = round(consigli.giudizio(pesi, v, errore), 3)
+                elenco.append({"id": g.id, "valore": round(g.valore, 3), "pres": p["presenze"] if p else 0,
+                               "minuti": p["minuti"] if p else 0, "gol": p["gol"] if p else 0,
+                               "assist": p["assist"] if p else 0,
+                               "voto": round(statistics.fmean(p["voti"]), 2) if p and p["voti"] else None,
+                               "z": z, "perche": consigli.motivo(v, p["minuti"] / possibili) if v else None,
+                               "posto": [v["posto"], v["su"]] if v else None})
+            r["club"][n] = {"tecnico": [t.id, t.nome] if t is not None else None,
+                            "analista": [a.id, a.nome] if a is not None else None, "giocatori": elenco}
+        return r
+
+    def _resoconto(self):
+        """Il resoconto della stagione appena finita per il club dell'utente: (voci del club, si sa chi è cresciuto?)."""
+        if self.fase not in self.FASI_RESOCONTO or self.campionato is None or not self.campionato.finito:
+            return None, False
+        r = self.resoconto
+        if r and r["s"] == self.stagione and self.utente in r["club"]:
+            return r["club"][self.utente], not r.get("tardi")
+        if self.fase == "esonerato":
+            return None, False
+        # salvataggio di prima, già in estate: i voti si possono dare lo stesso, ma i valori di prima non ci sono più
+        self.resoconto = {**self._fa_resoconto([self.utente]), "tardi": True}
+        return self.resoconto["club"][self.utente], False
+
+    def _posti_modulo(self, s):
+        """(modulo che il tecnico di un club userebbe adesso, i suoi posti, la formazione se è il club dell'utente)."""
+        f = self._formazione(s.numero) if s.numero == self.utente else None
+        modulo = f.modulo if f else self._stile(s.tecnico).modulo
+        return modulo, mp.MODULI_MOTORE[modulo], f
+
+    def _valori_posti(self, g, stima=None):
+        """{posizione: quanto vale lì secondo l'utente}: un portiere solo in porta, gli altri mai."""
+        sc = mp.scheda_di(g, DATI)
+        delta = (self.stima(g)[0] if stima is None else stima) - sc.livello
+        posti = ("POR",) if sc.posizione == "POR" else [p for p in NOMI_POSIZIONI if p != "POR"]
+        return {p: sc.valore_in(p) + delta for p in posti}
+
+    def _incedibili(self, voci):
+        """LEG151: [{id, tecnico, analista}] dal più importante. voci: la pagella del club dell'utente."""
+        u = self.u
+        rosa = [g for g in u.rosa if not g.ritirato and not sp.chiede(g)]
+        esito = {}
+        z = {x["id"]: x["z"].get("analista") for x in voci["giocatori"]} if voci else {}
+        scelti = []
+        for g in rosa:
+            if z.get(g.id) is not None:
+                perche = consigli.dell_analista(z[g.id], g.eta, g.ruolo == "Portiere", g.stipendio, self.stipendio_indicativo(g))
+                if perche:
+                    scelti.append((z[g.id], g.id, perche))
+        for x, i, perche in sorted(scelti, reverse=True)[:consigli.INCEDIBILI]:
+            esito[i] = {"id": i, "tecnico": None, "analista": perche, "punti": x}
+        if u.tecnico is not None and len(u.rosa) >= 11:
+            posti = self._posti_modulo(u)[1]
+            valori = {g.id: self._valori_posti(g) for g in u.rosa}
+            tutti = consigli.undici(list(valori.values()), posti)[0]
+            livelli = self._livelli_posti()
+            giovani, scelti = self._stile(u.tecnico).giovani, []
+            for g in rosa:
+                perdita = tutti - consigli.undici([v for i, v in valori.items() if i != g.id], posti)[0]
+                stima = self.stima(g)[0]
+                domani = self.futuro(g, stima)["probabile"]
+                t = consigli.del_tecnico(perdita, domani - stima, domani - livelli[g.posizione][0], giovani, g.eta,
+                                         g.ruolo == "Portiere")
+                if t:
+                    scelti.append((t[0], g.id, t[1]))
+            for x, i, perche in sorted(scelti, reverse=True)[:consigli.INCEDIBILI]:
+                d = esito.setdefault(i, {"id": i, "analista": None, "punti": 0.0})
+                d["tecnico"], d["punti"] = perche, d["punti"] + x / 4
+        return sorted(esito.values(), key=lambda d: (-(d["tecnico"] is not None and d["analista"] is not None), -d["punti"], d["id"]))
+
+    def vista_resoconto(self):
+        """LEG150-LEG151: pagelle, incedibili e quanto è cresciuto o calato ognuno. None fuori dall'estate."""
+        voci, cresciuti = self._resoconto()
+        if voci is None:
+            return None
+        u, pagelle, andamento = self.u, [], []
+        for x in voci["giocatori"]:
+            g = self.per_id.get(x["id"])
+            if g is None:
+                continue
+            dove = "ritirato" if g.ritirato else None if g.squadra == self.utente else "altrove"
+            base = {**self.breve(g), "dove": dove, "pres": x["pres"], "gol": x["gol"], "ass": x["assist"], "voto": x["voto"]}
+            if x["z"]:
+                pagelle.append({**base, "z": x["z"], "perche": x["perche"], "posto": x["posto"],
+                                "tecnico": consigli.voto(x["z"]["tecnico"]) if "tecnico" in x["z"] else None,
+                                "analista": consigli.voto(x["z"]["analista"]) if "analista" in x["z"] else None})
+            if cresciuti:
+                andamento.append({**base, "diff": round(g.valore - x["valore"], 1)})
+        pagelle.sort(key=lambda d: (-statistics.fmean(d["z"].values()), d["id"]))
+        migliori = {chi: [d["id"] for d in sorted((d for d in pagelle if chi in d["z"]), key=lambda d: -d["z"][chi])
+                          if d[chi] > consigli.VOTO_MEDIO][:consigli.MIGLIORI] for chi in ("tecnico", "analista")}
+        for d in pagelle:
+            del d["z"]
+        andamento.sort(key=lambda d: (d["dove"] == "ritirato", -d["diff"], -d["stima"], d["id"]))
+        incedibili = []
+        for d in self._incedibili(voci) if self.fase != "esonerato" else ():
+            g = self.per_id[d["id"]]
+            voce = next((x for x in voci["giocatori"] if x["id"] == g.id), None)
+            incedibili.append({**self.breve(g), "per_tecnico": d["tecnico"], "per_analista": d["analista"],
+                               "scade": g.id in self.in_scadenza, "mercato": round(self.stipendio_indicativo(g), 2),
+                               "posto": voce["posto"] if voce else None})
+        t = voci["tecnico"]
+        return {"stagione": self.stagione, "tecnico": t[1] if t else None, "analista": voci["analista"][1] if voci["analista"] else None,
+                "tecnico_ora": u.tecnico.nome if u.tecnico is not None else None,
+                "pagelle": pagelle, "migliori": migliori, "incedibili": incedibili, "andamento": andamento}
+
+    # ------------------------------------------------------------ consigli del tecnico per l'estate (LEG152-LEG153)
+    def _livelli_posti(self):
+        """Per ogni posizione il titolare medio della lega, secondo l'utente: {posizione: (valore, [Giocatori])}."""
+        chi = {}
+        for s in self.squadre:
+            if len(s.rosa) < 11:
+                continue
+            posti = mp.MODULI_MOTORE[self._stile(s.tecnico).modulo]
+            valori = [self._valori_posti(g) for g in s.rosa]
+            for j, i in consigli.undici(valori, posti)[1].items():
+                chi.setdefault(posti[j], []).append((valori[i][posti[j]], s.rosa[i]))
+        tutti = [v for x in chi.values() for v, _ in x]
+        media = statistics.fmean(tutti) if tutti else 70.0
+        return {p: (statistics.fmean(v for v, _ in chi[p]) if len(chi.get(p, ())) >= 3 else media,
+                    [g for _, g in chi.get(p, ())]) for p in NOMI_POSIZIONI}
+
+    def _doti_di(self, g):
+        """Le capacità di un giocatore adesso, come nella sua scheda, senza guardare quanto lo si conosce."""
+        sc = mp.scheda_di(g, DATI)
+        delta = self.stima(g)[0] - sc.livello
+        return {k: v + delta for k, v in sc.cap.items()}
+
+    def _scelta_al_draft(self):
+        """Il numero della prossima scelta dell'utente al draft dell'estate, e quanti sono già stati scelti."""
+        if self.fase == "draft":
+            d = self.draft
+            return next((k + 1 for k in range(d["indice"], len(d["turni"])) if d["turni"][k] == self.utente), None), d["indice"]
+        n, dal_fondo = len(self.squadre), {s.numero: k + 1 for k, s in enumerate(reversed(self.ultima_classifica or []))}
+        numeri = [(x.giro - 1) * n + dal_fondo.get(x.origine, n) for x in self.u.scelte]
+        return min(numeri, default=None), 0
+
+    def _candidati_consigli(self, canale):
+        """I giocatori che si possono prendere da una strada: [(giocatore, notizie da aggiungere)]. Degli svincolati la
+        cifra si guarda dopo, solo per quelli che interessano."""
+        u, spazio = self.u, self.spazio()
+        if canale == consigli.RINNOVO:
+            esito = []
+            for id_ in self.in_scadenza:
+                g = self.per_id[id_]
+                scelta = next((x for x in self.scelte_rinnovo(g) if x.get("entra", True)), None)
+                if scelta and self.decisioni.get(id_, "libera") == "libera":
+                    esito.append((g, {"chiede_cifra": scelta["stipendio"], "per_anni": scelta["anni"]}))
+            return esito
+        if canale == consigli.DRAFT:
+            classe = self.candidati.rimasti() if self.fase == "draft" else self.prossima_classe or []
+            numero, gia = self._scelta_al_draft()
+            if numero is None:
+                return []
+            esito = []
+            for k, g in enumerate(sorted(classe, key=cn.chiave_pubblica)):
+                previsto = gia + k + 1
+                if numero - consigli.ANTICIPO_DRAFT <= previsto <= numero + consigli.RITARDO_DRAFT:
+                    esito.append((g, {"previsto": previsto, "scelta": numero}))
+            return esito
+        if canale == consigli.SCAMBIO:
+            fissi = {d["id"] for d in self._incedibili(self._resoconto()[0])}
+            cedibili = sorted((g.stipendio for g in u.rosa if g.id not in fissi and not g.bloccato and g.anni > 0), reverse=True)
+            massimo = max(0.0, spazio) + sum(cedibili[:2])
+            esito = []
+            for s in self.ai():
+                primi = {g.id for g in sorted(s.rosa, key=cn.chiave_pubblica)[:consigli.STELLE_VIETATE]}
+                esito += [(g, {}) for g in s.rosa if not g.bloccato and g.anni > 0 and g.stipendio <= massimo
+                          and (sp.chiede(g) or g.id not in primi)]
+            return esito
+        chiuso = self.fase == "completamento"
+        return [(g, {"tuo": g.ex_squadra == self.utente}) for g in self.liberi if not g.ritirato
+                and not (self.fase == "svincolati" and g.id in self.offerte)
+                and (chiuso or g.ex_squadra != self.utente or not sp.rifiuta(g))]
+
+    def _chiave_pareri(self):
+        """Un numero che cambia quando resoconto o consigli possono essere cambiati: la pagina li richiede solo allora."""
+        u, d = self.u, self.draft if self.fase == "draft" else None
+        parti = (self.seme, self.stagione, self.fase, self.utente, u.tecnico.id if u.tecnico is not None else None,
+                 sorted((g.id, round(g.stipendio, 2), g.anni) for g in u.rosa), len(u.scelte), sorted(self.decisioni.items()),
+                 sorted(self.offerte.items()), self.incarichi, len(self.liberi), d["indice"] if d else None)
+        return zlib.crc32(repr(parti).encode())
+
+    def vista_consigli(self, nomi=True):
+        """LEG152-LEG153: che cosa serve secondo il tecnico, che tipo di giocatore e chi. None fuori dall'estate.
+        Senza nomi si dicono solo i ruoli: è la parte svelta, quella che si legge sulla riga chiusa."""
+        u = self.u
+        if self.fase not in consigli.CANALI or u.tecnico is None:
+            return None
+        a = self._stile(u.tecnico)
+        modulo, posti, f = self._posti_modulo(u)
+        fuori = {i for i in self.in_scadenza if self.decisioni.get(i, "libera") == "libera"}
+        rosa = [g for g in u.rosa if g.id not in fuori]
+        valori = [self._valori_posti(g) for g in rosa]
+        livelli = self._livelli_posti()
+        ideali = {p: v + consigli.PIU_DI_UN_TITOLARE for p, (v, _) in livelli.items()}
+        serve = consigli.bisogni(valori, posti, ideali)
+        risposta = {"tecnico": u.tecnico.nome, "modulo": modulo, "scadono": len(fuori),
+                    "eta": "giovani" if a.giovani >= consigli.VUOLE_GIOVANI else "esperti" if a.giovani <= consigli.VUOLE_ESPERTI else None,
+                    "rosa_piena": len(u.rosa) >= ROSA_MASSIMA}
+        if not nomi:
+            return {**risposta, "bisogni": [{"pos": p, "nome": NOMI_POSIZIONI[p]} for p, _ in serve]}
+        in_campo = consigli.undici(valori, posti)[1]
+        compiti_ora = {sc.id: cm.id if hasattr(cm, "id") else cm for sc, _, _, _, cm, _ in f.titolari} if f else {}
+        strade = {k: self._candidati_consigli(k) for k in consigli.CANALI[self.fase]} if serve else {}
+        esito, chieste, usati, valori_ora = [], [], set(), list(valori)
+        for posto, _ in serve:
+            miei = sorted(((valori[i][posto], rosa[i]) for j, i in in_campo.items() if posti[j] == posto), key=lambda x: x[0])
+            oggi = miei[0] if miei else None
+            medie = {d: DATI.medie_tendenze.get(posto, {}).get(t, 50.0) for d, t in mp.DIM_TAT.items()}
+            compito = consigli.compito_voluto(posto, a, DATI.compiti, medie, {compiti_ora.get(g.id) for _, g in miei[1:]})
+            titolari = [self._doti_di(g) for g in livelli[posto][1]]
+            capacita = [k for k in (compito.capacita if compito else ()) if k in CAPACITA]
+            lega = {}
+            for k in capacita:
+                x = [t[k] for t in titolari if k in t]
+                lega[k] = (statistics.fmean(x), statistics.pstdev(x)) if len(x) >= 3 else (livelli[posto][0], 6.0)
+            mie = [self._doti_di(g) for _, g in miei]
+            doti = consigli.doti(capacita, {k: statistics.fmean(m.get(k, 50.0) for m in mie) if mie else None for k in capacita},
+                                 lega, gia=chieste)
+            chieste += doti
+            nomi = []
+            for strada, quanti in consigli.CANALI[self.fase].items():
+                nomi += self._nomi_per(posto, strada, quanti, strade[strada], a, posti, valori_ora, livelli[posto][0], lega, doti, usati)
+            esito.append({"pos": posto, "nome": NOMI_POSIZIONI[posto], "compito": COMPITI.get(compito.id) if compito else None,
+                          "doti": [CAPACITA[k] for k in doti],
+                          "oggi": {"id": oggi[1].id, "nome": oggi[1].nome, "stima": round(oggi[0])} if oggi else None, "nomi": nomi})
+            valori_ora.append({posto: ideali[posto]})
+        return {**risposta, "bisogni": esito}
+
+    def _nomi_per(self, posto, strada, quanti, candidati, a, posti, valori, livello, lega, doti, usati):
+        """LEG153: i nomi di una strada per un posto, dal più interessante per il tecnico."""
+        base, provati = consigli.undici(valori, posti)[0], []
+        for g, note in candidati:
+            sc = mp.scheda_di(g, DATI)
+            if g.id in usati or posto != sc.posizione and posto not in sc.secondarie:
+                continue
+            stima, _, conosce = self.stima(g)
+            if strada == consigli.DRAFT:   # un giovane del draft si guarda tra qualche stagione
+                stima = self.futuro(g, stima)["probabile"]
+            provati.append((sc.valore_in(posto) - sc.livello + stima, conosce, g, note))
+        provati.sort(key=lambda x: (-x[0], x[2].id))
+        spazio = self.spazio() - (sum(self.offerte.values()) if self.fase == "svincolati" else 0.0)
+        scelti, visti = [], 0
+        for v, conosce, g, note in provati:
+            if strada == consigli.SVINCOLATO:   # costa di più di quello che resta nel tetto?
+                cifra = mercato.MINIMO if self.fase == "completamento" else round(self.stipendio_indicativo(g), 2)
+                if self.fase != "completamento" and cifra > spazio + 1e-9:
+                    continue
+                note = {**note, "chiede_cifra": cifra}
+            visti += 1
+            if visti > consigli.DA_VAGLIARE:
+                break
+            v += _caso(self.seme, "consiglio", self.stagione, a.id, g.id).gauss(
+                0, consigli.ERRORE_NOMI * (1.3 - a.comp["analisi"] / 100))
+            guadagno = consigli.undici([*valori, {posto: v}], posti)[0] - base
+            if strada != consigli.DRAFT and guadagno < consigli.NOME_MINIMO:
+                continue
+            sopra, buone = 0.0, []
+            if conosce >= SOGLIA_CAPACITA and doti:
+                sue = self._doti_di(g)
+                attese = v - livello   # le doti di un titolare del suo livello
+                scarti = {k: sue.get(k, 0.0) - lega[k][0] - attese for k in doti}
+                sopra = statistics.fmean(scarti.values())
+                buone = [CAPACITA[k] for k in doti if sue.get(k, 0.0) >= lega[k][0] + consigli.DOTE_BUONA]
+            scelti.append((consigli.interesse(guadagno, sopra, g.eta, a.giovani), g, note, buone))
+        scelti.sort(key=lambda x: (-x[0], x[1].id))
+        esito, sentiti = [], 0
+        for _, g, note, buone in scelti:
+            if len(esito) == quanti:
+                break
+            if strada == consigli.SCAMBIO and self.fase == "scambi":
+                sentiti += 1
+                if sentiti > consigli.DA_CHIEDERE:
+                    break
+                if not self._si_puo_chiedere(g):
+                    continue
+            usati.add(g.id)
+            esito.append({**self.breve(g), "strada": strada, "buone": buone, **note,
+                          "club_nome": self.nome(g.squadra) if g.squadra is not None else None})
+        return esito
+
+    _prezzi_chiesti = {}   # non si salva
+
+    def _si_puo_chiedere(self, g):
+        """Il suo club ha un prezzo per lui (come «Che cosa volete per lui?»)? Si ricorda finché le rose sono quelle."""
+        chiave = (self.stagione, tuple(sorted(x.id for x in self.u.rosa)), len(self.u.scelte), round(cassa_.disponibile(self.u), 2))
+        if self._prezzi_chiesti.get("chiave") != chiave:
+            self._prezzi_chiesti = {"chiave": chiave}
+        if g.id not in self._prezzi_chiesti:
+            self._prezzi_chiesti[g.id] = bool(self.chiedi_prezzo(g.id)["richieste"])
+        return self._prezzi_chiesti[g.id]
+
+    # ------------------------------------------------------------ classifica di forza e corsa al premio (LEG154-LEG155)
+    def _uscita_graduatorie(self, nome):
+        """Una uscita: l'ordine dei club e i primi della corsa al giocatore dell'anno."""
+        c = self.campionato
+        n = len(self.squadre)
+        rose = [scambi.undici(s.rosa, {g.id: cn.pubblico(g) for g in s.rosa})[0] + sd.effetto_tecnico(s, self.regole)
+                for s in self.squadre]
+        giocate = [c.vinte[i] + c.pari[i] + c.perse[i] for i in range(n)] if c is not None else [0] * n
+        diff = list(c.diff) if c is not None else [0] * n
+        r = self.graduatorie
+        prima = r["prima"] if r and r["s"] == self.stagione else None
+        forza = graduatorie.ordine(graduatorie.punti_forza(rose, diff, giocate, prima))
+        corsa = []
+        if c is not None and c.numero_giornata:
+            minimo = PREMI_MINUTI * c.numero_giornata * 90
+            voti = []
+            for gid, p in c.giocatori.items():
+                g = self.per_id.get(gid)
+                if g is not None and p["voti"] and p.get("squadra") is not None and p["minuti"] >= minimo:
+                    voti.append((-round(statistics.fmean(p["voti"]), 2), -p["minuti"], gid, p))
+            for v, _, gid, p in sorted(voti, key=lambda x: x[:3])[:graduatorie.CORSA]:
+                corsa.append([gid, p["squadra"], -v, p["presenze"], p["gol"], p["assist"]])
+        return {"nome": nome, "g": c.numero_giornata if c is not None else 0, "forza": forza, "corsa": corsa}, [diff, giocate]
+
+    def _nuova_uscita(self, nome, apre=False):
+        """Aggiunge un'uscita alla stagione. apre: la prima, prima del campionato."""
+        uscita, conti = self._uscita_graduatorie(nome)
+        if apre or not self.graduatorie or self.graduatorie["s"] != self.stagione:
+            self.graduatorie = {"s": self.stagione, "uscite": [], "prima": None}
+        r = self.graduatorie
+        r["uscite"].append(uscita)
+        r["prima"] = conti
+        if len(r["uscite"]) > 1 or not apre:
+            posto = uscita["forza"].index(self.utente) + 1
+            corsa = uscita["corsa"]
+            self.notizia(f"Classifica di forza di {nome}: prima {self.nome(uscita['forza'][0])}, tu sei {posto}°."
+                         + (f" Nella corsa al giocatore dell'anno guida {self.per_id[corsa[0][0]].nome}"
+                            f" ({self.nome(corsa[0][1])})." if corsa else ""), "lega")
+
+    def vista_graduatorie(self):
+        """LEG154-LEG155: l'ultima uscita, con chi sale e chi scende, e tutte quelle di prima."""
+        r = self.graduatorie
+        c = self.campionato
+        uscite = r["uscite"] if r and r["s"] == self.stagione else []
+        if not uscite:
+            if c is None or not c.numero_giornata or c.finito:
+                return {"stagione": self.stagione, "uscite": [], "forza": [], "corsa": []}
+            uscite = [self._uscita_graduatorie("oggi")[0]]   # salvataggio di prima, a stagione in corso
+        ora, prima = uscite[-1], uscite[-2] if len(uscite) > 1 else None
+        mosse = graduatorie.mosse(ora["forza"], prima["forza"] if prima else None)
+        classifica = {n: k + 1 for k, n in enumerate(c.classifica_parziale())} if c is not None and c.numero_giornata else {}
+        forza = [{"n": n, "nome": self.nome(n), "colori": self.club[n]["colori"], "mossa": mosse.get(n),
+                  "classifica": classifica.get(n), "storia": [x["forza"].index(n) + 1 for x in uscite]} for n in ora["forza"]]
+        mosse = graduatorie.mosse([x[0] for x in ora["corsa"]], [x[0] for x in prima["corsa"]] if prima and prima["corsa"] else None)
+        corsa = []
+        for gid, club, voto, pres, gol, assist in ora["corsa"]:
+            g = self.per_id[gid]
+            corsa.append({"id": gid, "nome": g.nome, "pos": g.posizione, "club": self.nome(club), "club_n": club, "voto": voto,
+                          "pres": pres, "gol": gol, "assist": assist, "mossa": mosse.get(gid), "nuovo": gid in mosse and mosse[gid] is None})
+        return {"stagione": self.stagione, "uscite": [x["nome"] for x in uscite], "forza": forza, "corsa": corsa,
+                "finita": bool(c is not None and c.finito)}
+
     # ------------------------------------------------------------ allenamento (LEG87-LEG90)
     FASI_SENZA_ALLENAMENTO = ("tecnico_iniziale", "staff_iniziale", "draft_iniziale", "esonerato", "fine_carriera")
 
@@ -1107,6 +1495,8 @@ class Lega:
         self.risultati = {}
         self.andamento = {}
         self._inizio_vita()   # LEG137-LEG149
+        self.resoconto = None
+        self._nuova_uscita("prima del campionato", apre=True)   # LEG154
         self.fase = "pre_stagione"
         a, b = self.u.direttore.obiettivo
         self.notizia(f"Stagione {self.stagione}: la proprietà chiede di arrivare tra il {a}° e il {b}° posto.",
@@ -1153,9 +1543,10 @@ class Lega:
             parti.append(f"più minuti ai giovani ({'accettato' if esito.get('giovani') else 'rifiutato'})")
         return "; ".join(parti) or "nessuna richiesta"
 
-    def gioca(self, fino="giornata", avanzamento=None):
+    def gioca(self, fino="giornata", avanzamento=None, richieste=False):
         """fino: 'giornata' oppure 'tutto' (si ferma comunque a metà stagione per la scelta sul tecnico e dopo
-        l'ultima giornata, se ci sono i playoff)."""
+        l'ultima giornata, se ci sono i playoff). LEG156: con richieste si ferma anche quando arriva una richiesta a cui
+        rispondere, e restituisce {n: il suo numero, mancano: giornate fino a dove si doveva arrivare}."""
         if self.fase == "playoff":
             return self.gioca_playoff(fino, avanzamento)
         if self.fase != "stagione":
@@ -1170,9 +1561,15 @@ class Lega:
                 self._apri_finestra(meta=True)
                 return
             c.gioca_giornata()
+            arrivate = self.numero_richiesta
             self._dopo_giornata()
             if avanzamento is not None:
                 avanzamento(c.numero_giornata, len(c.giornate))
+            nuova = next((r["n"] for r in self.richieste if r["n"] > arrivate and r["esito"] is None and r["stato"] == "attesa"),
+                         None) if richieste and fino != "giornata" and not c.finito else None
+            if nuova is not None:
+                fine = len(c.giornate) if self.meta_fatta else len(c.giornate) // 2
+                return {"n": nuova, "mancano": fine - c.numero_giornata, "fino": "fine" if self.meta_fatta else "meta"}
             if fino == "giornata":   # LEG134: la partita di campionato e poi quella di coppa della settimana
                 self.diretta = self._partite_utente(c.ultima) + self._partite_utente((c.ultima_coppa or {}).get("partite", []))
                 break
@@ -1533,6 +1930,7 @@ class Lega:
                   "premi": premi,
                   "coppa": self.nome(esito["coppa"]["vincitore"]) if esito.get("coppa") else None}
         self._rapporto_analista(esito["giocatori"], esito["giornate"], "fine stagione")   # prima della conoscenza nuova
+        self.resoconto = self._fa_resoconto()   # LEG150: prima dell'età nuova, con la rosa della stagione
         cn.fine_stagione(self.squadre, [self.per_id[i] for i in titolari if i in self.per_id], self.per_id)
         fattori, imparate = allenamento.fine_stagione(self.squadre, esito, self.per_id)   # LEG87-LEG88
         for numero, g, pos in imparate:
@@ -1617,6 +2015,8 @@ class Lega:
             self.fase = "esonerato"
         else:
             self.fase = "fine_stagione"
+        interessano = {self.utente, *(self.club_offerti if esonerato else ())}   # gli altri club non si vedranno
+        self.resoconto["club"] = {n: x for n, x in self.resoconto["club"].items() if n in interessano}
 
     def _premi_stagione(self, esito):
         """LEG131: giocatore dell'anno, miglior giovane, miglior portiere e miglior difensore (il voto medio più alto
@@ -2350,8 +2750,6 @@ class Lega:
         return {"giocatori": righe[:80], "totale": len(righe),
                 "finestra": getattr(self, "finestra_scambi", None) is not None and self.fase in self.FASI_SCAMBI}
 
-    FASI_ESTATE = ("tecnico", "rinnovi", "draft", "scambi", "svincolati", "completamento")
-
     def _restano_per_anticipato(self):
         """Stagioni di contratto che devono restare: 1 in estate (dopo le scadenze), 2 a metà stagione (LEG126)."""
         return 1 if self.fase in self.FASI_ESTATE else 2 if self.fase == "meta_stagione" else None
@@ -2559,10 +2957,11 @@ class Lega:
     # ------------------------------------------------------------ spogliatoio, richieste, rivali (LEG137-LEG149)
     @staticmethod
     def _vita_vuota():
-        """Lo stato delle novità LEG137-LEG149, anche per i salvataggi di prima."""
+        """Lo stato delle novità LEG137-LEG155, anche per i salvataggi di prima."""
         return {"promesse": [], "richieste": [], "numero_richiesta": 0, "spinte": [], "rapporto_tecnico": None,
                 "guadagno_presidente": 0.0, "riposi": 0, "caldo": {}, "ex": {}, "accordi": {}, "no_contratto": {},
-                "offerte_anni": {}, "mese": None, "premi_mese": [], "hall": [], "maglie": {}}
+                "offerte_anni": {}, "mese": None, "premi_mese": [], "hall": [], "maglie": {}, "resoconto": None,
+                "graduatorie": None}
 
     def _date(self):
         """LEG146: le date della stagione in corso."""
@@ -3254,6 +3653,7 @@ class Lega:
         voci += [f"tecnico {tecnico['nome']} ({tecnico['club']})"] if tecnico else []
         if voci:
             self.notizia(f"Premi del mese di {nome}: {', '.join(voci)}.", "lega")
+        self._nuova_uscita(nome)   # LEG154-LEG155
         self._foto_mese()
 
     def _conto_hall(self, gid):
@@ -4175,6 +4575,8 @@ class Lega:
              "regole_lega": {"playoff": self.regole.playoff, "lotteria": self.regole.ordine == "lotteria"}}
         if fase not in ("tecnico_iniziale", "staff_iniziale", "draft_iniziale", "esonerato", "fine_carriera"):
             d["spogliatoio"], d["richieste"] = self.vista_spogliatoio(), self.vista_richieste()   # LEG137-LEG141
+        if fase in self.FASI_RESOCONTO and fase != "esonerato":
+            d["pareri"] = self._chiave_pareri()   # LEG150-LEG153
         d["premi_mese"] = self.premi_mese[-1] if self.premi_mese and self.premi_mese[-1]["s"] == self.stagione else None
         c = self.campionato
         if c is not None:
@@ -4352,7 +4754,7 @@ def apri(dati):
 COMANDI_DI_LETTURA = {"stato", "rosa", "scheda", "tecnici", "classifica", "calendario", "elenco", "storia",
                       "notizie", "tecnico", "coppa", "playoff", "partita", "tabellone_draft", "prossima_classe", "mercato_cerca",
                       "movimenti", "contratti", "sempre", "seguiti", "traguardi", "trova", "calendario_mese",
-                      "cerca_offerte", "chiedi_prezzo", "trattativa"}
+                      "cerca_offerte", "chiedi_prezzo", "trattativa", "resoconto", "consigli", "graduatorie"}
 
 
 def api(comando, argomenti="{}", avanzamento=None):
@@ -4403,6 +4805,9 @@ def api(comando, argomenti="{}", avanzamento=None):
             "traguardi": lambda: L.vista_traguardi(),
             "trova": lambda: L.trova(a.get("testo"), a.get("escludi")),
             "calendario_mese": lambda: L.calendario_mese(),
+            "resoconto": lambda: L.vista_resoconto(),
+            "consigli": lambda: L.vista_consigli(a.get("nomi", True)),
+            "graduatorie": lambda: L.vista_graduatorie(),
             "cerca_offerte": lambda: L.cerca_offerte(a["dai"]),
             "chiedi_prezzo": lambda: L.chiedi_prezzo(a["id"]),
             "trattativa": lambda: L.trattativa(a["id"]),
@@ -4421,7 +4826,6 @@ def api(comando, argomenti="{}", avanzamento=None):
             "osserva": lambda: L.osserva(a["id"]),
             "mandato": lambda: L.dai_mandato(a.get("modulo"), a.get("dimensione"), int(a.get("verso", 1)),
                                              bool(a.get("giovani"))),
-            "gioca": lambda: L.gioca(a.get("fino", "giornata"), avanzamento),
             "continua_meta": lambda: L.risolvi_meta(),
             "continua": lambda: L.continua(),
             "nuovo_club": lambda: L.nuovo_club(a.get("club")),
@@ -4458,6 +4862,10 @@ def api(comando, argomenti="{}", avanzamento=None):
             accetta, motivo, contro = L.proponi_scambio(a["club"], a.get("dai", []), a.get("ricevi", []))
             return _risposta({**L.stato(), "risposta_scambio": {"accettato": accetta, "motivo": motivo,
                                                                 "controproposta": contro}}, True)
+        if comando == "gioca":   # LEG156
+            fermata = L.gioca(a.get("fino", "giornata"), avanzamento, bool(a.get("richieste")))
+            L._aggiorna_maglie()   # LEG149
+            return _risposta({**L.stato(), **({"fermata": fermata} if fermata else {})}, True)
         if comando == "tratta":   # LEG145
             accettato, testo = L.tratta(a["id"], a["anni"], a["stipendio"])
             return _risposta({**L.stato(), "risposta_contratto": {"accettato": accettato, "testo": testo}}, True)

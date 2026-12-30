@@ -300,7 +300,7 @@ tr.obiettivo td:first-child { box-shadow: inset 3px 0 0 var(--giallo); }
 .premio small { display: block; font-size: 11px; font-weight: 700; color: var(--tenue); text-transform: uppercase; letter-spacing: .03em; }
 .premio a { font-weight: 700; }
 .premio.mio a { color: var(--verde-scuro); }
-.etichetta.premio { background: rgba(212, 160, 23, .18); color: var(--testo); }
+.etichetta.premio { padding: 3px 10px; border-bottom: 1px solid rgba(212, 160, 23, .45); border-color: rgba(212, 160, 23, .45); background: rgba(212, 160, 23, .18); color: var(--testo); }
 .stagione-storia { position: relative; padding-right: 30px; }
 .stagione-storia::after { content: "›"; position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--tenue); font-size: 20px; }
 /* andamento in classifica (LEG132): una linea sola, griglia leggera, zona dell'obiettivo in giallo */
@@ -486,6 +486,34 @@ a.bottone { text-decoration: none; }
 @keyframes gol-nuovo { from { background: var(--verde-chiaro); } to { background: transparent; } }
 .punteggio.lampo { animation: lampo .9s ease-out; }
 @keyframes lampo { 30% { color: var(--verde); transform: scale(1.18); } }
+
+/* Le tendine: una riga con il dato principale, che si apre con un tocco; una sotto l'altra in un blocco solo */
+.gruppo { margin-bottom: 14px; }
+.gruppo > h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--tenue); margin: 18px 2px 6px; }
+.tendine { background: var(--carta); border: 1px solid var(--bordo); border-radius: var(--raggio); box-shadow: var(--ombra); overflow: hidden; }
+.carta.tendina { margin: 0; padding: 0; border: 0; border-bottom: 1px solid var(--bordo); border-radius: 0; box-shadow: none; background: none; }
+.carta.tendina:last-child { border-bottom: 0; }
+.carta.tendina > summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 16px; list-style: none; cursor: pointer; }
+.tendina > summary::-webkit-details-marker { display: none; }
+.tendina > summary h3 { flex: none; max-width: 62%; margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.tendina > summary .nota { flex: 1; min-width: 0; text-align: right; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tendina > summary .nota:not([class*="t-"]) { color: var(--tenue); }
+.tendina > summary::after { content: ""; flex: none; width: 7px; height: 7px; margin: 0 2px 3px 0; border: solid var(--tenue); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.tendina[open] > summary { background: var(--carta2); }
+.tendina[open] > summary::after { margin: 4px 2px 0 0; transform: rotate(-135deg); }
+.tendina > summary:focus-visible { outline: 2px solid var(--verde); outline-offset: -3px; }
+.tendina > .dentro { padding: 12px 16px 16px; }
+.dentro > :first-child, .dentro > div:first-child > :first-child { margin-top: 0; }
+.dentro > .carta:not(.campo) { margin: 0; padding: 0; border: 0; box-shadow: none; background: none; }   /* una carta dentro la riga non fa un secondo bordo */
+/* Resoconto e consigli (LEG150-LEG153) */
+.ci-pensa { opacity: .55; }
+.bottoni.tre { margin-top: 6px; }
+.bottoni.tre .bottone { flex: 1 1 40px; }
+.blocco-voce > p { margin: 5px 4px 8px; }
+.blocco-voce > .bottoni { margin: 6px 0 4px; }
+.voce .valore { line-height: 1.25; }
+.voce .posto { flex: none; min-width: 26px; text-align: center; font-variant-numeric: tabular-nums; }
+.richieste-finestra > .richiesta:first-child { border-top: 0; padding-top: 0; }
 
 /* Giocatori da seguire (LEG135) */
 .stella { color: var(--giallo); }
